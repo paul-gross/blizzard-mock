@@ -300,6 +300,7 @@ class SubscriptionUsageView(BaseModel):
     condition: str | None = None
     miss_reason: str | None = None
     missed_at: str | None = None
+    fingerprint: str | None = None
 
 
 class RunnerCapabilityView(BaseModel):

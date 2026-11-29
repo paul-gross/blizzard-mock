@@ -2273,11 +2273,13 @@ class MockHubService:
                 continue
         sampled_at = self._parse_instant(payload.get("sampled_at"))
         name = payload.get("name")
+        fingerprint = payload.get("fingerprint")
         return SubscriptionUsageView(
             slug=slug,
             name=str(name) if name else slug,
             sampled_at=sampled_at.isoformat(),
             windows=windows,
+            fingerprint=str(fingerprint) if fingerprint is not None else None,
         )
 
     def _usage_miss(self, payload: dict[str, Any], *, slug: str) -> SubscriptionUsageMiss:
