@@ -886,6 +886,7 @@ def test_runner_view_lists_a_never_sampled_declared_slug_as_a_member(client: Tes
             "condition": None,
             "miss_reason": None,
             "missed_at": None,
+            "fingerprint": None,
         }
     ]
 
@@ -938,6 +939,39 @@ def test_runner_view_drops_a_slug_no_longer_declared_while_its_sample_persists(c
     redeclared = after["subscriptions"]
     assert len(redeclared) == 1
     assert redeclared[0]["sampled_at"] == "2026-08-01T12:00:00+00:00"
+
+
+@pytest.mark.parametrize("roster", [False, True])
+@pytest.mark.parametrize(
+    ("fingerprint", "expected"),
+    [("0f" * 32, "0f" * 32), (None, None), ("fp-abc123", None), ("0F" * 32, None), (123, None)],
+)
+def test_runner_view_reads_back_a_well_formed_fingerprint_else_null(
+    client: TestClient, roster: bool, fingerprint: object, expected: str | None
+) -> None:
+    """A sampled fact's well-formed ``fingerprint`` reads back, with or without a
+    declared roster; an omitted or malformed one is null."""
+    payload: dict[str, object] = {
+        "slug": "anthropic",
+        "name": "Anthropic",
+        "sampled_at": "2026-08-01T12:00:00+00:00",
+        "windows": [],
+    }
+    if fingerprint is not None:
+        payload["fingerprint"] = fingerprint
+    registration: dict[str, object] = {"runner_id": "r-fp", "workspace_id": "ws"}
+    if roster:
+        registration["subscriptions"] = [{"slug": "anthropic", "name": "Anthropic", "provider": "anthropic"}]
+    client.post("/api/fleet/runners", json=registration)
+    client.post(
+        "/api/fleet/events",
+        json={
+            "runner_id": "r-fp",
+            "facts": [{"seq": 1, "kind": "external_subscription_usage.sampled", "payload": payload}],
+        },
+    )
+    view = client.get("/api/fleet/runners/r-fp").json()
+    assert [row["fingerprint"] for row in view["subscriptions"]] == [expected]
 
 
 def test_runner_view_a_reported_slug_never_declared_is_absent_with_a_roster(client: TestClient) -> None:
@@ -1032,6 +1066,7 @@ def test_runner_view_a_declared_lapsed_miss_has_no_age_gate(client: TestClient) 
             "condition": "credential_lapsed",
             "miss_reason": "credential_lapsed",
             "missed_at": "2026-08-01T12:00:00+00:00",
+            "fingerprint": None,
         }
     ]
 
@@ -1925,6 +1960,7 @@ def test_a_report_that_outruns_its_registration_is_readable_once_it_lands(client
             "condition": None,
             "miss_reason": None,
             "missed_at": None,
+            "fingerprint": None,
         }
     ]
 
@@ -2016,6 +2052,7 @@ def test_malformed_usage_windows_are_omitted_and_a_later_valid_empty_sample_rend
             "condition": None,
             "miss_reason": None,
             "missed_at": None,
+            "fingerprint": None,
         }
     ]
 
@@ -2325,6 +2362,7 @@ def test_a_miss_with_no_prior_sample_renders_a_miss_only_lapsed_row(client: Test
             "condition": "credential_lapsed",
             "miss_reason": "credential_lapsed",
             "missed_at": "2026-08-01T12:00:00+00:00",
+            "fingerprint": None,
         }
     ]
 
@@ -2380,6 +2418,7 @@ def test_a_miss_newer_than_the_sample_sets_lapsed_over_the_surviving_sample(clie
             "condition": "credential_lapsed",
             "miss_reason": "credential_lapsed",
             "missed_at": "2026-08-01T12:05:00+00:00",
+            "fingerprint": None,
         }
     ]
 
@@ -2435,6 +2474,7 @@ def test_a_sample_newer_than_the_miss_clears_the_condition(client: TestClient) -
             "condition": None,
             "miss_reason": "credential_lapsed",
             "missed_at": "2026-08-01T12:00:00+00:00",
+            "fingerprint": None,
         }
     ]
 

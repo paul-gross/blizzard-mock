@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import secrets
 import uuid
 from collections.abc import Mapping, Sequence
@@ -159,6 +160,9 @@ CAPABILITY_DENIAL_DETAIL = "runner capabilities no longer satisfy the chunk's re
 
 #: The one miss reason surfaced as a per-slug `condition` — restated from the real hub, not imported.
 _CREDENTIAL_LAPSED_CONDITION = "credential_lapsed"
+
+#: The only account fingerprint shape stored — restated from the real hub, not imported.
+_FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 
 #: The header a request names its tenant with — the tenant's id, never its name.
 TENANT_HEADER = "X-Blizzard-Tenant"
@@ -2273,11 +2277,13 @@ class MockHubService:
                 continue
         sampled_at = self._parse_instant(payload.get("sampled_at"))
         name = payload.get("name")
+        fingerprint = payload.get("fingerprint")
         return SubscriptionUsageView(
             slug=slug,
             name=str(name) if name else slug,
             sampled_at=sampled_at.isoformat(),
             windows=windows,
+            fingerprint=fingerprint if isinstance(fingerprint, str) and _FINGERPRINT.fullmatch(fingerprint) else None,
         )
 
     def _usage_miss(self, payload: dict[str, Any], *, slug: str) -> SubscriptionUsageMiss:
@@ -2342,6 +2348,7 @@ class MockHubService:
                     name=declaration.name,
                     sampled_at=sample.sampled_at if sample is not None else None,
                     windows=sample.windows if sample is not None else [],
+                    fingerprint=sample.fingerprint if sample is not None else None,
                     condition=_CREDENTIAL_LAPSED_CONDITION if MockHubService._lapsed(sample, miss) else None,
                     miss_reason=miss.reason if miss is not None else None,
                     missed_at=miss.missed_at.isoformat() if miss is not None else None,
