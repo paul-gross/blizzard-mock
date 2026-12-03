@@ -109,6 +109,7 @@ def pull_json(repo_full: str, view: PullView, base_url: str) -> dict[str, Any]:
         "merge_commit_sha": pull.merge_commit_sha,
         "mergeable": view.mergeable,
         "mergeable_state": view.mergeable_state.value,
+        "rebaseable": view.rebaseable,
         "comments": len(pull.comments),
         "head": {"ref": pull.head, "sha": view.head_sha, "label": pull.head},
         "base": {"ref": pull.base, "sha": view.base_sha, "label": pull.base},

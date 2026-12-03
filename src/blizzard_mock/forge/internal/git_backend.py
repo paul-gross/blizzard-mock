@@ -244,6 +244,11 @@ class GitBackend:
             return False
         return True
 
+    def carries_merge_commits(self, repo: RepoModel, base: str, head: str) -> bool:
+        git = self._open(repo.owner, repo.name)
+        span = f"{self.resolve_ref(repo, base)}..{self.resolve_ref(repo, head)}"
+        return int(git.git.rev_list("--merges", "--count", span)) > 0
+
     def origin(self, repo: RepoModel) -> str:
         return str(Path(self._open(repo.owner, repo.name).git_dir))
 

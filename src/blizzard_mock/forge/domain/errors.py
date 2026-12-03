@@ -145,6 +145,13 @@ class MergeMethodNotAllowed(ForgeError):
     status = 405
 
 
+class NotRebaseable(ForgeError):
+    """A rebase merge of a head that carries merge commits (GitHub 405,
+    ``This branch can't be rebased``)."""
+
+    status = 405
+
+
 class RefAlreadyExists(ForgeError):
     """``POST git/refs`` named a ref that already exists (GitHub 422,
     ``Reference already exists``)."""

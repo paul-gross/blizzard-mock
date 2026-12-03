@@ -135,3 +135,41 @@ def test_rebase_update_preserves_each_commit(tmp_path: Path) -> None:
             after = client.get(f"/repos/{REPO}/git/commits/{bare_git(tmp_path, 'rev-parse', rewritten)}").json()
             assert (before["author"], before["message"]) == (after["author"], after["message"])
         assert bare_git(tmp_path, "rev-parse", "main") == pull["base"]["sha"]
+
+
+def _merge_base_into(tmp_path: Path, branch: str) -> None:
+    """Give ``branch`` a base merge — the head a ``resolve`` base-merge leaves."""
+    work = tmp_path / "repos" / "work"
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True)
+
+    git("checkout", branch)
+    git("-c", "user.email=seed@t", "-c", "user.name=seed", "merge", "--no-ff", "-m", "merge main", "main")
+    git("push", str(tmp_path / "repos" / "octocat" / "hello.git"), branch)
+
+
+def test_rebaseable_reads_merge_commits_on_the_head(tmp_path: Path) -> None:
+    with forge(tmp_path) as client:
+        linear = open_pull(client, "ahead")
+        assert linear["rebaseable"] is True
+        assert open_pull(client, "clash")["rebaseable"] is False
+        _merge_base_into(tmp_path, "feature")
+        merged_in = open_pull(client, "feature")
+        assert merged_in["rebaseable"] is False
+        assert client.get(f"/repos/{REPO}/pulls/{merged_in['number']}").json()["rebaseable"] is False
+        client.patch(f"/repos/{REPO}/pulls/{merged_in['number']}", json={"state": "closed"})
+        assert client.get(f"/repos/{REPO}/pulls/{merged_in['number']}").json()["rebaseable"] is None
+
+
+def test_rebase_merge_of_a_merge_commit_head_is_refused(tmp_path: Path) -> None:
+    with forge(tmp_path) as client:
+        _merge_base_into(tmp_path, "feature")
+        pull = open_pull(client, "feature")
+        response = client.put(f"/repos/{REPO}/pulls/{pull['number']}/merge", json={"merge_method": "rebase"})
+        assert response.status_code == 405
+        assert response.json()["message"].startswith("This branch can't be rebased")
+        assert bare_git(tmp_path, "rev-parse", "main") == pull["base"]["sha"]
+        assert bare_git(tmp_path, "rev-parse", "feature") == pull["head"]["sha"]
+        merged = client.put(f"/repos/{REPO}/pulls/{pull['number']}/merge", json={"merge_method": "merge"})
+        assert merged.status_code == 200

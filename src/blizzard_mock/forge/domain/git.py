@@ -99,6 +99,11 @@ class IReadGitBackend(Protocol):
         assert a landed commit is reachable from the base branch."""
         ...
 
+    def carries_merge_commits(self, repo: Repo, base: str, head: str) -> bool:
+        """True when ``base..head`` holds a merge commit — a head GitHub will not
+        rebase-merge (``rebaseable: false``)."""
+        ...
+
 
 class IWriteGitBackend(IReadGitBackend, Protocol):
     def create(self, owner: str, name: str, files: Mapping[str, str]) -> Repo:
