@@ -29,6 +29,7 @@ from blizzard_mock.forge.domain.errors import (
     MergeRejected,
     NotFastForward,
     NotMergeable,
+    NotRebaseable,
     ProtectedBranch,
     PullNotFound,
     RefAlreadyExists,
@@ -91,12 +92,14 @@ class PullView:
         base_sha: str,
         mergeable: bool | None,
         mergeable_state: MergeableState,
+        rebaseable: bool | None = None,
     ) -> None:
         self.pull = pull
         self.head_sha = head_sha
         self.base_sha = base_sha
         self.mergeable = mergeable
         self.mergeable_state = mergeable_state
+        self.rebaseable = rebaseable
 
 
 @dataclass
@@ -389,6 +392,8 @@ class ForgeService:
         head_sha = self._git.resolve_ref(repo, pull.head)
         if sha is not None and sha != head_sha:
             raise HeadMismatch("Head branch was modified. Review and try the merge again.")
+        if method is MergeMethod.REBASE and self._git.carries_merge_commits(repo, pull.base, pull.head):
+            raise NotRebaseable("This branch can't be rebased")
         new_sha = self._land(repo, pull, method, message)
         self._record_merge(repo, pull, new_sha, merged_by=user, head_sha=head_sha)
         return MergeResult(new_sha, "Pull Request successfully merged")
@@ -649,7 +654,16 @@ class ForgeService:
                 raise
             base_sha = pull.closed_base_sha
         mergeable, mstate = self._mergeability(repo, pull)
-        return PullView(pull, head_sha, base_sha, mergeable, mstate)
+        return PullView(pull, head_sha, base_sha, mergeable, mstate, self._rebaseable(repo, pull, mstate))
+
+    def _rebaseable(self, repo: Repo, pull: PullRequest, mstate: MergeableState) -> bool | None:
+        """GitHub's ``rebaseable``, whatever the repository's merge settings: false while the
+        PR is dirty or its head carries a merge commit past its base; unknown once it is closed."""
+        if pull.merged or pull.state is State.CLOSED:
+            return None
+        if mstate is MergeableState.DIRTY:
+            return False
+        return not self._git.carries_merge_commits(repo, pull.base, pull.head)
 
     def _mergeability(self, repo: Repo, pull: PullRequest) -> tuple[bool | None, MergeableState]:
         """Live mergeability: the ``merge_conflict`` lever forces dirty; a merged

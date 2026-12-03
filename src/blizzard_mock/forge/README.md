@@ -69,9 +69,9 @@ armed.
 | `DELETE /repos/{o}/{r}/issues/{n}/labels/{name}` | Remove one label from an issue; 404 if not set |
 | `GET /repos/{o}/{r}/pulls?state=&base=&head=&sort=&direction=&page=&per_page=` | List PRs. `head` is `<owner>:<branch>`; `sort` is `created` (default) or `updated`; `direction` defaults to `desc` for `created`/no sort, `asc` otherwise, ties by number; `per_page` caps at 100 and a paged answer carries a `Link` header (`next`/`last`, `prev`/`first`) |
 | `POST /repos/{o}/{r}/pulls` | Create PR (`head`/`base` branches); 422 if an open PR already exists for the same `head`/`base` |
-| `GET /repos/{o}/{r}/pulls/{n}` | Get PR — live `mergeable`/`mergeable_state`, `merged` |
+| `GET /repos/{o}/{r}/pulls/{n}` | Get PR — live `mergeable`/`mergeable_state`, `rebaseable` (false while the PR is dirty or its head carries a merge commit past its base, whatever the settings), `merged` |
 | `PATCH /repos/{o}/{r}/pulls/{n}` | Close a PR without merge (D-065 terminal) |
-| `PUT /repos/{o}/{r}/pulls/{n}/merge` | Real merge into `base` by `merge_method` — a merge commit, one squash commit on the base tip, or a forced rebase; 405 conflict, 409 stale-sha |
+| `PUT /repos/{o}/{r}/pulls/{n}/merge` | Real merge into `base` by `merge_method` — a merge commit, one squash commit on the base tip, or a forced rebase; 405 conflict, 405 `This branch can't be rebased` for a rebase of a head carrying a merge commit, 409 stale-sha |
 | `PUT /repos/{o}/{r}/pulls/{n}/update-branch` | Merge `base` into head (advances `head.sha`), clears `stale_branch` → 202; 409 stale `expected_head_sha` |
 | `GET /repos/{o}/{r}/pulls/{n}/merge` | Merged-check → 204 / 404 |
 | `GET /repos/{o}/{r}/commits/{ref}` | Resolve a commit |
