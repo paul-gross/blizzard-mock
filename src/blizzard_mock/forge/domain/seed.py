@@ -1,5 +1,6 @@
 """Decisions for the fixture seed control plane."""
 
+import base64
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import IntEnum
@@ -182,4 +183,21 @@ def pull_differences(
     if "checks" in seed.model_fields_set:
         expected["checks"] = seed.checks
         held["checks"] = "pending" if checks_pending else "passed"
-    return differences(expected, held)
+    diff = differences(expected, held)
+    if "commits" in diff:
+        diff["commits"] = [
+            (c.message, c.author, {path: _json_file_content(content) for path, content in c.files.items()})
+            for c in commits
+        ]
+    return diff
+
+
+def _json_file_content(content: str | None) -> str | dict[str, str] | None:
+    if content is None:
+        return None
+    try:
+        content.encode("utf-8")
+    except UnicodeEncodeError:
+        raw = content.encode("utf-8", errors="surrogateescape")
+        return {"encoding": "base64", "content": base64.b64encode(raw).decode("ascii")}
+    return content

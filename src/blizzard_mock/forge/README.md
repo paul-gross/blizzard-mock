@@ -203,6 +203,8 @@ models in `domain/seed.py`, and the history and transaction ports in
   repositories. Supply comments alongside their issue in the same batch; issue and
   pull keys identify previously seeded objects per repository. Repeated seeds
   report existing objects and any differences rather than overwriting them.
+  A pull's differing live commits report UTF-8 file contents as strings, deletions
+  as `null`, and non-UTF-8 contents as `{"encoding": "base64", "content": "..."}`.
   Results identify created or existing objects; `check: true` previews the batch
   without committing it. Pull seeds can write branch history and merge into the base.
 - `POST /_seed/reset` clears the forge's in-memory metadata and seed bindings,

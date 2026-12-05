@@ -1,5 +1,6 @@
 """Seed reconciliation through the forge's HTTP and real-git boundaries."""
 
+import base64
 import subprocess
 from copy import deepcopy
 from pathlib import Path
@@ -112,6 +113,32 @@ def test_pull_reconciliation_with_binary_base_file(tmp_path: Path) -> None:
             result = batch(client, items(), check=check)
             assert not result["pull-one"].get("differs")
             assert result["pull-one"]["head_sha"] == created["pull-one"]["head_sha"]
+
+
+def test_pull_reconciliation_reports_live_binary_without_rewriting_branch(tmp_path: Path) -> None:
+    with forge(tmp_path) as client:
+        batch(client, items())
+        work = tmp_path / "repos" / "work"
+        origin = tmp_path / "repos" / "octocat" / "hello.git"
+        subprocess.run(["git", "-C", str(work), "fetch", str(origin), "seed-feature"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(work), "checkout", "-b", "seed-feature", "FETCH_HEAD"], check=True, capture_output=True
+        )
+        content = b"\xff\x00new binary"
+        (work / "new.txt").write_bytes(content)
+        subprocess.run(["git", "-C", str(work), "commit", "-am", "binary change"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(work), "push", str(origin), "seed-feature"], check=True, capture_output=True)
+        head = bare_git(tmp_path, "rev-parse", "refs/heads/seed-feature")
+
+        for check in (True, False):
+            result = batch(client, items(), check=check)["pull-one"]
+            assert not result["created"]
+            commits = result["differs"]["commits"]
+            assert commits[0][2]["new.txt"] == "hello\n"
+            binary = commits[1][2]["new.txt"]
+            assert binary["encoding"] == "base64"
+            assert base64.b64decode(binary["content"]) == content
+            assert bare_git(tmp_path, "rev-parse", "refs/heads/seed-feature") == head
 
 
 def test_repo_check_status_history_and_ignored_dates(tmp_path: Path) -> None:
