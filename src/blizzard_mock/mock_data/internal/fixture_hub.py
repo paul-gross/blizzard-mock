@@ -1,0 +1,85 @@
+"""Read the selected tenant's fixture planning state through the hub's public API."""
+
+from dataclasses import dataclass
+
+import httpx2 as httpx
+from pydantic import BaseModel, TypeAdapter, ValidationError
+
+
+class HubRefusal(ValueError):
+    """The hub cannot supply an authorized planning snapshot."""
+
+
+class _Tenant(BaseModel):
+    tenant_id: str
+    permissions: list[str]
+
+
+class _Identity(BaseModel):
+    hub_admin: bool
+    tenants: list[_Tenant]
+
+
+class _Secret(BaseModel):
+    name: str
+    retired: bool
+
+
+@dataclass(frozen=True)
+class HubSnapshot:
+    tenant_id: str
+    config: dict[str, object]
+    credentials: list[dict[str, object]]
+    secrets: dict[str, bool]
+
+
+def read_hub(base_url: str, *, transport: httpx.BaseTransport | None = None) -> HubSnapshot:
+    """Read an authorized snapshot from an environment-validated hub URL.
+
+    Secret metadata is reduced to names and retirement state; no response body is included in errors.
+    """
+    with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
+        identity_data = _get(client, "/api/me")
+        try:
+            identity = _Identity.model_validate(identity_data, strict=True)
+        except ValidationError:
+            raise HubRefusal("invalid hub identity response") from None
+        if not identity.hub_admin or not identity.tenants:
+            raise HubRefusal("hub administrator and first tenant are required")
+        tenant = identity.tenants[0]
+        if not tenant.tenant_id or not {"config:edit", "graph:edit", "chunk:control"} <= set(tenant.permissions):
+            raise HubRefusal("first tenant lacks required permissions")
+        headers = {"X-Blizzard-Tenant": tenant.tenant_id}
+        config = _get(client, "/api/config/export", headers=headers, params={"version": "3"})
+        inventory = _get(client, "/api/credentials", headers=headers, params={"include_retired": "true"})
+        secret_data = _get(client, "/api/secrets", headers=headers, params={"include_retired": "true"})
+        try:
+            config = TypeAdapter(dict[str, object]).validate_python(config, strict=True)
+            inventory = TypeAdapter(dict[str, object]).validate_python(inventory, strict=True)
+            credentials = TypeAdapter(list[dict[str, object]]).validate_python(
+                inventory.get("credentials"), strict=True
+            )
+            secrets = TypeAdapter(list[_Secret]).validate_python(secret_data, strict=True)
+        except ValidationError:
+            raise HubRefusal("invalid hub planning response") from None
+        if config.get("version") != 3:
+            raise HubRefusal("invalid hub config export")
+        return HubSnapshot(tenant.tenant_id, config, credentials, {s.name: s.retired for s in secrets})
+
+
+def _get(
+    client: httpx.Client,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+) -> object:
+    try:
+        response = client.get(path, headers=headers, params=params)
+        if not 200 <= response.status_code < 300:
+            raise HubRefusal(f"hub request {path} failed (HTTP {response.status_code})")
+        return response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        if isinstance(exc, HubRefusal):
+            raise
+        raise HubRefusal(f"hub request {path} failed") from None

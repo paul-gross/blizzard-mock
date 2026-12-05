@@ -1850,3 +1850,53 @@ def fixture_list() -> None:
 def fixture_apply(name: str, version: str | None) -> None:
     """Apply the named fixture scenario, minting its consistent world."""
     _not_implemented(f"fixture apply (name={name!r}, version={version!r})")
+
+
+@fixture.command("check")
+@click.argument("paths", nargs=-1, required=True, type=click.Path(path_type=Path))
+@click.option("--env", "env", required=True, help="Feature environment to inspect.")
+@click.option("--prefix", default="", help="Prefix fixture keys.")
+@click.option("--seed", type=int, default=1, help="Generator seed.")
+@click.option("--report", type=click.Choice(["text", "json"]), default="text")
+def fixture_check(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str) -> None:
+    """Plan fixture files against an environment without writing."""
+    import json
+    import sqlite3
+    import time
+
+    from .internal.fixture_application import check_fixtures, workspace_root
+
+    started = time.monotonic()
+    try:
+        plan = check_fixtures(paths, env, workspace_root(Path.cwd()), prefix)
+    except sqlite3.Error:
+        raise click.UsageError("cannot read fixture ledger") from None
+    except (ValueError, OSError) as exc:
+        raise click.UsageError(str(exc)) from None
+    created: dict[str, int] = {}
+    unchanged: dict[str, int] = {}
+    for item in plan.intentions:
+        counts = created if item.action == "create" else unchanged
+        if item.action != "unreconciled":
+            counts[item.kind] = counts.get(item.kind, 0) + 1
+    differences = [
+        {"kind": d.kind, "key": d.key, "field": d.field, "env": d.env, "fixture": d.fixture} for d in plan.differences
+    ]
+    result = {
+        "created": created,
+        "unchanged": unchanged,
+        "unreconciled": differences,
+        "seconds": round(time.monotonic() - started, 3),
+    }
+    if report == "json":
+        click.echo(json.dumps(result))
+    else:
+        click.echo(f"Prospective creates: {created}; unchanged/adopted: {unchanged}")
+        for difference in differences:
+            click.echo(
+                f"Unreconciled {difference['kind']} {difference['key']}: {difference['field']} "
+                f"(env={json.dumps(difference['env'])}, fixture={json.dumps(difference['fixture'])})"
+            )
+        click.echo(f"Seconds: {result['seconds']}")
+    if differences:
+        raise click.exceptions.Exit(3)
