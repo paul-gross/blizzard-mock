@@ -1,0 +1,175 @@
+"""Shell reference and reconciliation rules over a read-only target snapshot."""
+
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Protocol, cast
+
+from pydantic import BaseModel
+
+from .application import ApplicationPlan, ApplicationRefusal, Difference, Document, Intention
+from .models import ShellFixture
+
+
+@dataclass(frozen=True)
+class ShellSnapshot:
+    """Authoritative v3 export, real credential slugs, secret names, and ledger keys."""
+
+    config: Mapping[str, object]
+    credentials: frozenset[str]
+    secrets: frozenset[str]
+    ledger: frozenset[tuple[str, str]]
+
+
+class ShellReader(Protocol):
+    def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot: ...
+
+
+_COLLECTIONS = (
+    ("forges", "forge", "slug"),
+    ("secrets", "secret", "name"),
+    ("credentials", "credential", "slug"),
+    ("work_sources", "source", "slug"),
+    ("repositories", "repository", "slug"),
+    ("projects", "project", "slug"),
+    ("urgencies", "urgency", "slug"),
+)
+
+
+def _records(documents: Sequence[Document]):
+    for document in documents:
+        fixture = cast(ShellFixture, document.fixture)
+        for collection, kind, key_field in _COLLECTIONS:
+            for index, record in enumerate(getattr(fixture, collection)):
+                yield document, collection, index, kind, getattr(record, key_field), record
+
+
+def _declared(model: BaseModel) -> dict[str, object]:
+    # exclude_unset recurses, retaining explicit null at every depth.
+    return model.model_dump(exclude_unset=True, mode="json", by_alias=True)
+
+
+def _diffs(kind: str, key: str, model: BaseModel, held: Mapping[str, object], path: str = "") -> Iterator[Difference]:
+    declared = _declared(model)
+    for field, value in declared.items():
+        name = f"{path}.{field}" if path else field
+        actual = held.get(field)
+        model_field = next(name for name, info in type(model).model_fields.items() if (info.alias or name) == field)
+        nested = getattr(model, model_field)
+        if isinstance(nested, BaseModel) and isinstance(actual, dict):
+            yield from _diffs(kind, key, nested, cast(dict[str, object], actual), name)
+        elif value != actual:
+            yield Difference(kind, key, name, actual, value)
+
+
+class ShellHandler:
+    def __init__(self, reader: ShellReader) -> None:
+        self._reader = reader
+
+    def validate(self, documents: Sequence[Document]) -> None:
+        seen: set[tuple[str, str]] = set()
+        for document in documents:
+            fixture = cast(ShellFixture, document.fixture)
+            for field in ("people", "invitations"):
+                if getattr(fixture, field):
+                    raise ApplicationRefusal(f"{document.location((field,))}: shell.{field} is not yet applied")
+        for document, collection, index, kind, key, _ in _records(documents):
+            identity = (kind, key)
+            if identity in seen:
+                raise ApplicationRefusal(f"{document.location((collection, index))}: duplicate {kind} key {key}")
+            seen.add(identity)
+
+    def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan:
+        entries = list(_records(documents))
+        keys = frozenset((kind, key) for _, _, _, kind, key, _ in entries)
+        snapshot = self._reader.snapshot(keys)
+        held: dict[str, dict[str, Mapping[str, object]]] = {}
+        for collection, kind, _ in _COLLECTIONS:
+            if kind == "secret":
+                continue
+            values = cast(list[Mapping[str, object]], snapshot.config.get(collection, []))
+            held[kind] = {str(value["slug"]): value for value in values}
+        # The export can synthesize credentials that have not been persisted.
+        held["credential"] = {key: value for key, value in held["credential"].items() if key in snapshot.credentials}
+        known = set(keys)
+        known.update((kind, key) for kind, records in held.items() for key in records)
+        known.update(("secret", key) for key in snapshot.secrets)
+
+        def require(document: Document, path: tuple[str | int, ...], kind: str, key: str | None) -> None:
+            if key is not None and (kind, key) not in known:
+                raise ApplicationRefusal(f"{document.location(path)}: unresolved {kind} reference {key}")
+
+        for document, collection, index, kind, _, record in entries:
+            path = (collection, index)
+            if kind == "credential":
+                require(document, (*path, "forge"), "forge", record.forge)
+                require(document, (*path, "secret"), "secret", record.secret)
+            elif kind in ("source", "repository"):
+                require(document, (*path, "forge"), "forge", record.forge)
+                require(document, (*path, "credential"), "credential", record.credential)
+            elif kind == "project":
+                for field, target in (
+                    ("sources", "source"),
+                    ("repositories", "repository"),
+                    ("landing_order", "repository"),
+                ):
+                    for item in cast(list[str], getattr(record, field) or []):
+                        require(document, (*path, field), target, item)
+                for item in cast(dict[str, str], record.repository_branches or {}):
+                    require(document, (*path, "repository_branches"), "repository", item)
+        for document in documents:
+            fixture = cast(ShellFixture, document.fixture)
+            for key in fixture.urgency_order:
+                require(document, ("urgency_order",), "urgency", key)
+            if fixture.settings is not None:
+                require(document, ("settings", "default_urgency"), "urgency", fixture.settings.default_urgency)
+
+        intentions: list[Intention] = []
+        differences: list[Difference] = []
+        for _, _, _, kind, key, record in entries:
+            exists = key in snapshot.secrets if kind == "secret" else key in held[kind]
+            declared = _declared(record)
+            if not exists:
+                intentions.append(Intention(kind, key, "create", declared))
+            elif kind == "secret":
+                intentions.append(Intention(kind, key, "unchanged" if (kind, key) in snapshot.ledger else "adopt"))
+            elif (kind, key) in {("project", "default"), ("urgency", "standard")} and (
+                kind,
+                key,
+            ) not in snapshot.ledger:
+                intentions.append(Intention(kind, key, "adopt-default", declared))
+            else:
+                record_differences = list(_diffs(kind, key, record, held[kind][key]))
+                differences.extend(record_differences)
+                intentions.append(
+                    Intention(
+                        kind,
+                        key,
+                        "unreconciled"
+                        if record_differences
+                        else ("unchanged" if (kind, key) in snapshot.ledger else "adopt"),
+                    )
+                )
+
+        current_order = cast(list[str], snapshot.config.get("urgency_order") or [])
+        planned_order = list(current_order)
+        for document in documents:
+            fixture = cast(ShellFixture, document.fixture)
+            if fixture.settings is not None:
+                declared = _declared(fixture.settings)
+                current = cast(Mapping[str, object], snapshot.config.get("settings") or {})
+                default = fixture.settings.default_urgency
+                settings_differences = list(_diffs("settings", "settings", fixture.settings, current))
+                if not prefix and default is not None and ("urgency", default) in keys:
+                    if settings_differences:
+                        intentions.append(Intention("settings", "settings", "edit", declared))
+                else:
+                    differences.extend(settings_differences)
+            elif "settings" in fixture.model_fields_set and snapshot.config.get("settings") is not None:
+                differences.append(Difference("settings", "settings", "settings", snapshot.config["settings"], None))
+            if fixture.urgency_order:
+                for key in fixture.urgency_order:
+                    if ("urgency", key) in keys and key not in held["urgency"] and key not in planned_order:
+                        planned_order.append(key)
+        if planned_order != current_order:
+            intentions.append(Intention("urgency_order", "urgency_order", "edit", {"urgency_order": planned_order}))
+        return ApplicationPlan(tuple(intentions), tuple(differences))
