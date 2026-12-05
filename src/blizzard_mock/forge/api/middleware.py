@@ -46,13 +46,15 @@ REQUEST_ID_HEADER = "X-GitHub-Request-Id"
 class ForgeCoordinationMiddleware(BaseHTTPMiddleware):
     """Exclude seed transactions from other stateful request handlers."""
 
-    def __init__(self, app: ASGIApp, levers: ILeverStore) -> None:
+    def __init__(self, app: ASGIApp, levers: ILeverStore, serialize_mutations: bool = False) -> None:
         super().__init__(app)
         self._levers = levers
         self._condition = asyncio.Condition()
         self._readers = 0
         self._writer = False
         self._waiting_writers = 0
+        self._mutation_lock = asyncio.Lock()
+        self._serialize_mutations = serialize_mutations
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         path = request.url.path
@@ -79,6 +81,9 @@ class ForgeCoordinationMiddleware(BaseHTTPMiddleware):
                 await self._condition.wait_for(lambda: not self._writer and self._waiting_writers == 0)
                 self._readers += 1
         try:
+            if self._serialize_mutations and not seed and request.method not in ("GET", "HEAD", "OPTIONS"):
+                async with self._mutation_lock:
+                    return await call_next(request)
             return await call_next(request)
         finally:
             async with self._condition:

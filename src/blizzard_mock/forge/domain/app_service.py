@@ -70,7 +70,9 @@ class AppService:
         elif kind is LeverKind.REVOKE_TOKEN:
             self._revoke(params)
         elif kind is LeverKind.SUSPEND_INSTALLATION:
-            self._installation(params).suspended_at = self._clock.now()
+            installation = self._installation(params)
+            installation.suspended_at = self._clock.now()
+            self._registry.put_installation(installation)
         elif kind is LeverKind.DELETE_INSTALLATION:
             self._installation(params)
             assert params.installation_id is not None
@@ -78,19 +80,25 @@ class AppService:
         elif kind is LeverKind.REMOVE_REPOSITORY:
             if params.repo is None:
                 raise ValidationError("remove_repository requires installation_id and repo")
-            self._installation(params).repositories.discard(params.repo)
+            installation = self._installation(params)
+            installation.repositories.discard(params.repo)
+            self._registry.put_installation(installation)
         elif kind is LeverKind.SET_PERMISSIONS:
-            self._installation(params).permissions = _checked_permissions(params.permissions)
+            installation = self._installation(params)
+            installation.permissions = _checked_permissions(params.permissions)
+            self._registry.put_installation(installation)
 
     def _revoke(self, params: LeverParams) -> None:
         if params.token is None and params.installation_id is not None:
             for minted in self._registry.installation_tokens(params.installation_id):
                 minted.revoked = True
+                self._registry.put_token(minted)
             return
         token = self._registry.get_token(params.token or "")
         if token is None:
             raise ValidationError("revoke_token requires a registered token or an installation_id")
         token.revoked = True
+        self._registry.put_token(token)
 
     def reset(self) -> None:
         self._registry.clear()

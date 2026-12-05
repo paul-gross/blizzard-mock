@@ -3,7 +3,7 @@
 The hub's GitHub work source reads many issues in one request: aliased
 ``issueOrPullRequest(number:)`` fields under one ``repository(owner:, name:)``. This route is not a GraphQL
 engine; it recognizes exactly that shape, so an unrecognized query answers a GraphQL ``errors`` entry rather than
-a guess. Each alias answers from the in-memory issue state (a pull request answers as an issue, its title and body
+a guess. Each alias answers from the issue state (a pull request answers as an issue, its title and body
 from the shared number space); a missing number answers ``null`` for its alias with a ``NOT_FOUND`` error, as GitHub
 does. Comments come only when the query selects ``comments``.
 """

@@ -1,11 +1,13 @@
 """Composition root — wire the forge and build the FastAPI app.
 
 The single place collaborators are constructed (``bzh:dependency-injection``):
-the GitPython backend, the in-memory state and lever stores, the request journal, the clock, and the
+the GitPython backend, the selected metadata stores, the request journal, the clock, and the
 ``ForgeService`` are bound here and stashed on ``app.state`` for the routers.
 """
 
 from __future__ import annotations
+
+from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request
@@ -45,30 +47,54 @@ from blizzard_mock.forge.internal.git_backend import GitBackend
 from blizzard_mock.forge.internal.journal_store import InMemoryRequestJournal
 from blizzard_mock.forge.internal.lever_store import InMemoryLeverStore
 from blizzard_mock.forge.internal.rate_ledger import InMemoryRateLedger
+from blizzard_mock.forge.internal.sqlite.app_registry import SQLiteAppRegistry
+from blizzard_mock.forge.internal.sqlite.check_store import SQLiteCheckRunStore
+from blizzard_mock.forge.internal.sqlite.database import Database
+from blizzard_mock.forge.internal.sqlite.lever_store import SQLiteLeverStore
+from blizzard_mock.forge.internal.sqlite.state_store import SQLiteForgeState
+from blizzard_mock.forge.internal.sqlite.status_store import SQLiteStatusStore
 from blizzard_mock.forge.internal.state_store import InMemoryForgeState
 from blizzard_mock.forge.internal.status_store import InMemoryStatusStore
 
 
 def create_app(config: ForgeConfig, *, clock: Clock | None = None) -> FastAPI:
     """Build a fully wired forge app from resolved config."""
+    db = Database(config.runtime_dir) if config.runtime_dir is not None else None
+    try:
+        return _create_app(config, clock=clock, db=db)
+    except BaseException:
+        if db is not None:
+            db.close()
+        raise
+
+
+def _create_app(config: ForgeConfig, *, clock: Clock | None, db: Database | None) -> FastAPI:
     log = structlog.get_logger("blizzard_mock.forge")
     the_clock = clock if clock is not None else resolve_clock()
 
     git = GitBackend(config.repos_dir, GitErrorFactory(log))
-    state = InMemoryForgeState()
-    levers = InMemoryLeverStore()
+    state = SQLiteForgeState(db) if db else InMemoryForgeState()
+    levers = SQLiteLeverStore(db) if db else InMemoryLeverStore()
     journal = InMemoryRequestJournal()
-    checks = InMemoryCheckRunStore()
+    checks = SQLiteCheckRunStore(db) if db else InMemoryCheckRunStore()
     rate = InMemoryRateLedger(the_clock)
-    registry = InMemoryAppRegistry()
-    statuses = InMemoryStatusStore()
+    registry = SQLiteAppRegistry(db) if db else InMemoryAppRegistry()
+    statuses = SQLiteStatusStore(db) if db else InMemoryStatusStore()
     apps = AppService(registry, levers, the_clock)
     service = ForgeService(git, state, levers, the_clock, checks, rate, apps, statuses)
 
-    app = FastAPI(title="blizzard-mock forge", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            if db is not None:
+                db.close()
+
+    app = FastAPI(title="blizzard-mock forge", version="0.1.0", lifespan=lifespan)
     if isinstance(the_clock, ControlledClock):
         app.include_router(clock_router(the_clock))
-    app.state.transactions = ForgeTransactionUnit(git, state, levers)
+    app.state.transactions = ForgeTransactionUnit(git, state, levers, db.transaction if db else None)
     app.state.seed_service = SeedService(
         git, app.state.transactions, service, state, registry, levers, checks, statuses
     )
@@ -81,7 +107,7 @@ def create_app(config: ForgeConfig, *, clock: Clock | None = None) -> FastAPI:
     # Inside LeverMiddleware: a lever refusal is never counted or hashed.
     app.add_middleware(RateHeaderMiddleware, rate=rate)
     app.add_middleware(LeverMiddleware, levers=levers, rate=rate, apps=apps, journal=journal)
-    app.add_middleware(ForgeCoordinationMiddleware, levers=levers)
+    app.add_middleware(ForgeCoordinationMiddleware, levers=levers, serialize_mutations=db is not None)
     # Added last, so it is outermost and stamps every answer.
     app.add_middleware(RequestIdMiddleware)
 

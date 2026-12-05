@@ -1,8 +1,8 @@
 """Entrypoint for the mock GitHub forge service (``blizzard-mock-forge``).
 
 Resolves config (``--repos-dir`` / ``BZ_FORGE_REPOS_DIR``, ``--host`` /
-``BZ_FORGE_HOST``, ``--port`` / ``BZ_FORGE_PORT``) and serves the forge FastAPI
-app with uvicorn, bound to the winter service band.
+``BZ_FORGE_HOST``, ``--port`` / ``BZ_FORGE_PORT``, and optional
+``BZ_FORGE_RUNTIME``) and serves the forge FastAPI app with uvicorn.
 """
 
 from __future__ import annotations
