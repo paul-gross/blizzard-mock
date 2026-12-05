@@ -12,6 +12,7 @@ import re
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Protocol
 
 from blizzard_mock.forge.domain.app_service import AppService
 from blizzard_mock.forge.domain.checks import CHECK_STATUSES, CheckSpec, ICheckRunStore
@@ -63,6 +64,7 @@ from blizzard_mock.forge.domain.models import (
 from blizzard_mock.forge.domain.rate import IRateLedger
 from blizzard_mock.forge.domain.state import IWriteForgeState
 from blizzard_mock.forge.domain.statuses import IWriteStatusStore, Status
+from blizzard_mock.forge.domain.transactions import ForgeTransaction
 
 #: GitHub's account and repository name rules, which ``create_repository`` holds a new name to.
 _OWNER_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
@@ -118,6 +120,25 @@ class PullPage:
         return max(-(-self.total // self.per_page), 1)
 
 
+class PullLifecycle(Protocol):
+    def get_pull(self, owner: str, name: str, number: int) -> PullView: ...
+    def create_pull(
+        self, owner: str, name: str, *, title: str, body: str, head: str, base: str, user: str
+    ) -> PullView: ...
+    def merge_pull(
+        self,
+        owner: str,
+        name: str,
+        number: int,
+        *,
+        method: MergeMethod,
+        message: str | None,
+        sha: str | None,
+        user: str,
+    ) -> MergeResult: ...
+    def set_pull_state(self, owner: str, name: str, number: int, *, state: State) -> PullView: ...
+
+
 class ForgeService:
     """The composition-root-wired service every forge route delegates to."""
 
@@ -140,6 +161,19 @@ class ForgeService:
         self._rate = rate
         self._apps = apps
         self._statuses = statuses
+
+    def for_transaction(self, transaction: ForgeTransaction) -> PullLifecycle:
+        """Bind pull lifecycle operations to the transaction's isolated participants."""
+        return ForgeService(
+            transaction.git,
+            transaction.state,
+            transaction.levers,
+            self._clock,
+            self._checks,
+            self._rate,
+            self._apps,
+            self._statuses,
+        )
 
     # -- repositories ------------------------------------------------------
 

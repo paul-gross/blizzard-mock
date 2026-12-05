@@ -6,7 +6,7 @@ Mergeability uses real refs; merges update the base branch
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -18,6 +18,27 @@ class GitAuthor:
     name: str
     email: str
     date: str  # ISO-8601, as git records it
+
+
+@dataclass(frozen=True)
+class HistoryCommit:
+    """A commit's file updates; unchanged entries are ignored when comparing.
+
+    Author is a fixture key, stored as the git author name with a fixed email.
+    Files are UTF-8 whole contents; omitted paths retain their previous contents.
+    """
+
+    message: str
+    author: str
+    at: str
+    files: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class BranchHistoryCommit:
+    message: str
+    author: str
+    files: Mapping[str, str | None]
 
 
 @dataclass(frozen=True)
@@ -146,3 +167,37 @@ class IWriteGitBackend(IReadGitBackend, Protocol):
         """Set ``refs/heads/<ref>`` to point at ``sha`` unconditionally — the
         raw ref write behind the domain's fast-forward check."""
         ...
+
+
+class ISeedGitBackend(IWriteGitBackend, Protocol):
+    def invalidate_cache(self) -> None: ...
+
+    """Git operations needed by fixture seeding and its transactions."""
+
+    def branch_history(self, repo: Repo, base: str, head: str) -> list[BranchHistoryCommit]: ...
+    def branch_files(self, repo: Repo, ref: str) -> dict[str, str]: ...
+
+    def history_matches(self, repo: Repo, default_branch: str, history: Sequence[HistoryCommit]) -> bool:
+        """Compare ordered messages, author keys and effective file updates, ignoring dates."""
+        ...
+
+    def create_history(self, owner: str, name: str, default_branch: str, history: Sequence[HistoryCommit]) -> Repo:
+        """Create an origin with the supplied nonempty history and default branch."""
+        ...
+
+    def write_history(self, repo: Repo, branch: str, base: str, history: Sequence[HistoryCommit]) -> str:
+        """Create a branch at base and append the supplied commits, returning its head."""
+        ...
+
+
+class GitTransaction(Protocol):
+    @property
+    def git(self) -> ISeedGitBackend: ...
+
+    def publish(self) -> None: ...
+    def rollback(self) -> None: ...
+    def close(self) -> None: ...
+
+
+class GitTransactionFactory(Protocol):
+    def begin(self, repos: Sequence[tuple[str, str]]) -> GitTransaction: ...

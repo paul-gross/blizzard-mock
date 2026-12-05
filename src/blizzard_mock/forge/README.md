@@ -95,7 +95,7 @@ armed.
 
 ## Conditional reads and rate headers
 
-Over the `/repos/` surface only (`/_levers`, `/healthz`, the docs routes, and the
+Over the `/repos/` surface only (`/_levers`, `/_seed`, `/healthz`, the docs routes, and the
 browser pages carry neither):
 
 - Every `200` `GET` answers a strong `ETag`, a hash of its body, so it changes
@@ -187,6 +187,36 @@ from the next request with empty issues, pulls, and labels. Answers `201 {full_n
 default_branch}`, `409` when it exists, `422` for an invalid owner or name or an unknown seed. Test
 control, not GitHub surface; exempt from the request-scoped levers like `/_levers`.
 
+## Fixture seed control (`/_seed`)
+
+The seed routes are test controls, not GitHub endpoints. Discover their request and
+response shapes in the forge's OpenAPI document at `/openapi.json` or interactive
+docs at `/docs`. For field semantics and validation, see `api/seed.py`, the seed
+models in `domain/seed.py`, and the history and transaction ports in
+`domain/git.py` and `domain/transactions.py`.
+
+- `POST /_seed/repos` creates a bare repository with the supplied default branch
+  and commit history. An existing matching history answers `200`, a new repository
+  `201`, and a differing one `409`; it does not overwrite existing history.
+  Set `check: true` to get the decision without creating the repository.
+- `POST /_seed/batch` seeds labels, issues, comments, and pulls against existing
+  repositories. Supply comments alongside their issue in the same batch; issue and
+  pull keys identify previously seeded objects per repository. Repeated seeds
+  report existing objects and any differences rather than overwriting them.
+  A pull's differing live commits report UTF-8 file contents as strings, deletions
+  as `null`, and non-UTF-8 contents as `{"encoding": "base64", "content": "..."}`.
+  Results identify created or existing objects; `check: true` previews the batch
+  without committing it. Pull seeds can write branch history and merge into the base.
+- `POST /_seed/reset` clears the forge's in-memory metadata and seed bindings,
+  levers, check and status data, and App registry, and invalidates the forge's
+  opened-repository cache. It preserves the request journal, rate plumbing, and
+  clock. It does not write to git or remove repositories or refs; client caches
+  are unaffected.
+
+Seeded metadata and key bindings live only for the forge process, while bare git
+repositories survive it. Resetting metadata does not undo git history created by
+seeding, so a later seed must account for the refs left behind.
+
 ## Lever surface (`/_levers`)
 
 With the controlled clock enabled, `GET /_clock` reads `now` and `POST /_clock`
@@ -228,11 +258,12 @@ clear one it armed.
 
 ## Request journal (`/_journal`)
 
-Every request outside the exempt routes (`/_levers`, `/_journal`, `/_repos`, `/_clock`, `/healthz`, the docs routes)
+Every request outside the exempt routes (`/_levers`, `/_journal`, `/_repos`, `/_seed`, `/_clock`, `/healthz`, the docs routes)
 is journaled in arrival order as `{method, path, status}` — the status it was answered, a lever refusal included. A
 request takes its place when it arrives, so a `latency`-delayed request keeps its position; a read lists only answered
 requests. The journal holds the latest 10,000 entries (`JOURNAL_CAPACITY`); past that, the oldest is dropped.
-`GET /_journal` answers `{"entries": [...]}`; `DELETE /_journal` clears it. `POST /_levers/reset` leaves it alone.
+`GET /_journal` answers `{"entries": [...]}`; `DELETE /_journal` clears it. Both
+`POST /_levers/reset` and `POST /_seed/reset` leave it alone.
 
 ## Recorded decisions (corpus was silent)
 
@@ -279,12 +310,19 @@ requests. The journal holds the latest 10,000 entries (`JOURNAL_CAPACITY`); past
   `MockInstallation`, `MockToken`, the `IAppRegistry` seam) and `AppService`, the rules for
   authentication, JWT checks, mint, and per-route authorization; `internal/app_registry.py`
   holds them in memory.
-- `api/` — GitHub-shaped routers (controllers hold only `ForgeService`,
+- `domain/seed.py`, `domain/seed_service.py` and the seed, git, and transaction
+  ports — seed models, reconciliation and transaction rules; `api/seed.py` exposes
+  the controls, backed by the in-memory stores and git adapter.
+- `api/` — GitHub-shaped and seed routers (controllers delegate writes to domain services,
   `bzh:controller-read-only`) + serialization + the request-lever middleware and the conditional/rate middleware
   inside it.
 - `app.py` — the composition root wiring it all (`bzh:dependency-injection`).
 
 Owns `tests/test_forge_smoke.py`, `tests/test_forge_refs.py`,
-`tests/test_forge_listing.py`, `tests/test_forge_levers_policies.py`, `tests/test_forge_apps.py`, and
-`tests/test_forge_rate.py` — unit + component coverage (`blizzard-mock:unit-test`),
+`tests/test_forge_listing.py`, `tests/test_forge_levers_policies.py`, `tests/test_forge_apps.py`,
+`tests/test_forge_rate.py`, `tests/test_forge_seed.py`, `tests/test_forge_seed_keys.py`,
+`tests/test_forge_seed_reconcile.py`, `tests/test_forge_seed_validation.py`, `tests/test_forge_seed_optional.py`,
+`tests/test_forge_seed_reset.py`, `tests/test_forge_transactions.py`, and
+`tests/test_forge_request_isolation.py` —
+unit + component coverage (`blizzard-mock:unit-test`),
 real bare repos in tmp dirs.

@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -25,12 +25,14 @@ from blizzard_mock.forge.domain.errors import (
     RepoNotFound,
 )
 from blizzard_mock.forge.domain.git import (
+    BranchHistoryCommit,
     GitAuthor,
     GitCommit,
     GitCompare,
     GitCompareCommit,
     GitCompareFile,
     GitTreeEntry,
+    HistoryCommit,
 )
 from blizzard_mock.forge.domain.models import Repo as RepoModel
 from blizzard_mock.forge.internal.errors import GitErrorFactory
@@ -52,6 +54,55 @@ _MERGE_IDENTITY = {
     "GIT_COMMITTER_NAME": "blizzard-mock forge",
     "GIT_COMMITTER_EMAIL": "forge@blizzard-mock.local",
 }
+_HISTORY_EMAIL = "fixture@blizzard-mock.local"
+
+
+class _GitTransaction:
+    def __init__(
+        self,
+        backend: GitBackend,
+        root: Path,
+        errors: GitErrorFactory,
+        invalidate: Callable[[], None],
+        repos: Sequence[tuple[str, str]],
+    ) -> None:
+        self._invalidate = invalidate
+        self._temp = tempfile.TemporaryDirectory(prefix=".forge-transaction-", dir=root)
+        self._root = Path(self._temp.name)
+        staged_root = self._root / "staged"
+        self.git = GitBackend(staged_root, errors)
+        self._paths: list[tuple[Path, Path, Path]] = []
+        self._published: list[tuple[Path, Path]] = []
+        try:
+            for owner, name in dict.fromkeys(repos):
+                original = Path(backend.origin(backend.get_repo(owner, name)))
+                staged = staged_root / owner / f"{name}.git"
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(original, staged, symlinks=True)
+                backup = self._root / "backup" / owner / f"{name}.git"
+                self._paths.append((original, staged, backup))
+        except BaseException:
+            self.close()
+            raise
+
+    def publish(self) -> None:
+        for original, staged, backup in self._paths:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            original.rename(backup)
+            self._published.append((original, backup))
+            staged.rename(original)
+        self._invalidate()
+
+    def rollback(self) -> None:
+        for original, backup in reversed(self._published):
+            if original.exists():
+                shutil.rmtree(original)
+            backup.rename(original)
+        self._published.clear()
+        self._invalidate()
+
+    def close(self) -> None:
+        self._temp.cleanup()
 
 
 class GitBackend:
@@ -61,6 +112,12 @@ class GitBackend:
         self._root = repos_dir
         self._errors = error_factory
         self._cache: dict[str, Repo] = {}
+
+    def begin(self, repos: Sequence[tuple[str, str]]) -> _GitTransaction:
+        return _GitTransaction(self, self._root, self._errors, self._cache.clear, repos)
+
+    def invalidate_cache(self) -> None:
+        self._cache.clear()
 
     # -- resolution --------------------------------------------------------
 
@@ -102,6 +159,61 @@ class GitBackend:
         return ref.removeprefix("refs/heads/")
 
     # -- reads -------------------------------------------------------------
+
+    def history_matches(self, repo: RepoModel, default_branch: str, history: Sequence[HistoryCommit]) -> bool:
+        git = self._open(repo.owner, repo.name)
+        if self._default_branch(git) != default_branch:
+            return False
+        try:
+            commits = list(reversed(list(git.iter_commits(f"refs/heads/{default_branch}", first_parent=True))))
+        except (BadName, GitCommandError):
+            return False
+        if len(commits) != len(history):
+            return False
+        files: dict[str, bytes] = {}
+        for held, expected in zip(commits, history, strict=True):
+            if len(held.parents) > 1 or held.message != expected.message:
+                return False
+            if held.author.name != expected.author or held.author.email != _HISTORY_EMAIL:
+                return False
+            files.update({path: content.encode("utf-8") for path, content in expected.files.items()})
+            actual = {
+                entry.path: self.blob(repo, entry.sha)
+                for entry in self.tree(repo, held.tree.hexsha, recursive=True)
+                if entry.type == "blob"
+            }
+            if actual != files:
+                return False
+        return True
+
+    def branch_files(self, repo: RepoModel, ref: str) -> dict[str, str]:
+        sha = self.resolve_ref(repo, ref)
+        return {
+            entry.path: self.blob(repo, entry.sha).decode("utf-8", errors="surrogateescape")
+            for entry in self.tree(repo, sha, recursive=True)
+            if entry.type == "blob"
+        }
+
+    def branch_history(self, repo: RepoModel, base: str, head: str) -> list[BranchHistoryCommit]:
+        git = self._open(repo.owner, repo.name)
+        try:
+            merge_base = git.git.merge_base(base, head).strip()
+            commits = list(reversed(list(git.iter_commits(f"{merge_base}..{head}", first_parent=True))))
+            result: list[BranchHistoryCommit] = []
+            for commit in commits:
+                parent = commit.parents[0]
+                files: dict[str, str | None] = {}
+                for diff in parent.diff(commit):
+                    if diff.b_blob is not None and diff.b_path is not None:
+                        files[diff.b_path] = cast(bytes, diff.b_blob.data_stream.read()).decode(
+                            "utf-8", errors="surrogateescape"
+                        )
+                    elif diff.a_path is not None:
+                        files[diff.a_path] = None
+                result.append(BranchHistoryCommit(str(commit.message), commit.author.name or "", files))
+            return result
+        except (BadName, GitCommandError) as exc:
+            raise BranchNotFound("branch history not found") from exc
 
     def branch_exists(self, repo: RepoModel, branch: str) -> bool:
         git = self._open(repo.owner, repo.name)
@@ -254,6 +366,67 @@ class GitBackend:
 
     # -- writes ------------------------------------------------------------
 
+    def create_history(self, owner: str, name: str, default_branch: str, history: Sequence[HistoryCommit]) -> RepoModel:
+        if any(path.exists() for path in self._candidates(owner, name)):
+            raise RepoAlreadyExists("repository exists")
+        bare_path = self._root / owner / f"{name}.git"
+        bare_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            bare_path.mkdir()
+        except FileExistsError as exc:
+            raise RepoAlreadyExists("repository exists") from exc
+        try:
+            bare = Repo.init(bare_path, bare=True, initial_branch=default_branch)
+            with tempfile.TemporaryDirectory(prefix="forge-history-") as directory:
+                work = Repo.init(directory, initial_branch=default_branch)
+                self._append_commits(work, Path(directory), history)
+                work.git.push(str(bare_path), f"HEAD:refs/heads/{default_branch}")
+        except GitCommandError as exc:
+            shutil.rmtree(bare_path, ignore_errors=True)
+            raise self._errors.from_git(
+                exc, "could not create fixture repository", repo=f"{owner}/{name}", op="seed"
+            ) from exc
+        except BaseException:
+            shutil.rmtree(bare_path, ignore_errors=True)
+            raise
+        self._cache[f"{owner}/{name}"] = bare
+        return RepoModel(owner=owner, name=name, default_branch=default_branch)
+
+    def write_history(self, repo: RepoModel, branch: str, base: str, history: Sequence[HistoryCommit]) -> str:
+        origin = self.origin(repo)
+        base_sha = self.resolve_ref(repo, base)
+        with tempfile.TemporaryDirectory(prefix="forge-history-") as directory:
+            work = Repo.clone_from(origin, directory, no_checkout=True)
+            work.git.checkout("--detach", base_sha)
+            self._append_commits(work, Path(directory), history)
+            sha = work.head.commit.hexsha
+            work.git.push(origin, f"HEAD:refs/heads/{branch}")
+        return sha
+
+    def _append_commits(self, work: Repo, root: Path, history: Sequence[HistoryCommit]) -> None:
+        for commit in history:
+            for relative, content in commit.files.items():
+                target = root / relative
+                if ".git" in Path(relative).parts or not target.resolve().is_relative_to(root.resolve()):
+                    raise ValueError(f"invalid history path: {relative}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            identity = {
+                "GIT_AUTHOR_NAME": commit.author,
+                "GIT_AUTHOR_EMAIL": _HISTORY_EMAIL,
+                "GIT_AUTHOR_DATE": commit.at,
+                "GIT_COMMITTER_NAME": commit.author,
+                "GIT_COMMITTER_EMAIL": _HISTORY_EMAIL,
+                "GIT_COMMITTER_DATE": commit.at,
+            }
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as message:
+                message.write(commit.message)
+                message.flush()
+                with work.git.custom_environment(**identity):
+                    if commit.files:
+                        work.git.add("-f", "--", *(f":(literal){path}" for path in commit.files))
+                    work.git.commit("--allow-empty", "--cleanup=verbatim", "-F", message.name)
+
     def create(self, owner: str, name: str, files: Mapping[str, str]) -> RepoModel:
         if any(path.exists() for path in self._candidates(owner, name)):
             raise RepoAlreadyExists("repository exists")
@@ -275,7 +448,7 @@ class GitBackend:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content)
             with work.git.custom_environment(**_MERGE_IDENTITY):
-                work.git.add("-A")
+                work.git.add("-f", "--", *(f":(literal){path}" for path in files))
                 work.git.commit("-m", "chore: seed repository")
                 work.git.push(str(bare_path), "main:refs/heads/main")
         except BaseException:

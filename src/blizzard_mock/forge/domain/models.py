@@ -95,9 +95,10 @@ class Issue(BaseModel):
 
 
 class Label(BaseModel):
-    """A repo-level label definition (name only — no color/description modeled)."""
+    """A repo-level label definition; color is retained for fixture reconciliation."""
 
     name: str
+    color: str | None = None
 
 
 class CheckRun(BaseModel):

@@ -7,6 +7,7 @@ the durable truth for refs and commits, this holds the vendor metadata
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 from blizzard_mock.forge.domain.models import Comment, Issue, Label, PullRequest
@@ -17,6 +18,8 @@ class _RepoState:
     issues: dict[int, Issue] = field(default_factory=dict[int, Issue])
     pulls: dict[int, PullRequest] = field(default_factory=dict[int, PullRequest])
     labels: dict[str, Label] = field(default_factory=dict[str, Label])
+    seed_numbers: dict[str, int] = field(default_factory=dict[str, int])
+    seed_git: dict[str, tuple[str, str]] = field(default_factory=dict[str, tuple[str, str]])
     next_number: int = 1
     next_comment_id: int = 1
 
@@ -26,6 +29,20 @@ class InMemoryForgeState:
 
     def __init__(self) -> None:
         self._repos: dict[str, _RepoState] = {}
+
+    def reset(self) -> None:
+        self._repos.clear()
+
+    def fork(self) -> InMemoryForgeState:
+        staged = InMemoryForgeState()
+        staged._repos = deepcopy(self._repos)
+        return staged
+
+    def publish(self, staged: InMemoryForgeState) -> None:
+        self._repos = staged._repos
+
+    def begin(self) -> _StateTransaction:
+        return _StateTransaction(self)
 
     def _repo(self, repo: str) -> _RepoState:
         return self._repos.setdefault(repo, _RepoState())
@@ -58,6 +75,12 @@ class InMemoryForgeState:
     def list_labels(self, repo: str) -> list[Label]:
         return sorted(self._repo(repo).labels.values(), key=lambda label: label.name)
 
+    def get_seed_number(self, repo: str, key: str) -> int | None:
+        return self._repo(repo).seed_numbers.get(key)
+
+    def get_seed_git(self, repo: str, key: str) -> tuple[str, str] | None:
+        return self._repo(repo).seed_git.get(key)
+
     # -- writes ------------------------------------------------------------
 
     def next_number(self, repo: str) -> int:
@@ -88,3 +111,22 @@ class InMemoryForgeState:
 
     def put_label(self, repo: str, label: Label) -> None:
         self._repo(repo).labels[label.name] = label
+
+    def put_seed_number(self, repo: str, key: str, number: int) -> None:
+        self._repo(repo).seed_numbers[key] = number
+
+    def put_seed_git(self, repo: str, key: str, head: str, base: str) -> None:
+        self._repo(repo).seed_git[key] = (head, base)
+
+
+class _StateTransaction:
+    def __init__(self, store: InMemoryForgeState) -> None:
+        self._store = store
+        self._before = store.fork()
+        self.state = store.fork()
+
+    def publish(self) -> None:
+        self._store.publish(self.state)
+
+    def rollback(self) -> None:
+        self._store.publish(self._before)

@@ -1,0 +1,13 @@
+"""Lookup and bind fixture keys within a repository."""
+
+from typing import Protocol
+
+
+class IReadSeedKeys(Protocol):
+    def get_seed_number(self, repo: str, key: str) -> int | None: ...
+    def get_seed_git(self, repo: str, key: str) -> tuple[str, str] | None: ...
+
+
+class IWriteSeedKeys(IReadSeedKeys, Protocol):
+    def put_seed_number(self, repo: str, key: str, number: int) -> None: ...
+    def put_seed_git(self, repo: str, key: str, head: str, base: str) -> None: ...
