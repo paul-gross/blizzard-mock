@@ -11,7 +11,7 @@ from blizzard_mock.forge.app import create_app
 from blizzard_mock.forge.config import ForgeConfig
 from blizzard_mock.forge.domain.clock import FixedClock
 from tests.forge_apps_world import app_jwt, arm_lever, bearer, install, mint_token
-from tests.forge_world import BARE, REPO, START, bare_git, batch, build_repos, forge, items, open_pull
+from tests.forge_world import AT, BARE, REPO, START, bare_git, batch, build_repos, forge, items, open_pull
 
 
 def test_reset_clears_forge_state_without_touching_git_or_observability(tmp_path: Path) -> None:
@@ -110,6 +110,9 @@ def test_durable_reset_stays_cleared_after_reopen(tmp_path: Path, monkeypatch: p
     with TestClient(create_app(config, clock=clock)) as client:
         assert len(client.get(f"/repos/{REPO}/issues?state=all").json()) == 1
         assert len(client.get(f"/repos/{REPO}/pulls?state=all").json()) == 1
+        pull = client.get(f"/repos/{REPO}/pulls/{seeded['pull-one']['number']}")
+        assert pull.status_code == 200
+        assert pull.json()["created_at"] == AT
         assert client.get(f"/repos/{REPO}/commits/main/statuses").json()
         assert client.get("/_levers").json()["active"]
         assert client.post("/_seed/reset").status_code == 204
