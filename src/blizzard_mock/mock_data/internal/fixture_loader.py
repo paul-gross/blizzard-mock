@@ -39,10 +39,26 @@ class FixtureRefusal(ValueError):
 
 class _FixtureLoader(yaml.SafeLoader):
     def construct_object(self, node: Node, deep: bool = False) -> object:
+        if isinstance(node, ScalarNode) and node.tag.startswith("tag:yaml.org,2002:"):
+            tag = node.tag.removeprefix("tag:yaml.org,2002:")
+            value = node.value.replace("_", "").lstrip("+-")
+            invalid = (
+                (tag in {"int", "float"} and not value)
+                or (tag == "bool" and node.value.lower() not in self.bool_values)
+                or (tag == "timestamp" and self.timestamp_regexp.match(node.value) is None)
+            )
+            if invalid:
+                raise yaml.constructor.ConstructorError(None, None, f"invalid {tag} scalar", node.start_mark)
         try:
             # PyYAML's constructor method lacks complete type annotations.
             return cast(object, super().construct_object(node, deep=deep))  # pyright: ignore[reportUnknownMemberType]
         except (ValueError, OverflowError) as exc:
+            if not isinstance(node, ScalarNode) or node.tag not in {
+                "tag:yaml.org,2002:int",
+                "tag:yaml.org,2002:float",
+                "tag:yaml.org,2002:timestamp",
+            }:
+                raise
             raise yaml.constructor.ConstructorError(None, None, str(exc), node.start_mark) from exc
 
 

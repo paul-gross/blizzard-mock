@@ -139,8 +139,8 @@ def prefix_fixtures(fixtures: Sequence[Fixture], prefix: str) -> list[Fixture]:
                     if x.name is None:
                         x.name = x.slug
                     x.slug = prefix + x.slug
-                elif x.name is not None:
-                    x.name = prefix + x.name
+                elif x.name is not None and prefix:
+                    x.slug = prefix + x.name
                 x.graph_name = ref(x.graph_name, "graph")
                 x.default_scope_slug = ref(x.default_scope_slug, "scope")
                 x.default_urgency = ref(x.default_urgency, "urgency")

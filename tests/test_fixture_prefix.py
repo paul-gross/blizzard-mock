@@ -199,8 +199,8 @@ def test_routine_effective_identity_and_references() -> None:
     (result,) = prefix_fixtures([garden], "p-")
     assert isinstance(result, GardeningFixture)
     assert [(r.slug, r.name) for r in result.routines] == [
-        (None, "p-named"),
-        (None, "p-Cleanup job"),
+        ("p-named", "named"),
+        ("p-Cleanup job", "Cleanup job"),
         ("p-explicit", "display"),
         ("p-slug-only", "slug-only"),
     ]
@@ -215,6 +215,10 @@ def test_routine_effective_identity_and_references() -> None:
     ]
     assert [p.routine for p in result.proposals] == expected
     assert garden.model_dump() == original
+    (unprefixed,) = prefix_fixtures([garden], "")
+    assert isinstance(unprefixed, GardeningFixture)
+    assert unprefixed.routines[0].slug is None
+    assert unprefixed.routines[0].name == "named"
 
 
 def test_thread_authors_and_reserved_runner_identity():
