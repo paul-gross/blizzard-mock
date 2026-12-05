@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -31,6 +31,7 @@ from blizzard_mock.forge.domain.git import (
     GitCompareCommit,
     GitCompareFile,
     GitTreeEntry,
+    HistoryCommit,
 )
 from blizzard_mock.forge.domain.models import Repo as RepoModel
 from blizzard_mock.forge.internal.errors import GitErrorFactory
@@ -52,6 +53,7 @@ _MERGE_IDENTITY = {
     "GIT_COMMITTER_NAME": "blizzard-mock forge",
     "GIT_COMMITTER_EMAIL": "forge@blizzard-mock.local",
 }
+_HISTORY_EMAIL = "fixture@blizzard-mock.local"
 
 
 class GitBackend:
@@ -102,6 +104,32 @@ class GitBackend:
         return ref.removeprefix("refs/heads/")
 
     # -- reads -------------------------------------------------------------
+
+    def history_matches(self, repo: RepoModel, default_branch: str, history: Sequence[HistoryCommit]) -> bool:
+        git = self._open(repo.owner, repo.name)
+        if self._default_branch(git) != default_branch:
+            return False
+        try:
+            commits = list(reversed(list(git.iter_commits(f"refs/heads/{default_branch}", first_parent=True))))
+        except (BadName, GitCommandError):
+            return False
+        if len(commits) != len(history):
+            return False
+        files: dict[str, bytes] = {}
+        for held, expected in zip(commits, history, strict=True):
+            if len(held.parents) > 1 or held.message != expected.message:
+                return False
+            if held.author.name != expected.author or held.author.email != _HISTORY_EMAIL:
+                return False
+            files.update({path: content.encode("utf-8") for path, content in expected.files.items()})
+            actual = {
+                entry.path: self.blob(repo, entry.sha)
+                for entry in self.tree(repo, held.tree.hexsha, recursive=True)
+                if entry.type == "blob"
+            }
+            if actual != files:
+                return False
+        return True
 
     def branch_exists(self, repo: RepoModel, branch: str) -> bool:
         git = self._open(repo.owner, repo.name)
@@ -253,6 +281,61 @@ class GitBackend:
         return str(Path(self._open(repo.owner, repo.name).git_dir))
 
     # -- writes ------------------------------------------------------------
+
+    def create_history(self, owner: str, name: str, default_branch: str, history: Sequence[HistoryCommit]) -> RepoModel:
+        if any(path.exists() for path in self._candidates(owner, name)):
+            raise RepoAlreadyExists("repository exists")
+        bare_path = self._root / owner / f"{name}.git"
+        bare_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            bare_path.mkdir()
+        except FileExistsError as exc:
+            raise RepoAlreadyExists("repository exists") from exc
+        try:
+            bare = Repo.init(bare_path, bare=True, initial_branch=default_branch)
+            with tempfile.TemporaryDirectory(prefix="forge-history-") as directory:
+                work = Repo.init(directory, initial_branch=default_branch)
+                self._append_commits(work, Path(directory), history)
+                work.git.push(str(bare_path), f"HEAD:refs/heads/{default_branch}")
+        except BaseException:
+            shutil.rmtree(bare_path, ignore_errors=True)
+            raise
+        self._cache[f"{owner}/{name}"] = bare
+        return RepoModel(owner=owner, name=name, default_branch=default_branch)
+
+    def write_history(self, repo: RepoModel, branch: str, base: str, history: Sequence[HistoryCommit]) -> str:
+        origin = self.origin(repo)
+        base_sha = self.resolve_ref(repo, base)
+        with tempfile.TemporaryDirectory(prefix="forge-history-") as directory:
+            work = Repo.clone_from(origin, directory, no_checkout=True)
+            work.git.checkout("--detach", base_sha)
+            self._append_commits(work, Path(directory), history)
+            sha = work.head.commit.hexsha
+            work.git.push(origin, f"HEAD:refs/heads/{branch}")
+        return sha
+
+    def _append_commits(self, work: Repo, root: Path, history: Sequence[HistoryCommit]) -> None:
+        for commit in history:
+            for relative, content in commit.files.items():
+                target = root / relative
+                if ".git" in Path(relative).parts or not target.resolve().is_relative_to(root.resolve()):
+                    raise ValueError(f"invalid history path: {relative}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            identity = {
+                "GIT_AUTHOR_NAME": commit.author,
+                "GIT_AUTHOR_EMAIL": _HISTORY_EMAIL,
+                "GIT_AUTHOR_DATE": commit.at,
+                "GIT_COMMITTER_NAME": commit.author,
+                "GIT_COMMITTER_EMAIL": _HISTORY_EMAIL,
+                "GIT_COMMITTER_DATE": commit.at,
+            }
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as message:
+                message.write(commit.message)
+                message.flush()
+                with work.git.custom_environment(**identity):
+                    work.git.add("-A")
+                    work.git.commit("--allow-empty", "--cleanup=verbatim", "-F", message.name)
 
     def create(self, owner: str, name: str, files: Mapping[str, str]) -> RepoModel:
         if any(path.exists() for path in self._candidates(owner, name)):

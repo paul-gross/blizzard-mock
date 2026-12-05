@@ -6,7 +6,7 @@ Mergeability uses real refs; merges update the base branch
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -18,6 +18,20 @@ class GitAuthor:
     name: str
     email: str
     date: str  # ISO-8601, as git records it
+
+
+@dataclass(frozen=True)
+class HistoryCommit:
+    """A commit's file updates; unchanged entries are ignored when comparing.
+
+    Author is a fixture key, stored as the git author name with a fixed email.
+    Files are UTF-8 whole contents; omitted paths retain their previous contents.
+    """
+
+    message: str
+    author: str
+    at: str
+    files: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -66,6 +80,10 @@ class GitCompare:
 
 
 class IReadGitBackend(Protocol):
+    def history_matches(self, repo: Repo, default_branch: str, history: Sequence[HistoryCommit]) -> bool:
+        """Compare ordered messages, author keys and effective file updates, ignoring dates."""
+        ...
+
     def get_repo(self, owner: str, name: str) -> Repo:
         """Resolve ``owner/name`` to a backing bare repo, reading its default
         branch from ``HEAD``. Raises ``RepoNotFound`` when none backs it."""
@@ -106,6 +124,14 @@ class IReadGitBackend(Protocol):
 
 
 class IWriteGitBackend(IReadGitBackend, Protocol):
+    def create_history(self, owner: str, name: str, default_branch: str, history: Sequence[HistoryCommit]) -> Repo:
+        """Create an origin with the supplied nonempty history and default branch."""
+        ...
+
+    def write_history(self, repo: Repo, branch: str, base: str, history: Sequence[HistoryCommit]) -> str:
+        """Create a branch at base and append the supplied commits, returning its head."""
+        ...
+
     def create(self, owner: str, name: str, files: Mapping[str, str]) -> Repo:
         """Create the bare repo ``owner/name`` with one commit of ``files`` on
         ``main`` and serve it from the next request. Raises ``RepoAlreadyExists``."""
