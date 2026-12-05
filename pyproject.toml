@@ -26,6 +26,7 @@ dependencies = [
     "click>=8.1.0",
     # Domain models and request/response schemas.
     "pydantic>=2.0.0",
+    "pyyaml>=6.0",
     # Structured logging, per blizzard-context standards/logging.md
     # (bzh:structlog-logging).
     "structlog>=24.0.0",
@@ -68,9 +69,10 @@ mock-opencode-2 = "blizzard_mock.harness.facades.opencode2:main"
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
-    "pyyaml>=6.0",
     "ruff>=0.8.0",
     "pyright>=1.1.380",
+    "jsonschema>=4.26.0",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [tool.pytest.ini_options]

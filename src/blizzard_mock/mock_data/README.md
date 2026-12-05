@@ -25,12 +25,13 @@ verbs `reset`, `create` (a group of its own: `runner`, `graph`, `chunk`,
 `artifact`, `usage`, `lease`, `escalation`, `bounce`, `question`, `decision`,
 `garden-proposal`,
 `event`, `runner-pause`, `transcript-segment`), `scenario` (a group of its
-own: `board`, `fleet`), and the `fixture` subgroup (`list`, `apply`).
+own: `board`, `fleet`), and the `fixture` subgroup (`schema`, `list`, `apply`).
 
 ## State of this component
 
-**Fourteen `create` verbs plus `scenario board`/`scenario fleet` live, `fixture`
-still stubbed.** The service tier needs to seed and clean the real hub/runner
+**Fourteen `create` verbs plus `scenario board`/`scenario fleet` live;
+`fixture schema` is offline, while `fixture list` and `fixture apply` are
+stubbed.** The service tier needs to seed and clean the real hub/runner
 stores, so the workhorse verbs are implemented.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is
@@ -40,7 +41,7 @@ gives). `usage` and `lease` are the two concepts both stores carry today —
 `--store runner` selects a different composer, whose flags differ
 where the runner schema differs; a flag the selected store has no column for
 is refused, naming it. `transcript-segment` has no hub counterpart at all.
-Every verb except `scenario fleet` resolves its target store as
+Each store-targeting verb except `scenario fleet` resolves its target store as
 `--url <sqlite path|postgres dsn>` (or `$DATABASE_URL`), or as
 `--dir <runtime dir>` — sugar that reads a hub or host runtime's
 `blizzard-hub.toml`/`blizzard-host.toml` `db_url`, defaulting to its
@@ -334,10 +335,10 @@ before.
   as it refuses an id the runner registered with another hub, whose store
   `--hub-url`/`--hub-dir` should name instead.
   Never clear the mirrored runner's local pause from the panel afterward.
-- The `fixture` subgroup — **stubbed** (clean "not implemented" exit). Named,
-  versioned scenarios composing several concepts *and* stores (hub, forge, git)
-  at once land in a later phase — `scenario board` stays within the hub store
-  alone; `scenario fleet` is the one that spans both.
+- `fixture schema` — **implemented**, prints the fixture JSON Schema without a
+  target. See the checkout's [authoring guide](../../../fixtures/guide.md).
+  `fixture list` and `fixture apply` remain **stubbed** (clean "not implemented"
+  exit); offline fixture documents cannot be applied to stores.
 
 ## Design
 
