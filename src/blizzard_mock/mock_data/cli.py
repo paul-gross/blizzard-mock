@@ -1827,7 +1827,15 @@ def scenario_fleet(
 
 @cli.group()
 def fixture() -> None:
-    """Work with named, versioned fixture scenarios (stub — see the module docstring)."""
+    """Work with fixture documents and named scenarios."""
+
+
+@fixture.command("schema")
+def fixture_schema() -> None:
+    """Print the fixture authoring JSON Schema without selecting a target."""
+    from .domain.fixture.schema import serialize_schema
+
+    click.echo(serialize_schema(), nl=False)
 
 
 @fixture.command("list")

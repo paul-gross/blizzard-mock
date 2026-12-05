@@ -1,0 +1,25 @@
+# The env shell: what every feature env's hub holds from its first `service up`. The env's mock forge, the token the hub
+# reaches it with, and a work source and a repository for each of the fixture workspace's two toy repositories, linked
+# to the tenant's `default` project, which ingests from them and lands in them. hub-host.sh applies this file on every
+# `up`, and `reset --env` after it empties the stores; an apply never writes over a record, so neither rewrites a world.
+# The starter world builds on it. `${VAR}` is read from the env.
+fixture: 1
+kind: shell
+name: env
+
+forges:
+  - {slug: mock, kind: github, api_base: "http://127.0.0.1:${BZ_FORGE_PORT}"}
+secrets:                          # name in the config document, value through the secret API
+  - {name: mock-forge, value: mock-forge-token}
+credentials:                      # the mock accepts any token
+  - {slug: mock-forge, name: Mock forge token, forge: mock, binding: github.token, secret: mock-forge}
+work_sources:
+  - {slug: toy-api, name: toy-api, provider: github, locator: blizzard/toy-api, forge: mock, credential: mock-forge}
+  - {slug: toy-web, name: toy-web, provider: github, locator: blizzard/toy-web, forge: mock, credential: mock-forge}
+repositories:
+  - {slug: toy-api, name: toy-api, forge: mock, owner: blizzard, repo: toy-api, base_branch: "${BZ_BASE_BRANCH}",
+     credential: mock-forge}
+  - {slug: toy-web, name: toy-web, forge: mock, owner: blizzard, repo: toy-web, base_branch: "${BZ_BASE_BRANCH}",
+     credential: mock-forge}
+projects:                         # `default` is the project every new tenant holds; adopted, its name left as the hub made it
+  - {slug: default, sources: [toy-api, toy-web], repositories: [toy-api, toy-web], landing_order: [toy-api, toy-web]}

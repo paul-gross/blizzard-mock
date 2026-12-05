@@ -34,9 +34,11 @@ def test_refusals_have_source_lines(text: str, message: str) -> None:
 
 def test_kind_order_not_filename_order(tmp_path: Path) -> None:
     paths: list[Path] = []
-    for filename, kind in [("a.yaml", "activity"), ("z.yaml", "shell"), ("b.yaml", "backlog")]:
-        path = tmp_path / filename
-        path.write_text(f"fixture: 1\nkind: {kind}\nname: {kind}\n")
+    kinds = ["activity", "runners", "gardening", "graphs", "backlog", "codebase", "shell"]
+    for index, kind in enumerate(kinds):
+        path = tmp_path / f"{index}.yaml"
+        required = "repo: {owner: x, name: x, default_branch: main}\nhistory: []\n" if kind == "codebase" else ""
+        path.write_text(f"fixture: 1\nkind: {kind}\nname: {kind}\n{required}")
         paths.append(path)
     fixtures = [load_fixture(path, {}) for path in paths]
-    assert [fixture.kind for fixture in order_fixtures(fixtures)] == ["shell", "backlog", "activity"]
+    assert [fixture.kind for fixture in order_fixtures(fixtures)] == list(reversed(kinds))

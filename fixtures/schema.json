@@ -1,0 +1,4595 @@
+{
+  "$defs": {
+    "ActivityFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "chunks": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "delivering": "#/$defs/Delivering",
+                "done": "#/$defs/Done",
+                "needs_human": "#/$defs/NeedsHuman",
+                "not_ready": "#/$defs/NotReady",
+                "paused": "#/$defs/Paused",
+                "ready": "#/$defs/Ready",
+                "running": "#/$defs/Running",
+                "stopped": "#/$defs/Stopped",
+                "waiting_on_human": "#/$defs/WaitingOnHuman"
+              },
+              "propertyName": "status"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/NotReady"
+              },
+              {
+                "$ref": "#/$defs/Ready"
+              },
+              {
+                "$ref": "#/$defs/Running"
+              },
+              {
+                "$ref": "#/$defs/Delivering"
+              },
+              {
+                "$ref": "#/$defs/Paused"
+              },
+              {
+                "$ref": "#/$defs/WaitingOnHuman"
+              },
+              {
+                "$ref": "#/$defs/NeedsHuman"
+              },
+              {
+                "$ref": "#/$defs/Done"
+              },
+              {
+                "$ref": "#/$defs/Stopped"
+              }
+            ]
+          },
+          "title": "Chunks",
+          "type": "array"
+        },
+        "defaults": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChunkDefaults"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "title": "Events",
+          "type": "array"
+        },
+        "fixture": {
+          "const": 1,
+          "title": "Fixture",
+          "type": "integer"
+        },
+        "generate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventFiller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "const": "activity",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fixture",
+        "name",
+        "kind"
+      ],
+      "title": "ActivityFixture",
+      "type": "object"
+    },
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "By",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "by",
+        "at"
+      ],
+      "title": "Answer",
+      "type": "object"
+    },
+    "Artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Branch"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TextFiller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "kind": {
+          "enum": [
+            "git_commit",
+            "asset"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "node"
+      ],
+      "title": "Artifact",
+      "type": "object"
+    },
+    "BacklogFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "fixture": {
+          "const": 1,
+          "title": "Fixture",
+          "type": "integer"
+        },
+        "hub_items": {
+          "items": {
+            "$ref": "#/$defs/HubItem"
+          },
+          "title": "Hub Items",
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "kind": {
+          "const": "backlog",
+          "title": "Kind",
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/RepoLabels"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fixture",
+        "name",
+        "kind"
+      ],
+      "title": "BacklogFixture",
+      "type": "object"
+    },
+    "Binding": {
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Project",
+          "type": "string"
+        },
+        "workspace": {
+          "title": "Workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "workspace"
+      ],
+      "title": "Binding",
+      "type": "object"
+    },
+    "Bounce": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "cause": {
+          "title": "Cause",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cause",
+        "at"
+      ],
+      "title": "Bounce",
+      "type": "object"
+    },
+    "Brake": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "By"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "title": "Brake",
+      "type": "object"
+    },
+    "Cadence": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor": {
+          "anyOf": [
+            {
+              "enum": [
+                "scheduled",
+                "started",
+                "finished"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Anchor"
+        },
+        "chores": {
+          "items": {
+            "$ref": "#/$defs/Chore"
+          },
+          "title": "Chores",
+          "type": "array"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CadenceSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        },
+        "spacing": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spacing"
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "title": "Cadence",
+      "type": "object"
+    },
+    "CadenceSchedule": {
+      "additionalProperties": false,
+      "properties": {
+        "cron": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cron"
+        },
+        "zone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone"
+        }
+      },
+      "title": "CadenceSchedule",
+      "type": "object"
+    },
+    "Capability": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "default": true,
+          "title": "Available",
+          "type": "boolean"
+        },
+        "default": {
+          "default": false,
+          "title": "Default",
+          "type": "boolean"
+        },
+        "harness_id": {
+          "title": "Harness Id",
+          "type": "string"
+        },
+        "supported_models": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supported Models",
+          "type": "array"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "harness_id",
+        "version"
+      ],
+      "title": "Capability",
+      "type": "object"
+    },
+    "Chore": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "full",
+                "delta"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "promote": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Promote"
+        },
+        "routine": {
+          "title": "Routine",
+          "type": "string"
+        },
+        "scopes": {
+          "anyOf": [
+            {
+              "const": "all",
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scopes"
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        }
+      },
+      "required": [
+        "key",
+        "routine"
+      ],
+      "title": "Chore",
+      "type": "object"
+    },
+    "ChunkDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        }
+      },
+      "title": "ChunkDefaults",
+      "type": "object"
+    },
+    "Closure": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "By",
+          "type": "string"
+        },
+        "item_outcome": {
+          "anyOf": [
+            {
+              "enum": [
+                "minted",
+                "declined"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Item Outcome"
+        },
+        "kind": {
+          "enum": [
+            "passed",
+            "accepted"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "by",
+        "at"
+      ],
+      "title": "Closure",
+      "type": "object"
+    },
+    "CodebaseFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "fixture": {
+          "const": 1,
+          "title": "Fixture",
+          "type": "integer"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Commit"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "kind": {
+          "const": "codebase",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoRef"
+        }
+      },
+      "required": [
+        "fixture",
+        "name",
+        "kind",
+        "repo",
+        "history"
+      ],
+      "title": "CodebaseFixture",
+      "type": "object"
+    },
+    "Comment": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "default": "-1d",
+          "title": "At",
+          "type": "string"
+        },
+        "author": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Author",
+          "type": "string"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TextFiller"
+            }
+          ],
+          "title": "Body"
+        }
+      },
+      "required": [
+        "author",
+        "body"
+      ],
+      "title": "Comment",
+      "type": "object"
+    },
+    "Commit": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "author": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Author",
+          "type": "string"
+        },
+        "files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "object"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "author",
+        "at",
+        "files"
+      ],
+      "title": "Commit",
+      "type": "object"
+    },
+    "Credential": {
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "title": "Binding",
+          "type": "string"
+        },
+        "forge": {
+          "title": "Forge",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "secret": {
+          "title": "Secret",
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": true,
+          "title": "Settings",
+          "type": "object"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "forge",
+        "binding",
+        "secret"
+      ],
+      "title": "Credential",
+      "type": "object"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "properties": {
+        "imposed_by": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Imposed By"
+        }
+      },
+      "title": "Decision",
+      "type": "object"
+    },
+    "Declining": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "lever": {
+          "enum": [
+            "floor",
+            "pace",
+            "utilization",
+            "budget",
+            "schedule"
+          ],
+          "title": "Lever",
+          "type": "string"
+        },
+        "subscription": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subscription"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Until"
+        }
+      },
+      "required": [
+        "lever",
+        "detail"
+      ],
+      "title": "Declining",
+      "type": "object"
+    },
+    "Delivering": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Runner",
+          "type": "string"
+        },
+        "status": {
+          "const": "delivering",
+          "title": "Status",
+          "type": "string"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "runner",
+        "node",
+        "status"
+      ],
+      "title": "Delivering",
+      "type": "object"
+    },
+    "Done": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runner"
+        },
+        "status": {
+          "const": "done",
+          "title": "Status",
+          "type": "string"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "status"
+      ],
+      "title": "Done",
+      "type": "object"
+    },
+    "Escalation": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "cause": {
+          "enum": [
+            "retries-exhausted",
+            "owner-unresolvable",
+            "no-acceptable-harness",
+            "harness-version-changed",
+            "spend-cap",
+            "bounce-cap",
+            "migration-target-unresolvable",
+            "hub-action-missing",
+            "hub-action-stuck",
+            "unroutable-outcome",
+            "forge-auth",
+            "forge-config",
+            "forge-capability-missing",
+            "change-closed",
+            "branch-protected",
+            "merge-method-refused",
+            "missing-checks",
+            "park-timeout",
+            "escalate-choice"
+          ],
+          "title": "Cause",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        }
+      },
+      "required": [
+        "cause",
+        "at"
+      ],
+      "title": "Escalation",
+      "type": "object"
+    },
+    "Event": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "chunk": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "kind": {
+          "enum": [
+            "needs-human",
+            "worker-lost",
+            "owner-unresolvable",
+            "no-acceptable-harness",
+            "harness-version-changed",
+            "hub-node-unroutable-outcome",
+            "hub-action-overran",
+            "turn-interrupted",
+            "flow-landed",
+            "hub-action-missing",
+            "repository-unresolved",
+            "repository-not-linked",
+            "forge-capability-missing",
+            "forge-auth-refused",
+            "forge-budget-low",
+            "forge-rate-limited",
+            "credential-check",
+            "config-old-field-used",
+            "attempt-failed",
+            "command-failed",
+            "work-item-close-failed",
+            "work-item-close-skipped",
+            "transcript-truncated",
+            "transcript-sidechain-dropped",
+            "worker-context-warned",
+            "worker-no-progress",
+            "attempt-abandoned",
+            "work-item-closed",
+            "trace-export-failed",
+            "trace-export-recovered",
+            "trace-window-skipped",
+            "trace-config-rejected",
+            "egress-write-failed",
+            "egress-write-recovered",
+            "egress-config-rejected",
+            "egress-cursor-reset",
+            "forge-status-source-skipped"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "message": {
+          "default": "",
+          "title": "Message",
+          "type": "string"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runner"
+        }
+      },
+      "required": [
+        "kind",
+        "at"
+      ],
+      "title": "Event",
+      "type": "object"
+    },
+    "EventFiller": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "over": {
+          "title": "Over",
+          "type": "string"
+        },
+        "severities": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "propertyNames": {
+            "enum": [
+              "critical",
+              "warning",
+              "info"
+            ]
+          },
+          "title": "Severities",
+          "type": "object"
+        }
+      },
+      "required": [
+        "count",
+        "over",
+        "severities"
+      ],
+      "title": "EventFiller",
+      "type": "object"
+    },
+    "Forge": {
+      "additionalProperties": false,
+      "properties": {
+        "api_base": {
+          "title": "Api Base",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        },
+        "web_base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Web Base"
+        }
+      },
+      "required": [
+        "slug",
+        "kind",
+        "api_base"
+      ],
+      "title": "Forge",
+      "type": "object"
+    },
+    "GardeningFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "cadences": {
+          "items": {
+            "$ref": "#/$defs/Cadence"
+          },
+          "title": "Cadences",
+          "type": "array"
+        },
+        "fixture": {
+          "const": 1,
+          "title": "Fixture",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "gardening",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "proposals": {
+          "items": {
+            "$ref": "#/$defs/Proposal"
+          },
+          "title": "Proposals",
+          "type": "array"
+        },
+        "routines": {
+          "items": {
+            "$ref": "#/$defs/Routine"
+          },
+          "title": "Routines",
+          "type": "array"
+        },
+        "scopes": {
+          "items": {
+            "$ref": "#/$defs/Scope"
+          },
+          "title": "Scopes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fixture",
+        "name",
+        "kind"
+      ],
+      "title": "GardeningFixture",
+      "type": "object"
+    },
+    "GraphDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "additionalProperties": true,
+          "title": "Definition",
+          "type": "object"
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "title": "GraphDefinition",
+      "type": "object"
+    },
+    "GraphsFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "fixture": {
+          "const": 1,
+          "title": "Fixture",
+          "type": "integer"
+        },
+        "graphs": {
+          "items": {
+            "$ref": "#/$defs/GraphDefinition"
+          },
+          "title": "Graphs",
+          "type": "array"
+        },
+        "kind": {
+          "const": "graphs",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "packaged": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Packaged",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fixture",
+        "name",
+        "kind"
+      ],
+      "title": "GraphsFixture",
+      "type": "object"
+    },
+    "Host": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "last_seen": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Seen"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "presence": {
+          "enum": [
+            "online",
+            "offline",
+            "never-connected"
+          ],
+          "title": "Presence",
+          "type": "string"
+        },
+        "subscriptions": {
+          "items": {
+            "$ref": "#/$defs/Subscription"
+          },
+          "title": "Subscriptions",
+          "type": "array"
+        },
+        "usage_misses": {
+          "items": {
+            "$ref": "#/$defs/UsageMiss"
+          },
+          "title": "Usage Misses",
+          "type": "array"
+        },
+        "usage_samples": {
+          "items": {
+            "$ref": "#/$defs/UsageSample"
+          },
+          "title": "Usage Samples",
+          "type": "array"
+        },
+        "workspaces": {
+          "items": {
+            "$ref": "#/$defs/Workspace"
+          },
+          "title": "Workspaces",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "presence"
+      ],
+      "title": "Host",
+      "type": "object"
+    },
+    "HubItem": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "project": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Project",
+          "type": "string"
+        },
+        "source": {
+          "const": "hub",
+          "title": "Source",
+          "type": "string"
+        },
+        "stated_priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "normal",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stated Priority"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        }
+      },
+      "required": [
+        "key",
+        "source",
+        "project",
+        "title",
+        "body"
+      ],
+      "title": "HubItem",
+      "type": "object"
+    },
+    "Invitation": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "email": {
+          "title": "Email",
+          "type": "string"
+        },
+        "expires": {
+          "default": "+7d",
+          "title": "Expires",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "guest",
+            "contributor",
+            "admin"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "email",
+        "role",
+        "at"
+      ],
+      "title": "Invitation",
+      "type": "object"
+    },
+    "Issue": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "default": "-1d",
+          "title": "At",
+          "type": "string"
+        },
+        "author": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Author",
+          "type": "string"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TextFiller"
+            }
+          ],
+          "title": "Body"
+        },
+        "comments": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Comment"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Thread"
+            }
+          ],
+          "title": "Comments"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "repo": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Repo",
+          "type": "string"
+        },
+        "state": {
+          "default": "open",
+          "enum": [
+            "open",
+            "closed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "state_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "completed",
+                "not_planned"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State Reason"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "repo",
+        "title",
+        "body",
+        "author"
+      ],
+      "title": "Issue",
+      "type": "object"
+    },
+    "NeedsHuman": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "escalation": {
+          "$ref": "#/$defs/Escalation"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runner"
+        },
+        "status": {
+          "const": "needs_human",
+          "title": "Status",
+          "type": "string"
+        },
+        "takeover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Takeover"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "node",
+        "status",
+        "escalation"
+      ],
+      "title": "NeedsHuman",
+      "type": "object"
+    },
+    "NotReady": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runner"
+        },
+        "status": {
+          "const": "not_ready",
+          "title": "Status",
+          "type": "string"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "status"
+      ],
+      "title": "NotReady",
+      "type": "object"
+    },
+    "ParagraphSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "paragraphs": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Paragraphs",
+          "type": "integer"
+        }
+      },
+      "title": "ParagraphSpec",
+      "type": "object"
+    },
+    "Paused": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
+        "paused": {
+          "$ref": "#/$defs/Stop"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runner"
+        },
+        "status": {
+          "const": "paused",
+          "title": "Status",
+          "type": "string"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "status",
+        "paused"
+      ],
+      "title": "Paused",
+      "type": "object"
+    },
+    "Person": {
+      "additionalProperties": false,
+      "properties": {
+        "display_name": {
+          "title": "Display Name",
+          "type": "string"
+        },
+        "email": {
+          "title": "Email",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "guest",
+            "contributor",
+            "admin"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "username": {
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "username",
+        "display_name",
+        "email",
+        "role"
+      ],
+      "title": "Person",
+      "type": "object"
+    },
+    "Project": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "landing_order": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Landing Order"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "repositories": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "repository_branches": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repository Branches"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "title": "Project",
+      "type": "object"
+    },
+    "Proposal": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TextFiller"
+            }
+          ],
+          "title": "Body"
+        },
+        "class": {
+          "title": "Class",
+          "type": "string"
+        },
+        "closure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Closure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "routine": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Routine",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "routine",
+        "class",
+        "at",
+        "title",
+        "body"
+      ],
+      "title": "Proposal",
+      "type": "object"
+    },
+    "PullRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TextFiller"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body"
+        },
+        "branch": {
+          "title": "Branch",
+          "type": "string"
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "enum": [
+                "pending",
+                "passed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Checks"
+        },
+        "repo": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Repo",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "merged",
+            "closed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        }
+      },
+      "required": [
+        "repo",
+        "branch",
+        "state"
+      ],
+      "title": "PullRequest",
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "properties": {
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Answer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "at": {
+          "default": "-30m",
+          "title": "At",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "Question",
+      "type": "object"
+    },
+    "Ready": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runner"
+        },
+        "status": {
+          "const": "ready",
+          "title": "Status",
+          "type": "string"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "status"
+      ],
+      "title": "Ready",
+      "type": "object"
+    },
+    "RepoLabels": {
+      "additionalProperties": false,
+      "properties": {
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Names",
+          "type": "array"
+        },
+        "repo": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Repo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "names"
+      ],
+      "title": "RepoLabels",
+      "type": "object"
+    },
+    "RepoRef": {
+      "additionalProperties": false,
+      "properties": {
+        "default_branch": {
+          "title": "Default Branch",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "name",
+        "default_branch"
+      ],
+      "title": "RepoRef",
+      "type": "object"
+    },
+    "Repository": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_no_ci": {
+          "default": false,
+          "title": "Allow No Ci",
+          "type": "boolean"
+        },
+        "base_branch": {
+          "title": "Base Branch",
+          "type": "string"
+        },
+        "credential": {
+          "title": "Credential",
+          "type": "string"
+        },
+        "forge": {
+          "title": "Forge",
+          "type": "string"
+        },
+        "landing_policy": {
+          "anyOf": [
+            {
+              "enum": [
+                "merge-on-checks",
+                "fast-forward",
+                "park"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Landing Policy"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "park_timeout_hours": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Park Timeout Hours"
+        },
+        "repo": {
+          "title": "Repo",
+          "type": "string"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "forge",
+        "owner",
+        "repo",
+        "base_branch",
+        "credential"
+      ],
+      "title": "Repository",
+      "type": "object"
+    },
+    "Routine": {
+      "additionalProperties": false,
+      "properties": {
+        "default_effort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Effort"
+        },
+        "default_harnesses": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Default Harnesses",
+          "type": "array"
+        },
+        "default_model": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Default Model",
+          "type": "array"
+        },
+        "default_scope_slug": {
+          "title": "Default Scope Slug",
+          "type": "string"
+        },
+        "default_urgency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Urgency"
+        },
+        "graph_name": {
+          "title": "Graph Name",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        },
+        "slug": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Slug"
+        }
+      },
+      "required": [
+        "graph_name",
+        "default_scope_slug"
+      ],
+      "title": "Routine",
+      "type": "object"
+    },
+    "Runner": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agents"
+        },
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/Binding"
+          },
+          "title": "Bindings",
+          "type": "array"
+        },
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "declining": {
+          "items": {
+            "$ref": "#/$defs/Declining"
+          },
+          "title": "Declining",
+          "type": "array"
+        },
+        "fleet_paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Brake"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "gates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Gates",
+          "type": "array"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "last_seen": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Seen"
+        },
+        "local_paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Brake"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "presence": {
+          "enum": [
+            "online",
+            "offline",
+            "never-connected"
+          ],
+          "title": "Presence",
+          "type": "string"
+        },
+        "projects": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Projects",
+          "type": "array"
+        },
+        "retired": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Brake"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "subscription": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subscription"
+        },
+        "subscriptions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Subscription"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subscriptions"
+        },
+        "usage_misses": {
+          "items": {
+            "$ref": "#/$defs/UsageMiss"
+          },
+          "title": "Usage Misses",
+          "type": "array"
+        },
+        "usage_samples": {
+          "items": {
+            "$ref": "#/$defs/UsageSample"
+          },
+          "title": "Usage Samples",
+          "type": "array"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "version_refused": {
+          "anyOf": [
+            {
+              "enum": [
+                "too-old",
+                "too-new",
+                "unversioned"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version Refused"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "presence"
+      ],
+      "title": "Runner",
+      "type": "object"
+    },
+    "RunnersFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "fixture": {
+          "const": 1,
+          "title": "Fixture",
+          "type": "integer"
+        },
+        "hosts": {
+          "items": {
+            "$ref": "#/$defs/Host"
+          },
+          "title": "Hosts",
+          "type": "array"
+        },
+        "kind": {
+          "const": "runners",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "runners": {
+          "items": {
+            "$ref": "#/$defs/Runner"
+          },
+          "title": "Runners",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fixture",
+        "name",
+        "kind"
+      ],
+      "title": "RunnersFixture",
+      "type": "object"
+    },
+    "Running": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Runner",
+          "type": "string"
+        },
+        "status": {
+          "const": "running",
+          "title": "Status",
+          "type": "string"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "runner",
+        "node",
+        "status"
+      ],
+      "title": "Running",
+      "type": "object"
+    },
+    "Scope": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "title": "Scope",
+      "type": "object"
+    },
+    "Secret": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "title": "Secret",
+      "type": "object"
+    },
+    "Settings": {
+      "additionalProperties": false,
+      "properties": {
+        "default_urgency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Urgency"
+        }
+      },
+      "title": "Settings",
+      "type": "object"
+    },
+    "ShellFixture": {
+      "additionalProperties": false,
+      "properties": {
+        "credentials": {
+          "items": {
+            "$ref": "#/$defs/Credential"
+          },
+          "title": "Credentials",
+          "type": "array"
+        },
+        "fixture": {
+          "const": 1,
+          "title": "Fixture",
+          "type": "integer"
+        },
+        "forges": {
+          "items": {
+            "$ref": "#/$defs/Forge"
+          },
+          "title": "Forges",
+          "type": "array"
+        },
+        "invitations": {
+          "items": {
+            "$ref": "#/$defs/Invitation"
+          },
+          "title": "Invitations",
+          "type": "array"
+        },
+        "kind": {
+          "const": "shell",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "people": {
+          "items": {
+            "$ref": "#/$defs/Person"
+          },
+          "title": "People",
+          "type": "array"
+        },
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "title": "Projects",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/Repository"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/Secret"
+          },
+          "title": "Secrets",
+          "type": "array"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Settings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgencies": {
+          "items": {
+            "$ref": "#/$defs/Urgency"
+          },
+          "title": "Urgencies",
+          "type": "array"
+        },
+        "urgency_order": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Urgency Order",
+          "type": "array"
+        },
+        "work_sources": {
+          "items": {
+            "$ref": "#/$defs/WorkSource"
+          },
+          "title": "Work Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "fixture",
+        "name",
+        "kind"
+      ],
+      "title": "ShellFixture",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "node",
+        "at"
+      ],
+      "title": "Step",
+      "type": "object"
+    },
+    "Stop": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "By",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "by"
+      ],
+      "title": "Stop",
+      "type": "object"
+    },
+    "Stopped": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runner"
+        },
+        "status": {
+          "const": "stopped",
+          "title": "Status",
+          "type": "string"
+        },
+        "stopped": {
+          "$ref": "#/$defs/Stop"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "status",
+        "stopped"
+      ],
+      "title": "Stopped",
+      "type": "object"
+    },
+    "Subscription": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "slug": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Slug",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "name",
+        "provider"
+      ],
+      "title": "Subscription",
+      "type": "object"
+    },
+    "Takeover": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "by": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "By",
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "at"
+      ],
+      "title": "Takeover",
+      "type": "object"
+    },
+    "TextFiller": {
+      "additionalProperties": false,
+      "properties": {
+        "generate": {
+          "$ref": "#/$defs/ParagraphSpec"
+        }
+      },
+      "required": [
+        "generate"
+      ],
+      "title": "TextFiller",
+      "type": "object"
+    },
+    "Thread": {
+      "additionalProperties": false,
+      "properties": {
+        "generate": {
+          "$ref": "#/$defs/ThreadFiller"
+        }
+      },
+      "required": [
+        "generate"
+      ],
+      "title": "Thread",
+      "type": "object"
+    },
+    "ThreadFiller": {
+      "additionalProperties": false,
+      "properties": {
+        "authors": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Authors",
+          "type": "array"
+        },
+        "comments": {
+          "minimum": 0,
+          "title": "Comments",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "comments",
+        "authors"
+      ],
+      "title": "ThreadFiller",
+      "type": "object"
+    },
+    "Transcript": {
+      "additionalProperties": false,
+      "properties": {
+        "finalized": {
+          "default": false,
+          "title": "Finalized",
+          "type": "boolean"
+        },
+        "generate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "then": {
+          "items": {
+            "$ref": "#/$defs/Turn"
+          },
+          "title": "Then",
+          "type": "array"
+        }
+      },
+      "title": "Transcript",
+      "type": "object"
+    },
+    "TranscriptSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "tool_use": {
+          "default": 0.3,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Tool Use",
+          "type": "number"
+        },
+        "turns": {
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turns"
+      ],
+      "title": "TranscriptSpec",
+      "type": "object"
+    },
+    "Turn": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "title": "Turn",
+      "type": "object"
+    },
+    "Urgency": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "emoji": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Emoji"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UrgencyIcon"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "title": "Urgency",
+      "type": "object"
+    },
+    "UrgencyIcon": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "title": "Data",
+          "type": "string"
+        },
+        "media_type": {
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "media_type",
+        "data"
+      ],
+      "title": "UrgencyIcon",
+      "type": "object"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "properties": {
+        "cache_create_tokens": {
+          "default": 0,
+          "title": "Cache Create Tokens",
+          "type": "integer"
+        },
+        "cache_read_tokens": {
+          "default": 0,
+          "title": "Cache Read Tokens",
+          "type": "integer"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cost Usd"
+        },
+        "estimated_cost_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Estimated Cost Usd"
+        },
+        "input_tokens": {
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "spawn",
+            "resume",
+            "judge"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "output_tokens": {
+          "title": "Output Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "node",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "cost_usd"
+      ],
+      "title": "Usage",
+      "type": "object"
+    },
+    "UsageFiller": {
+      "additionalProperties": false,
+      "properties": {
+        "generate": {
+          "$ref": "#/$defs/UsageSpec"
+        }
+      },
+      "required": [
+        "generate"
+      ],
+      "title": "UsageFiller",
+      "type": "object"
+    },
+    "UsageMiss": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "credential_lapsed",
+            "credential_unreadable",
+            "endpoint_unreachable",
+            "response_unparseable"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "subscription": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Subscription",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subscription",
+        "at",
+        "reason"
+      ],
+      "title": "UsageMiss",
+      "type": "object"
+    },
+    "UsageSample": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fingerprint"
+        },
+        "subscription": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Subscription",
+          "type": "string"
+        },
+        "windows": {
+          "items": {
+            "$ref": "#/$defs/Window"
+          },
+          "title": "Windows",
+          "type": "array"
+        }
+      },
+      "required": [
+        "subscription",
+        "at",
+        "windows"
+      ],
+      "title": "UsageSample",
+      "type": "object"
+    },
+    "UsageSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "cost_per_call": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Cost Per Call",
+          "type": "array"
+        },
+        "every": {
+          "title": "Every",
+          "type": "string"
+        },
+        "for": {
+          "title": "For",
+          "type": "string"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Models",
+          "type": "array"
+        }
+      },
+      "required": [
+        "every",
+        "for",
+        "models",
+        "cost_per_call"
+      ],
+      "title": "UsageSpec",
+      "type": "object"
+    },
+    "WaitingOnHuman": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "bounces": {
+          "items": {
+            "$ref": "#/$defs/Bounce"
+          },
+          "title": "Bounces",
+          "type": "array"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Graph"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "title": "History",
+          "type": "array"
+        },
+        "key": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Key",
+          "type": "string"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "pull_requests": {
+          "items": {
+            "$ref": "#/$defs/PullRequest"
+          },
+          "title": "Pull Requests",
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "title": "Questions",
+          "type": "array"
+        },
+        "repositories": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "title": "Repositories",
+          "type": "array"
+        },
+        "runner": {
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Runner",
+          "type": "string"
+        },
+        "status": {
+          "const": "waiting_on_human",
+          "title": "Status",
+          "type": "string"
+        },
+        "transcript": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transcript"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Usage"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/UsageFiller"
+            }
+          ],
+          "title": "Usage"
+        },
+        "work": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Work",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "work",
+        "runner",
+        "node",
+        "status"
+      ],
+      "title": "WaitingOnHuman",
+      "type": "object"
+    },
+    "Window": {
+      "additionalProperties": false,
+      "properties": {
+        "resets_at": {
+          "title": "Resets At",
+          "type": "string"
+        },
+        "utilization_pct": {
+          "title": "Utilization Pct",
+          "type": "number"
+        },
+        "window": {
+          "title": "Window",
+          "type": "string"
+        },
+        "window_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Seconds"
+        }
+      },
+      "required": [
+        "window",
+        "utilization_pct",
+        "resets_at"
+      ],
+      "title": "Window",
+      "type": "object"
+    },
+    "WorkSource": {
+      "additionalProperties": false,
+      "properties": {
+        "annotate": {
+          "default": false,
+          "title": "Annotate",
+          "type": "boolean"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential"
+        },
+        "forge": {
+          "title": "Forge",
+          "type": "string"
+        },
+        "locator": {
+          "title": "Locator",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "slug": {
+          "title": "Slug",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "provider",
+        "locator",
+        "forge"
+      ],
+      "title": "WorkSource",
+      "type": "object"
+    },
+    "Workspace": {
+      "additionalProperties": false,
+      "properties": {
+        "env_capacity": {
+          "title": "Env Capacity",
+          "type": "integer"
+        },
+        "workspace_id": {
+          "title": "Workspace Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "env_capacity"
+      ],
+      "title": "Workspace",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "activity": "#/$defs/ActivityFixture",
+      "backlog": "#/$defs/BacklogFixture",
+      "codebase": "#/$defs/CodebaseFixture",
+      "gardening": "#/$defs/GardeningFixture",
+      "graphs": "#/$defs/GraphsFixture",
+      "runners": "#/$defs/RunnersFixture",
+      "shell": "#/$defs/ShellFixture"
+    },
+    "propertyName": "kind"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ShellFixture"
+    },
+    {
+      "$ref": "#/$defs/CodebaseFixture"
+    },
+    {
+      "$ref": "#/$defs/BacklogFixture"
+    },
+    {
+      "$ref": "#/$defs/GraphsFixture"
+    },
+    {
+      "$ref": "#/$defs/GardeningFixture"
+    },
+    {
+      "$ref": "#/$defs/RunnersFixture"
+    },
+    {
+      "$ref": "#/$defs/ActivityFixture"
+    }
+  ]
+}

@@ -31,8 +31,10 @@ steers a mock into a named edge state and may self-expire after a set number of 
 requests, and `clock.py`, the injected clock (`bzh:injected-clock`) that lets a test pin
 an instant and assert exact timestamps.
 
-Named, versioned fixture scenarios spanning stores (`blizzard-mock-data fixture`) remain
-a stub.
+The checkout's [fixture authoring guide](fixtures/guide.md) and
+[JSON Schema](fixtures/schema.json) describe the offline fixture library.
+`blizzard-mock-data fixture schema` prints the schema without a target;
+`fixture list` and `fixture apply` remain stubs.
 
 ## Toolchain
 

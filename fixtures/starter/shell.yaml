@@ -1,0 +1,30 @@
+# The starter world's second project, its urgencies, and the people who use it. It builds on the env shell
+# (fixtures/env/shell.yaml), which every env's hub already holds and which owns the mock forge, its credential, and the
+# toy repositories' sources and repositories, linked to the `default` project.
+fixture: 1
+kind: shell
+name: storefront
+
+work_sources:
+  - {slug: billing, name: Billing, provider: github, locator: blizzard/billing-service, forge: mock,
+     credential: mock-forge}
+repositories:
+  - {slug: billing-service, forge: mock, owner: blizzard, repo: billing-service, base_branch: main,
+     credential: mock-forge, landing_policy: park, park_timeout_hours: 24}
+projects:
+  - {slug: billing, name: Billing, color: violet,
+     description: "Invoices, refunds, and the nightly ledger export.",
+     sources: [billing], repositories: [billing-service]}
+urgencies:
+  - {slug: urgent, name: Urgent, color: red}
+  - {slug: standard, name: Normal, color: slate}    # the tenant's own default urgency, adopted and renamed
+  - {slug: someday, name: Someday, color: "#8a8f98", emoji: "🌙"}
+urgency_order: [urgent, standard, someday]
+settings: {default_urgency: standard}
+
+people:
+  - {key: dana, username: dana, display_name: Dana Okafor, email: dana@example.test, role: admin}
+  - {key: lee,  username: lee,  display_name: Lee Park,    email: lee@example.test,  role: contributor}
+  - {key: sam,  username: sam,  display_name: Sam Rivera,  email: sam@example.test,  role: guest}
+invitations:
+  - {key: new-hire, email: new.hire@example.test, role: contributor, at: -1d}
