@@ -4084,10 +4084,10 @@ def test_create_unknown_subcommand_is_clicks_own_no_such_command(tmp_path: Path)
     assert "No such command" in result.output
 
 
-def test_fixture_apply_is_stub() -> None:
+def test_fixture_apply_requires_environment() -> None:
     result = _runner().invoke(cli, ["fixture", "apply", "parked-on-question"])
-    assert result.exit_code == 1
-    assert "not implemented" in result.output
+    assert result.exit_code == 2
+    assert "--env" in result.output
 
 
 # --- schema drift surfaces as a clean CLI error -----------------------------

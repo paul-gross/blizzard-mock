@@ -18,6 +18,8 @@ class ShellSnapshot:
     credentials: frozenset[str]
     secrets: frozenset[str]
     ledger: frozenset[tuple[str, str]]
+    retired_secrets: frozenset[str] = frozenset()
+    builtin_sources: frozenset[str] = frozenset()
 
 
 class ShellReader(Protocol):
@@ -73,6 +75,10 @@ class ShellHandler:
                 if getattr(fixture, field):
                     raise ApplicationRefusal(f"{document.location((field,))}: shell.{field} is not yet applied")
         for document, collection, index, kind, key, _ in _records(documents):
+            if kind == "source" and key == "hub":
+                raise ApplicationRefusal(
+                    f"{document.location((collection, index))}: built-in source hub cannot be declared"
+                )
             identity = (kind, key)
             if identity in seen:
                 raise ApplicationRefusal(f"{document.location((collection, index))}: duplicate {kind} key {key}")
@@ -93,6 +99,7 @@ class ShellHandler:
         known = set(keys)
         known.update((kind, key) for kind, records in held.items() for key in records)
         known.update(("secret", key) for key in snapshot.secrets)
+        known.update(("source", key) for key in snapshot.builtin_sources)
 
         def require(document: Document, path: tuple[str | int, ...], kind: str, key: str | None) -> None:
             if key is not None and (kind, key) not in known:
@@ -125,11 +132,13 @@ class ShellHandler:
 
         intentions: list[Intention] = []
         differences: list[Difference] = []
-        for _, _, _, kind, key, record in entries:
+        for document, collection, index, kind, key, record in entries:
+            if kind == "secret" and key in snapshot.retired_secrets:
+                raise ApplicationRefusal(f"{document.location((collection, index))}: secret {key} is retired")
             exists = key in snapshot.secrets if kind == "secret" else key in held[kind]
             declared = _declared(record)
             if not exists:
-                intentions.append(Intention(kind, key, "create", declared))
+                intentions.append(Intention(kind, key, "create", declared, declared if kind == "repository" else {}))
             elif kind == "secret":
                 intentions.append(Intention(kind, key, "unchanged" if (kind, key) in snapshot.ledger else "adopt"))
             elif (kind, key) in {("project", "default"), ("urgency", "standard")} and (
@@ -147,6 +156,7 @@ class ShellHandler:
                         "unreconciled"
                         if record_differences
                         else ("unchanged" if (kind, key) in snapshot.ledger else "adopt"),
+                        context=declared if kind == "repository" else {},
                     )
                 )
 

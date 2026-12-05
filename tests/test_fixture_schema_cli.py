@@ -35,8 +35,8 @@ def test_schema_offline_without_library(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert isinstance(json.loads(result.output), dict)
 
 
-def test_fixture_list_remains_unavailable() -> None:
+def test_fixture_list_is_removed() -> None:
     runner = CliRunner()
     result = runner.invoke(cli, ["fixture", "list"])
     assert result.exit_code != 0
-    assert "not implemented" in result.output.lower()
+    assert "No such command" in result.output

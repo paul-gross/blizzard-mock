@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import importlib
 import random
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import SupportsInt, cast
@@ -448,13 +450,6 @@ def _resolve_event_runner_id(
     if is_hub_event_kind(kind) and chunk_id is None:
         return None
     return _DEFAULT_EVENT_RUNNER_ID
-
-
-def _not_implemented(what: str) -> None:
-    raise click.ClickException(
-        f"{what} is not implemented — richer domain rows seed through the daemon's own HTTP API "
-        "in the service tier (self-validating). See src/blizzard_mock/mock_data/README.md."
-    )
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -1827,7 +1822,7 @@ def scenario_fleet(
 
 @cli.group()
 def fixture() -> None:
-    """Work with fixture documents and named scenarios."""
+    """Check and apply file-based fixture documents."""
 
 
 @fixture.command("schema")
@@ -1838,18 +1833,15 @@ def fixture_schema() -> None:
     click.echo(serialize_schema(), nl=False)
 
 
-@fixture.command("list")
-def fixture_list() -> None:
-    """List the available named fixture scenarios and their versions."""
-    _not_implemented("fixture list")
-
-
 @fixture.command("apply")
-@click.argument("name")
-@click.option("--version", "version", default=None, help="Pin a fixture version (defaults to latest).")
-def fixture_apply(name: str, version: str | None) -> None:
-    """Apply the named fixture scenario, minting its consistent world."""
-    _not_implemented(f"fixture apply (name={name!r}, version={version!r})")
+@click.argument("paths", nargs=-1, required=True, type=click.Path(path_type=Path))
+@click.option("--env", "env", required=True, help="Feature environment to apply to.")
+@click.option("--prefix", default="", help="Prefix fixture keys.")
+@click.option("--seed", type=int, default=1, help="Generator seed.")
+@click.option("--report", type=click.Choice(["text", "json"]), default="text")
+def fixture_apply(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str) -> None:
+    """Apply fixture files to an environment."""
+    _fixture_run(paths, env, prefix, report, apply=True)
 
 
 @fixture.command("check")
@@ -1860,15 +1852,30 @@ def fixture_apply(name: str, version: str | None) -> None:
 @click.option("--report", type=click.Choice(["text", "json"]), default="text")
 def fixture_check(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str) -> None:
     """Plan fixture files against an environment without writing."""
+    _fixture_run(paths, env, prefix, report, apply=False)
+
+
+def _fixture_run(
+    paths: tuple[Path, ...],
+    env: str,
+    prefix: str,
+    report: str,
+    *,
+    apply: bool,
+    elapsed: Callable[[], float] = time.monotonic,
+) -> None:
     import json
     import sqlite3
-    import time
 
-    from .internal.fixture_application import check_fixtures, workspace_root
+    from .internal.fixture_application import ApplyFailure, apply_fixtures, check_fixtures, workspace_root
 
-    started = time.monotonic()
+    started = elapsed()
     try:
-        plan = check_fixtures(paths, env, workspace_root(Path.cwd()), prefix)
+        operation = apply_fixtures if apply else check_fixtures
+        plan = operation(paths, env, workspace_root(Path.cwd()), prefix)
+    except ApplyFailure as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise click.exceptions.Exit(4) from None
     except sqlite3.Error:
         raise click.UsageError("cannot read fixture ledger") from None
     except (ValueError, OSError) as exc:
@@ -1886,12 +1893,12 @@ def fixture_check(paths: tuple[Path, ...], env: str, prefix: str, seed: int, rep
         "created": created,
         "unchanged": unchanged,
         "unreconciled": differences,
-        "seconds": round(time.monotonic() - started, 3),
+        "seconds": round(elapsed() - started, 3),
     }
     if report == "json":
         click.echo(json.dumps(result))
     else:
-        click.echo(f"Prospective creates: {created}; unchanged/adopted: {unchanged}")
+        click.echo(f"{'Created' if apply else 'Prospective creates'}: {created}; unchanged/adopted: {unchanged}")
         for difference in differences:
             click.echo(
                 f"Unreconciled {difference['kind']} {difference['key']}: {difference['field']} "
