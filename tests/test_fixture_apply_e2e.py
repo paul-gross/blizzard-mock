@@ -205,10 +205,19 @@ def test_adopts_existing_v2_shell_without_duplicate_slugs(target: FixtureApplyEn
     response = httpx.post(target.env["BZ_HUB_URL"] + "/api/config/apply", headers=headers, json=legacy, trust_env=False)
     assert response.status_code == 200, response.text
     before = export(target, tenant)
-    assert any(item["slug"] == "mock-forge" for item in get(target, "/api/credentials", tenant)["credentials"])
+    legacy_credential = next(
+        item for item in get(target, "/api/credentials", tenant)["credentials"] if item["slug"] == "mock-forge"
+    )
     assert any(item["slug"] == "mock-forge" for item in before["credentials"])
     result = report(command(target, "apply", document), 3)
     assert any(d["kind"] == "credential" and d["field"] == "name" for d in result["unreconciled"])
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    with sqlite3.connect(ledger) as db:
+        credential = db.execute(
+            "SELECT minted_id, state FROM fixture_keys WHERE kind = 'credential' AND key = 'mock-forge' AND store = 'hub'"
+        ).fetchone()
+    assert credential == (legacy_credential["credential_id"], "done")
+    ledger_before = ledger.read_bytes()
     after = export(target, tenant)
     assert any(item["slug"] == "mock-forge" for item in get(target, "/api/credentials", tenant)["credentials"])
     for section in ("forges", "work_sources", "repositories"):
@@ -220,6 +229,7 @@ def test_adopts_existing_v2_shell_without_duplicate_slugs(target: FixtureApplyEn
     assert not any(again["created"].values())
     assert again["unreconciled"] == result["unreconciled"]
     assert export(target, tenant) == after
+    assert ledger.read_bytes() == ledger_before
 
 
 @pytest.mark.parametrize("failure_path,after_effect", [("/api/config/apply", False), ("/api/secrets", True)])

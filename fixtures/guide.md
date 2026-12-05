@@ -37,7 +37,9 @@ adopted secret's plaintext cannot be compared with the fixture; a successful
 report does not establish equality of those values.
 
 Reports include created (prospective creates for `check`) and unchanged counts,
-field-level unreconciled differences, and elapsed seconds. Exit status is `0` for
+field-level unreconciled differences, and elapsed seconds. Prefixed forge repository
+effects are counted separately as `forge_repository` from hub `repository` records.
+Exit status is `0` for
 no differences, `2` for invalid input, unsupported kinds or fields, or an unsafe
 target, `3` for unreconciled differences, and `4` for a write failure. A failure
 can follow confirmed writes; retrying adopts effects already present. Valid

@@ -63,6 +63,36 @@ def test_confirmed_forge_row_is_not_rewritten(monkeypatch: pytest.MonkeyPatch, t
     assert ledger.read_bytes() == before
 
 
+def test_differing_adoption_records_identity_without_changing_hub(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env = SimpleNamespace(hub_url="http://localhost:1", hub_runtime=tmp_path)
+    intentions = (
+        Intention("credential", "legacy", "adopt"),
+        Intention("credential", "legacy", "unreconciled"),
+    )
+
+    def prepare(*_args: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            environment=env,
+            plan=ApplicationPlan(intentions, ()),
+            tenant="first",
+            identities={("credential", "legacy"): "cred-123"},
+            repositories=(),
+        )
+
+    def write(*_args: object) -> None:
+        pytest.fail("adopting an existing record must not write to the hub")
+
+    monkeypatch.setattr(app, "_prepare", prepare)
+    monkeypatch.setattr(app, "write_hub", write)
+    app.apply_fixtures([], "test", tmp_path, now=lambda: datetime(2024, 1, 1, tzinfo=UTC))
+    entry = app.read_ledger(tmp_path)[("credential", "legacy", "hub")]
+    assert entry.minted_id == "cred-123"
+    assert entry.state == "done"
+    assert entry.created_at == "2024-01-01T00:00:00+00:00"
+
+
 def test_secrets_one_each_one_config_default_edit_and_no_repeat(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

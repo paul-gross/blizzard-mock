@@ -1,5 +1,6 @@
 """Composition checks use only fenced read ports and parse the whole input."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -64,8 +65,12 @@ def test_prefixed_plan_reads_ledger_once(tmp_path: Path, monkeypatch: pytest.Mon
         count.append(1)
         return {}
 
-    def forge(*_args: object) -> object:
-        return object()
+    class Forge:
+        def lookup(self, _owner: str, _name: str) -> None:
+            return None
+
+    def forge(*_args: object) -> Forge:
+        return Forge()
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
     monkeypatch.setattr(app, "read_hub", hub)
@@ -129,4 +134,42 @@ def test_project_resolves_builtin_hub_from_environment_inventory(
     result = app.check_fixtures([fixture], "work", tmp_path)
     assert kinds_seen == [{"project", "source"}]
     assert result.intentions[0].value["sources"] == ["hub"]
+    assert not (tmp_path / "fixtures").exists()
+
+
+def test_apply_with_injected_collaborators(tmp_path: Path) -> None:
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("fixture: 1\nkind: shell\nname: test\nprojects: [{slug: p, name: P}]\n")
+    events: list[tuple[str, object]] = []
+    written = False
+
+    def ids(_url: str, _tenant: str, _kinds: set[str]) -> dict[tuple[str, str], str]:
+        return {("project", "p"): "project-id"} if written else {}
+
+    def write(_url: str, _tenant: str, path: str, body: object) -> None:
+        nonlocal written
+        events.append((path, body))
+        written = True
+
+    def ack(hub_runtime: Path, kind: str, key: str, created_at: str, store: str = "hub", *, minted_id: str) -> None:
+        events.append(("ack", (kind, key, created_at, store, minted_id)))
+
+    ports = app.Collaborators(
+        lambda _env, _workspace: _env_fixture,
+        lambda _url: HubSnapshot("tenant", {"version": 3}, [], {}),
+        ids,
+        write,
+        lambda _runtime: {},
+        ack,
+        app.FixtureForge,
+    )
+    _env_fixture = _env(tmp_path)
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    plan = app.apply_fixtures([fixture], "work", tmp_path, now=lambda: instant, collaborators=ports)
+
+    assert [(item.key, item.action) for item in plan.intentions] == [("p", "create")]
+    assert events == [
+        ("/api/config/apply", {"version": 3, "projects": [{"slug": "p", "name": "P"}]}),
+        ("ack", ("project", "p", instant.isoformat(), "hub", "project-id")),
+    ]
     assert not (tmp_path / "fixtures").exists()

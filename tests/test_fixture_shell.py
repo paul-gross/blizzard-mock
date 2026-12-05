@@ -107,6 +107,19 @@ def test_default_adoption_once_and_later_compare_with_ledger():
     assert all(i.action == "unreconciled" for i in later.intentions)
 
 
+def test_differing_existing_record_is_adopted_once_without_hiding_differences():
+    fixture = document("urgencies: [{slug: high, name: Desired}]\n")
+    config = {"urgencies": [{"slug": "high", "name": "Held"}]}
+    first = plan([fixture], snapshot(config))
+    assert [item.action for item in first.intentions] == ["adopt", "unreconciled"]
+    assert [(difference.field, difference.env, difference.fixture) for difference in first.differences] == [
+        ("name", "Held", "Desired")
+    ]
+    later = plan([fixture], snapshot(config, ledger=frozenset({("urgency", "high")})))
+    assert [item.action for item in later.intentions] == ["unreconciled"]
+    assert later.differences == first.differences
+
+
 def test_unprefixed_adopted_urgency_allows_settings_edit_only_when_different():
     fixture = document("urgencies: [{slug: high}]\nsettings: {default_urgency: high}\n")
     absent = plan([fixture], snapshot({"settings": {"default_urgency": "standard"}}))

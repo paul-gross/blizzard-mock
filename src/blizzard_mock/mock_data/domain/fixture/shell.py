@@ -149,6 +149,8 @@ class ShellHandler:
             else:
                 record_differences = list(_diffs(kind, key, record, held[kind][key]))
                 differences.extend(record_differences)
+                if record_differences and (kind, key) not in snapshot.ledger:
+                    intentions.append(Intention(kind, key, "adopt", context=declared if kind == "repository" else {}))
                 intentions.append(
                     Intention(
                         kind,
