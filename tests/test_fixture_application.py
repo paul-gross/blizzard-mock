@@ -66,7 +66,7 @@ def test_prefixed_plan_reads_ledger_once(tmp_path: Path, monkeypatch: pytest.Mon
         return {}
 
     class Forge:
-        def lookup(self, _owner: str, _name: str) -> None:
+        def lookup(self, owner: str, name: str) -> None:
             return None
 
     def forge(*_args: object) -> Forge:
@@ -78,6 +78,33 @@ def test_prefixed_plan_reads_ledger_once(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(app, "FixtureForge", forge)
     app.check_fixtures([fixture], "work", tmp_path, "p-")
     assert count == [1]
+
+
+def test_check_accepts_read_only_ports_without_constructing_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("fixture: 1\nkind: shell\nname: test\n")
+
+    class ReadOnlyForge:
+        def lookup(self, owner: str, name: str) -> None:
+            return None
+
+    reads = app.ReadCollaborators(
+        lambda _name, _workspace: _env(tmp_path),
+        lambda _url: HubSnapshot("tenant", {"version": 3}, [], {}),
+        lambda _url, _tenant, _kinds: {},
+        lambda _runtime: {},
+        lambda _environment, _url: ReadOnlyForge(),
+    )
+
+    def no_writers() -> app.Collaborators:
+        pytest.fail("check constructed write collaborators")
+
+    monkeypatch.setattr(app, "_collaborators", no_writers)
+    app.check_fixtures([fixture], "work", tmp_path, "p-", collaborators=reads)
+    monkeypatch.setattr(app, "_read_collaborators", lambda: reads)
+    app.check_fixtures([fixture], "work", tmp_path, "p-")
 
 
 def test_stale_ids_adopt_authoritative_record_and_missing_record_recreate(

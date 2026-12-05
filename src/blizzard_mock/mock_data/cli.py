@@ -1882,9 +1882,10 @@ def _fixture_run(
         raise click.UsageError(str(exc)) from None
     created: dict[str, int] = {}
     unchanged: dict[str, int] = {}
+    unreconciled = {(item.kind, item.key) for item in plan.intentions if item.action == "unreconciled"}
     for item in plan.intentions:
         counts = created if item.action == "create" else unchanged
-        if item.action != "unreconciled":
+        if item.action != "unreconciled" and (item.action == "create" or (item.kind, item.key) not in unreconciled):
             counts[item.kind] = counts.get(item.kind, 0) + 1
     differences = [
         {"kind": d.kind, "key": d.key, "field": d.field, "env": d.env, "fixture": d.fixture} for d in plan.differences

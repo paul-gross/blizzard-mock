@@ -18,9 +18,11 @@ from .fixture_loader import FixtureRefusal, parse_fixture
 from .fixture_locations import fixture_locations
 
 
-class Forge(Protocol):
+class ReadForge(Protocol):
     def lookup(self, owner: str, name: str) -> ForgeRepository | None: ...
 
+
+class Forge(ReadForge, Protocol):
     def create(self, owner: str, name: str, branch: str, *, at: datetime) -> None: ...
 
 
@@ -28,6 +30,15 @@ class Acknowledge(Protocol):
     def __call__(
         self, hub_runtime: Path, kind: str, key: str, created_at: str, store: str = "hub", *, minted_id: str
     ) -> None: ...
+
+
+@dataclass(frozen=True)
+class ReadCollaborators:
+    resolve_environment: Callable[[str, Path], FixtureEnvironment]
+    read_hub: Callable[[str], HubSnapshot]
+    read_hub_ids: Callable[[str, str, set[str]], dict[tuple[str, str], str]]
+    read_ledger: Callable[[Path], dict[tuple[str, str, str], LedgerEntry]]
+    forge: Callable[[FixtureEnvironment, str], ReadForge]
 
 
 @dataclass(frozen=True)
@@ -43,6 +54,20 @@ class Collaborators:
 
 def _collaborators() -> Collaborators:
     return Collaborators(resolve_environment, read_hub, read_hub_ids, write_hub, read_ledger, acknowledge, FixtureForge)
+
+
+def _read_collaborators() -> ReadCollaborators:
+    return ReadCollaborators(resolve_environment, read_hub, read_hub_ids, read_ledger, FixtureForge)
+
+
+def _reads(collaborators: Collaborators) -> ReadCollaborators:
+    return ReadCollaborators(
+        collaborators.resolve_environment,
+        collaborators.read_hub,
+        collaborators.read_hub_ids,
+        collaborators.read_ledger,
+        collaborators.forge,
+    )
 
 
 def workspace_root(start: Path) -> Path:
@@ -81,7 +106,7 @@ def _documents(paths: Sequence[Path], environment: FixtureEnvironment) -> list[D
 
 
 class _Reader:
-    def __init__(self, environment: FixtureEnvironment, collaborators: Collaborators) -> None:
+    def __init__(self, environment: FixtureEnvironment, collaborators: ReadCollaborators) -> None:
         self.environment = environment
         self.collaborators = collaborators
         self.hub: HubSnapshot | None = None
@@ -130,7 +155,9 @@ class _Prepared:
     repositories: tuple[tuple[Intention, bool, bool], ...]
 
 
-def _prepare(paths: Sequence[Path], env: str, workspace: Path, prefix: str, collaborators: Collaborators) -> _Prepared:
+def _prepare(
+    paths: Sequence[Path], env: str, workspace: Path, prefix: str, collaborators: ReadCollaborators
+) -> _Prepared:
     environment = collaborators.resolve_environment(env, workspace)
     documents = _documents(paths, environment)
     for document in documents:
@@ -157,10 +184,15 @@ def _prepare(paths: Sequence[Path], env: str, workspace: Path, prefix: str, coll
 
 
 def check_fixtures(
-    paths: Sequence[Path], env: str, workspace: Path, prefix: str = "", *, collaborators: Collaborators | None = None
+    paths: Sequence[Path],
+    env: str,
+    workspace: Path,
+    prefix: str = "",
+    *,
+    collaborators: ReadCollaborators | None = None,
 ) -> ApplicationPlan:
     """Parse the complete input and build a plan without any write capability."""
-    return _prepare(paths, env, workspace, prefix, collaborators or _collaborators()).plan
+    return _prepare(paths, env, workspace, prefix, collaborators or _read_collaborators()).plan
 
 
 class ApplyFailure(RuntimeError):
@@ -178,7 +210,7 @@ def apply_fixtures(
 ) -> ApplicationPlan:
     """Finish all read-only planning before sending any effects."""
     collaborators = collaborators or _collaborators()
-    prepared = _prepare(paths, env, workspace, prefix, collaborators)
+    prepared = _prepare(paths, env, workspace, prefix, _reads(collaborators))
     environment, plan, tenant = prepared.environment, prepared.plan, prepared.tenant
     instant = now()
     timestamp = instant.isoformat()

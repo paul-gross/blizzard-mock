@@ -8,7 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from blizzard_mock.mock_data.cli import cli
-from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, Difference
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, Difference, Intention
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
 from blizzard_mock.mock_data.internal.fixture_hub import HubSnapshot
@@ -37,6 +37,40 @@ def test_report_includes_difference_values_and_seconds(monkeypatch: pytest.Monke
     else:
         assert 'locator (env="old", fixture="new")' in result.output
         assert "Seconds:" in result.output
+
+
+@pytest.mark.parametrize("command", ["check", "apply"])
+def test_report_excludes_conflicted_adoption_but_counts_distinct_forge(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    difference = Difference("repository", "repo", "name", "old", "new")
+    conflict = Intention("repository", "repo", "unreconciled")
+    forge = Intention("forge_repository", "repo", "unchanged")
+    plans = iter(
+        (
+            ApplicationPlan((Intention("repository", "repo", "adopt"), conflict, forge), (difference,)),
+            ApplicationPlan((conflict, forge), (difference,)),
+        )
+    )
+
+    def workspace(_path: Path) -> Path:
+        return Path("/workspace")
+
+    def operation(*_args: object) -> ApplicationPlan:
+        return next(plans)
+
+    monkeypatch.setattr(app, "workspace_root", workspace)
+    monkeypatch.setattr(app, f"{command}_fixtures", operation)
+    runner = CliRunner()
+    args = ["fixture", command, "test.yaml", "--env", "test", "--report", "json"]
+    first = runner.invoke(cli, args)
+    second = runner.invoke(cli, args)
+    assert first.exit_code == second.exit_code == 3
+    first_report = json.loads(first.output)
+    second_report = json.loads(second.output)
+    assert first_report["unchanged"] == second_report["unchanged"] == {"forge_repository": 1}
+    assert first_report["created"] == second_report["created"] == {}
+    assert first_report["unreconciled"] == second_report["unreconciled"]
 
 
 def test_malformed_ledger_is_safe_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
