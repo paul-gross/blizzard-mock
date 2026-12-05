@@ -38,6 +38,21 @@ def plan(documents: list[Document], state: ShellSnapshot, prefix: str = ""):
     return plan_application(documents, {"shell": ShellHandler(Reader(state))}, prefix)
 
 
+def test_retired_secret_is_refused_before_writing():
+    state = ShellSnapshot({}, frozenset(), frozenset(), frozenset(), frozenset({"token"}))
+    with pytest.raises(ApplicationRefusal, match=r"shell.yaml:17: secret token is retired"):
+        plan([document("secrets: [{name: token, value: private}]\n")], state)
+
+
+def test_builtin_hub_source_resolves_but_cannot_be_declared():
+    state = ShellSnapshot({}, frozenset(), frozenset(), frozenset(), builtin_sources=frozenset({"hub"}))
+    result = plan([document("projects: [{slug: p, name: P, sources: [hub]}]\n")], state)
+    assert result.intentions[0].action == "create"
+    assert result.intentions[0].value["sources"] == ["hub"]
+    with pytest.raises(ApplicationRefusal, match="built-in source hub"):
+        plan([document("work_sources: [{slug: hub, provider: github, locator: x/y, forge: f}]\n")], state)
+
+
 def test_order_accumulates_across_documents_and_never_reorders_existing():
     documents = [
         document("urgencies: [{slug: first}, {slug: old}]\nurgency_order: [first, old, first]\n"),

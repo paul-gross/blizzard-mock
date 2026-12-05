@@ -74,3 +74,33 @@ def test_redirect_is_not_followed() -> None:
     with pytest.raises(HubRefusal, match="HTTP 302"):
         read_hub("http://localhost:1234", transport=httpx.MockTransport(handle))
     assert paths == ["/api/me"]
+
+
+def test_read_ids_uses_public_tenant_inventories() -> None:
+    from blizzard_mock.mock_data.internal.fixture_hub import read_hub_ids
+
+    calls: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        responses: dict[str, object] = {
+            "/api/forges": {"forges": [{"slug": "mock", "forge_id": "fg_1"}]},
+            "/api/projects": {"projects": [{"slug": "default", "project_id": "p_1"}]},
+            "/api/work-sources": {
+                "sources": [
+                    {"slug": "hub", "work_source_id": None, "built_in": True},
+                    {"slug": "work", "work_source_id": "ws_1"},
+                ]
+            },
+        }
+        return httpx.Response(200, json=responses[request.url.path])
+
+    assert read_hub_ids(
+        "http://localhost:1234", "first", {"forge", "project", "source"}, transport=httpx.MockTransport(handle)
+    ) == {
+        ("forge", "mock"): "fg_1",
+        ("project", "default"): "p_1",
+        ("source", "work"): "ws_1",
+        ("source", "hub"): "hub",
+    }
+    assert all(request.headers["x-blizzard-tenant"] == "first" for request in calls)

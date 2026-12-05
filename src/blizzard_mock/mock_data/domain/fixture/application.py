@@ -41,6 +41,7 @@ class Intention:
     action: str
     # Secret values can be sent by the writer but must never enter diagnostics.
     value: Mapping[str, object] = field(default_factory=dict[str, object], repr=False)
+    context: Mapping[str, object] = field(default_factory=dict[str, object], repr=False)
 
 
 @dataclass(frozen=True)

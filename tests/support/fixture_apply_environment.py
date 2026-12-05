@@ -7,8 +7,11 @@ import os
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
-from contextlib import ExitStack
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -162,6 +165,64 @@ class FixtureApplyEnvironment:
             text=True,
         )
         return result.stdout
+
+    @contextmanager
+    def failing_hub(self, path: str, *, after_effect: bool = False) -> Generator[list[tuple[str, str, str | None]]]:
+        """Publish a loopback relay that fails one write, optionally after forwarding it."""
+        upstream = self.env["BZ_HUB_URL"]
+        requests: list[tuple[str, str, str | None]] = []
+        failed = False
+
+        class Handler(BaseHTTPRequestHandler):
+            def handle_request(self) -> None:
+                nonlocal failed
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                requests.append((self.command, self.path, self.headers.get("X-Blizzard-Tenant")))
+                inject = self.command == "POST" and self.path == path and not failed
+                if inject:
+                    failed = True
+                if inject and not after_effect:
+                    status, content, content_type = 503, b'{"detail":"injected failure"}', "application/json"
+                else:
+                    headers = {k: v for k, v in self.headers.items() if k.lower() not in {"host", "content-length"}}
+                    response = httpx.request(
+                        self.command, upstream + self.path, content=body, headers=headers, trust_env=False, timeout=30
+                    )
+                    status, content = response.status_code, response.content
+                    content_type = response.headers.get("content-type", "application/json")
+                    if inject:
+                        status, content, content_type = 503, b'{"detail":"injected failure"}', "application/json"
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+
+            do_GET = handle_request
+            do_POST = handle_request
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        config = self.layout.workspace / ".winter" / "config.toml"
+        original = config.read_text()
+        relay = f"http://127.0.0.1:{server.server_port}"
+        updated = original.replace(json.dumps(upstream), json.dumps(relay))
+        updated = updated.replace(
+            f"BZ_HUB_PORT = {json.dumps(self.env['BZ_HUB_PORT'])}",
+            f"BZ_HUB_PORT = {json.dumps(str(server.server_port))}",
+        )
+        thread.start()
+        try:
+            config.write_text(updated)
+            yield requests
+        finally:
+            config.write_text(original)
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def _winter(self, args: list[str]) -> None:
         self.winter(*args)

@@ -1,5 +1,6 @@
 """Read the selected tenant's fixture planning state through the hub's public API."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import httpx2 as httpx
@@ -31,6 +32,43 @@ class HubSnapshot:
     config: dict[str, object]
     credentials: list[dict[str, object]]
     secrets: dict[str, bool]
+
+
+_ID_LISTS = {
+    "forge": ("/api/forges", "forges", "forge_id"),
+    "credential": ("/api/credentials", "credentials", "credential_id"),
+    "source": ("/api/work-sources", "sources", "work_source_id"),
+    "repository": ("/api/repositories", "repositories", "repository_id"),
+    "project": ("/api/projects", "projects", "project_id"),
+    "urgency": ("/api/urgencies", "urgencies", "urgency_id"),
+}
+
+
+def read_hub_ids(
+    base_url: str, tenant_id: str, kinds: Collection[str], *, transport: httpx.BaseTransport | None = None
+) -> dict[tuple[str, str], str]:
+    """Read stored configuration identities by slug, scoped to the already selected tenant."""
+    identities: dict[tuple[str, str], str] = {}
+    with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
+        for kind, (path, collection, id_field) in _ID_LISTS.items():
+            if kind not in kinds:
+                continue
+            data = _get(client, path, headers={"X-Blizzard-Tenant": tenant_id})
+            try:
+                body = TypeAdapter(dict[str, object]).validate_python(data, strict=True)
+                rows = TypeAdapter(list[dict[str, object]]).validate_python(body.get(collection), strict=True)
+                for row in rows:
+                    slug, identifier = row.get("slug"), row.get(id_field)
+                    # The built-in source is addressable by its reserved key, not a store ID.
+                    if kind == "source" and slug == "hub" and row.get("built_in") is True and identifier is None:
+                        identities[("source", "hub")] = "hub"
+                        continue
+                    if not isinstance(slug, str) or not isinstance(identifier, str) or not identifier:
+                        raise HubRefusal(f"invalid hub identity inventory {path}")
+                    identities[(kind, slug)] = identifier
+            except ValidationError:
+                raise HubRefusal(f"invalid hub identity inventory {path}") from None
+    return identities
 
 
 def read_hub(base_url: str, *, transport: httpx.BaseTransport | None = None) -> HubSnapshot:
@@ -82,4 +120,15 @@ def _get(
     except (httpx.HTTPError, ValueError) as exc:
         if isinstance(exc, HubRefusal):
             raise
+        raise HubRefusal(f"hub request {path} failed") from None
+
+
+def write_hub(base_url: str, tenant_id: str, path: str, body: object) -> None:
+    """Post a public write without exposing request or response bodies in diagnostics."""
+    try:
+        with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False) as client:
+            response = client.post(path, headers={"X-Blizzard-Tenant": tenant_id}, json=body)
+        if not 200 <= response.status_code < 300:
+            raise HubRefusal(f"hub request {path} failed (HTTP {response.status_code})")
+    except httpx.HTTPError:
         raise HubRefusal(f"hub request {path} failed") from None
