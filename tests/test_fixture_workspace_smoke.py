@@ -265,7 +265,8 @@ def _discoverable_winter_source() -> Path | None:
     return resolve_winter_source(None)
 
 
-def test_real_winter_ws_init_and_env_creation(tmp_path: Path) -> None:
+def test_real_winter_ws_init_and_env_creation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UV_PYTHON", "3.12")
     source = _discoverable_winter_source()
     if source is None:
         pytest.skip("no local winter source (set BLIZZARD_MOCK_WINTER_SOURCE)")

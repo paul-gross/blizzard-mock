@@ -31,6 +31,9 @@ def test_parity_is_a_separate_named_job_with_sibling_checkout() -> None:
     assert set(gate["jobs"]) == {"quality", "test", "process-ref-lint", "parity"}
     assert gate["jobs"]["parity"]["name"] == "wire parity (needs_blizzard)"
     steps = gate["jobs"]["parity"]["steps"]
+    uv_setup = next(step for step in steps if step.get("uses") == "astral-sh/setup-uv@v7")
+    assert uv_setup["with"]["python-version"] == "3.12"
+    assert any(step.get("run") == "uv python install 3.13" for step in steps)
     assert any(step.get("uses") == "./blizzard-mock/.github/actions/resolve-blizzard-ref" for step in steps)
     test_step = next(step for step in steps if step.get("run") == "mise run test -- -m needs_blizzard")
     assert test_step["env"]["BLIZZARD_SOURCE"] == "${{ github.workspace }}/blizzard"

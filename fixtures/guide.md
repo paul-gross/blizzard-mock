@@ -1,9 +1,51 @@
-# Authoring fixture documents
+# Fixture documents
 
 Fixture documents are YAML data in this checkout, not commands. The library under
 [`env/`](env/) and [`starter/`](starter/) and the [JSON Schema](schema.json) are
-checkout-relative assets; they are not installed as wheel data. Fixture application
-is not available: `fixture list` and `fixture apply` remain stubs.
+checkout-relative assets; they are not installed as wheel data. Application currently
+supports shell configuration only, not whole-world seeding.
+
+## Check and apply
+
+From a winter workspace with a provisioned feature environment and its hub and mock
+forge running, select the environment explicitly:
+
+```sh
+uv run blizzard-mock-data fixture check fixtures/env/shell.yaml --env my-env --report json
+uv run blizzard-mock-data fixture apply fixtures/env/shell.yaml --env my-env
+```
+
+Run these from the mock checkout in the workspace, or use paths to your own fixture
+files. Both commands accept one or more files or directories; directories supply
+their immediate `*.yaml` files. `--env` is required: targets and `${NAME}` values
+come from `winter env --resolve` for that environment, not ambient database or
+`BZ_*` variables. The target must pass the local environment safety checks. The
+first tenant selected by the hub is used; there is no `--tenant` option.
+
+`--prefix` rewrites declared keys and their references, allowing separate prefixed
+shells. `--seed` accepts an integer (default `1`); it currently has no effect on
+shell application. `--report text|json` selects output, defaulting to text.
+`check` plans without writing, including without creating a ledger. `apply`
+creates missing records and adopts existing ones; it does not delete omitted
+records or overwrite ordinary differences. Declared differences are reported as
+unreconciled, while omitted fields are not compared. On first adoption only,
+declared changes to the tenant's `default` project and `standard` urgency are
+allowed; later applies compare them normally.
+
+Existing active secrets are adopted by name. Secret values are write-only, so an
+adopted secret's plaintext cannot be compared with the fixture; a successful
+report does not establish equality of those values.
+
+Reports include created (prospective creates for `check`) and unchanged counts,
+field-level unreconciled differences, and elapsed seconds. Prefixed forge repository
+effects are counted separately as `forge_repository` from hub `repository` records.
+Exit status is `0` for
+no differences, `2` for invalid input, unsupported kinds or fields, or an unsafe
+target, `3` for unreconciled differences, and `4` for a write failure. A failure
+can follow confirmed writes; retrying adopts effects already present. Valid
+fixture kinds and fields outside the supported shell subset are refused as not
+yet applied rather than silently ignored. Schema validity alone does not imply
+that a document can be applied.
 
 ## Write and validate
 
@@ -30,7 +72,7 @@ environment. Missing names are refused with a source location. For example,
 the library uses `BZ_FORGE_PORT` and `BZ_BASE_BRANCH`: supply both when parsing
 files that reference them. No other expansion is performed.
 
-The offline prefix transform takes a prefix and the complete set of supplied
+The prefix transform takes a prefix and the complete set of supplied
 documents. It rewrites declared identities and references to those declarations;
 references to undeclared records remain unchanged. It does not rewrite arbitrary
 text, forge identities, repository owners, or the reserved `self` reference.
@@ -45,5 +87,5 @@ same inputs produce the same output. Transcript `then` turns follow generated
 turns. The schema and fixture models define each filler's accepted shape.
 
 Parsing, ordering, prefixing, time interpretation, and filler expansion are
-offline building blocks. They do not resolve records against an environment,
-plan or perform writes, or apply a fixture.
+also available as offline building blocks; those operations alone do not resolve
+records against an environment or perform writes.

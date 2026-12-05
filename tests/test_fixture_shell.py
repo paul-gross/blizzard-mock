@@ -1,0 +1,202 @@
+"""Shell planning against authoritative read-only snapshots."""
+
+from collections.abc import Mapping
+
+import pytest
+
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Document, plan_application
+from blizzard_mock.mock_data.domain.fixture.shell import ShellHandler, ShellSnapshot
+from blizzard_mock.mock_data.internal.fixture_loader import parse_fixture
+
+
+class Reader:
+    def __init__(self, snapshot: ShellSnapshot):
+        self.value = snapshot
+        self.keys: frozenset[tuple[str, str]] | None = None
+
+    def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
+        self.keys = keys
+        return self.value
+
+
+def document(body: str, source: str = "shell.yaml") -> Document:
+    fixture = parse_fixture(f"fixture: 1\nkind: shell\nname: example\n{body}", source, {})
+    return Document(source, fixture, lambda path: 17 if path else 1)
+
+
+def snapshot(
+    config: Mapping[str, object] | None = None,
+    *,
+    ledger: frozenset[tuple[str, str]] = frozenset(),
+    secrets: frozenset[str] = frozenset(),
+    credentials: frozenset[str] = frozenset(),
+) -> ShellSnapshot:
+    return ShellSnapshot(config or {}, credentials, secrets, ledger)
+
+
+def plan(documents: list[Document], state: ShellSnapshot, prefix: str = ""):
+    return plan_application(documents, {"shell": ShellHandler(Reader(state))}, prefix)
+
+
+def test_retired_secret_is_refused_before_writing():
+    state = ShellSnapshot({}, frozenset(), frozenset(), frozenset(), frozenset({"token"}))
+    with pytest.raises(ApplicationRefusal, match=r"shell.yaml:17: secret token is retired"):
+        plan([document("secrets: [{name: token, value: private}]\n")], state)
+
+
+def test_builtin_hub_source_resolves_but_cannot_be_declared():
+    state = ShellSnapshot({}, frozenset(), frozenset(), frozenset(), builtin_sources=frozenset({"hub"}))
+    result = plan([document("projects: [{slug: p, name: P, sources: [hub]}]\n")], state)
+    assert result.intentions[0].action == "create"
+    assert result.intentions[0].value["sources"] == ["hub"]
+    with pytest.raises(ApplicationRefusal, match="built-in source hub"):
+        plan([document("work_sources: [{slug: hub, provider: github, locator: x/y, forge: f}]\n")], state)
+
+
+def test_order_accumulates_across_documents_and_never_reorders_existing():
+    documents = [
+        document("urgencies: [{slug: first}, {slug: old}]\nurgency_order: [first, old, first]\n"),
+        document("urgencies: [{slug: second}]\nurgency_order: [second, first]\n"),
+    ]
+    result = plan(documents, snapshot({"urgencies": [{"slug": "old"}], "urgency_order": ["old"]}))
+    order = [item for item in result.intentions if item.kind == "urgency_order"]
+    assert len(order) == 1
+    assert order[0].value == {"urgency_order": ["old", "first", "second"]}
+
+
+def test_declared_nested_null_and_map_compare_but_omissions_do_not():
+    state = snapshot(
+        {
+            "urgencies": [{"slug": "high", "name": "Held", "icon": {"media_type": "image/png", "data": "abc"}}],
+            "projects": [{"slug": "p", "repository_branches": {"r": "main"}, "color": "red"}],
+            "repositories": [{"slug": "r"}],
+            "settings": {"default_urgency": "high"},
+        }
+    )
+    result = plan(
+        [
+            document("""urgencies:
+  - slug: high
+    icon: null
+projects:
+  - slug: p
+    repository_branches: {}
+settings: {default_urgency: null}
+""")
+        ],
+        state,
+    )
+    assert [(x.kind, x.field, x.env, x.fixture) for x in result.differences] == [
+        ("project", "repository_branches", {"r": "main"}, {}),
+        ("urgency", "icon", {"media_type": "image/png", "data": "abc"}, None),
+        ("settings", "default_urgency", "high", None),
+    ]
+
+
+def test_default_adoption_once_and_later_compare_with_ledger():
+    fixture = document("projects: [{slug: default, name: Fixture}]\nurgencies: [{slug: standard, name: Now}]\n")
+    config = {"projects": [{"slug": "default", "name": "Held"}], "urgencies": [{"slug": "standard", "name": "Old"}]}
+    first = plan([fixture], snapshot(config))
+    assert [(i.kind, i.action) for i in first.intentions] == [
+        ("project", "adopt-default"),
+        ("urgency", "adopt-default"),
+    ]
+    assert not first.differences
+    later = plan([fixture], snapshot(config, ledger=frozenset({("project", "default"), ("urgency", "standard")})))
+    assert [(d.kind, d.field) for d in later.differences] == [("project", "name"), ("urgency", "name")]
+    assert all(i.action == "unreconciled" for i in later.intentions)
+
+
+def test_differing_existing_record_is_adopted_once_without_hiding_differences():
+    fixture = document("urgencies: [{slug: high, name: Desired}]\n")
+    config = {"urgencies": [{"slug": "high", "name": "Held"}]}
+    first = plan([fixture], snapshot(config))
+    assert [item.action for item in first.intentions] == ["adopt", "unreconciled"]
+    assert [(difference.field, difference.env, difference.fixture) for difference in first.differences] == [
+        ("name", "Held", "Desired")
+    ]
+    later = plan([fixture], snapshot(config, ledger=frozenset({("urgency", "high")})))
+    assert [item.action for item in later.intentions] == ["unreconciled"]
+    assert later.differences == first.differences
+
+
+def test_unprefixed_adopted_urgency_allows_settings_edit_only_when_different():
+    fixture = document("urgencies: [{slug: high}]\nsettings: {default_urgency: high}\n")
+    absent = plan([fixture], snapshot({"settings": {"default_urgency": "standard"}}))
+    edit = next(i for i in absent.intentions if i.kind == "settings")
+    assert edit.action == "edit" and edit.value == {"default_urgency": "high"}
+    assert not absent.differences
+    converged = plan(
+        [fixture],
+        snapshot(
+            {"settings": {"default_urgency": "high"}, "urgencies": [{"slug": "high"}]},
+            ledger=frozenset({("urgency", "high")}),
+        ),
+    )
+    assert not any(i.kind == "settings" for i in converged.intentions)
+    assert not converged.differences
+
+
+def test_secret_metadata_and_v3_synthetic_credential_are_not_confused_with_persisted_state():
+    fixture = document("""secrets: [{name: held, value: secret-one}, {name: gone, value: secret-two}]
+forges: [{slug: mock, kind: github, api_base: http://localhost}]
+credentials: [{slug: legacy, forge: mock, binding: github.token, secret: held}]
+""")
+    config = {
+        "forges": [{"slug": "mock", "kind": "github", "api_base": "http://localhost"}],
+        "credentials": [{"slug": "legacy", "forge": "mock", "binding": "github.token", "secret": "held"}],
+    }
+    state = snapshot(config, secrets=frozenset({"held"}), ledger=frozenset({("secret", "gone")}))
+    result = plan([fixture], state)
+    assert {(i.kind, i.key): i.action for i in result.intentions} == {
+        ("forge", "mock"): "adopt",
+        ("secret", "held"): "adopt",
+        ("secret", "gone"): "create",
+        ("credential", "legacy"): "create",
+    }
+    assert "secret-one" not in repr(result) and "secret-two" not in repr(result)
+    assert result.differences == ()
+
+
+@pytest.mark.parametrize(
+    ("body", "kind", "key"),
+    [
+        ("credentials: [{slug: c, forge: missing, binding: github.token, secret: s}]\n", "forge", "missing"),
+        ("projects: [{slug: p, sources: [missing]}]\n", "source", "missing"),
+        ("urgency_order: [missing]\n", "urgency", "missing"),
+        ("settings: {default_urgency: missing}\n", "urgency", "missing"),
+    ],
+)
+def test_unresolved_references_refuse_with_source_location(body: str, kind: str, key: str):
+    with pytest.raises(ApplicationRefusal, match=rf"shell\.yaml:17: unresolved {kind} reference {key}"):
+        plan([document(body)], snapshot())
+
+
+def test_stale_ledger_key_does_not_resolve_reference():
+    with pytest.raises(ApplicationRefusal, match="unresolved source reference vanished"):
+        plan(
+            [document("projects: [{slug: p, sources: [vanished]}]\n")],
+            snapshot(ledger=frozenset({("source", "vanished")})),
+        )
+
+
+def test_prefixed_settings_are_compared_not_sent_and_omitted_nested_fields_stay_omitted():
+    fixture = document("""urgencies: [{slug: high}]
+settings: {default_urgency: high}
+projects: [{slug: p, sources: []}]
+""")
+    state = snapshot({"settings": {"default_urgency": "standard"}})
+    result = plan([fixture], state, "p1-")
+    assert [(d.field, d.env, d.fixture) for d in result.differences] == [("default_urgency", "standard", "p1-high")]
+    assert not any(i.kind == "settings" for i in result.intentions)
+    project = next(i for i in result.intentions if i.kind == "project")
+    assert project.value == {"slug": "p1-p", "sources": []}
+
+
+def test_settings_explicit_null_is_a_difference_not_an_omission():
+    state = snapshot({"settings": {"default_urgency": "standard"}})
+    assert not plan([document("")], state).differences
+    result = plan([document("settings: null\n")], state)
+    assert [(d.field, d.env, d.fixture) for d in result.differences] == [
+        ("settings", {"default_urgency": "standard"}, None)
+    ]

@@ -86,19 +86,25 @@ def test_the_winter_cli_subprocess_runs_with_cwd_pinned_to_the_fixtures_own_cli(
     own root-walk resolves the fixture rather than any enclosing workspace."""
     workspace = tmp_path / "fixture"
     (workspace / "tools" / "winter-cli").mkdir(parents=True)
-    recorded: list[tuple[list[str], str | None]] = []
+    recorded: list[tuple[list[str], str | None, dict[str, str]]] = []
 
     def _fake_run(cmd: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        recorded.append((list(cmd), kwargs.get("cwd")))
+        recorded.append((list(cmd), kwargs.get("cwd"), kwargs["env"]))
         return subprocess.CompletedProcess(list(cmd), 0, "", "")
 
     monkeypatch.setattr(subprocess_winter.subprocess, "run", _fake_run)
+    monkeypatch.setenv("UV_PYTHON", "3.12")
+    monkeypatch.setenv("WINTER_TEST_ENV", "preserved")
 
     cli = subprocess_winter.SubprocessWinterCli()
     cli.run(workspace, ["ws", "init"])
 
     expected = str(workspace / "tools" / "winter-cli")
-    assert recorded == [(["uv", "run", "--project", expected, "winter", "ws", "init"], expected)]
+    assert len(recorded) == 1
+    cmd, cwd, env = recorded[0]
+    assert (cmd, cwd) == (["uv", "run", "--project", expected, "winter", "ws", "init"], expected)
+    assert "UV_PYTHON" not in env
+    assert env["WINTER_TEST_ENV"] == "preserved"
 
 
 # --------------------------------------------------------------------------- #

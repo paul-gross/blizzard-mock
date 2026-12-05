@@ -90,10 +90,29 @@ jobs:
         uses: ./blizzard-mock/.github/actions/resolve-blizzard-ref
         with:
           explicit-ref: ${{ inputs.blizzard-ref }}
+      - name: Check out committed winter source
+        uses: actions/checkout@v5
+        with:
+          repository: paul-gross/winter
+          path: winter
+          persist-credentials: false
+      - name: Check out winter service provider
+        uses: actions/checkout@v5
+        with:
+          repository: paul-gross/winter-service-process-compose
+          path: winter/.winter/ext/service-process-compose
+          persist-credentials: false
+      - name: Install process-compose
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/F1bonacc1/process-compose/releases/download/v1.122.0/process-compose_linux_amd64.tar.gz | tar xz -C "$HOME/.local/bin" process-compose
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Install winter's Python
+        run: uv python install 3.13
       - name: sync blizzard
         run: uv sync
         working-directory: blizzard
@@ -111,6 +130,7 @@ jobs:
         env:
           BLIZZARD_SOURCE: ${{ github.workspace }}/blizzard
           BLIZZARD_RUNNER_BIN: ${{ github.workspace }}/blizzard/.venv/bin/blizzard-runner
+          BLIZZARD_MOCK_WINTER_SOURCE: ${{ github.workspace }}/winter
 
   process-ref-lint:
     name: process-reference lint

@@ -100,7 +100,8 @@ def parse_fixture(text: str, source: str, variables: Mapping[str, str]) -> AnyFi
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         line = mark.line + 1 if mark is not None else 1
-        raise FixtureRefusal(f"{source}:{line}: {exc}") from exc
+        # YAML parser diagnostics include source excerpts, which can contain secret values.
+        raise FixtureRefusal(f"{source}:{line}: invalid YAML") from None
     finally:
         # PyYAML's dispose method lacks a return annotation.
         loader.dispose()  # pyright: ignore[reportUnknownMemberType]
