@@ -1,0 +1,42 @@
+from pathlib import Path
+
+import pytest
+
+from blizzard_mock.mock_data.domain.fixture.ordering import order_fixtures
+from blizzard_mock.mock_data.internal.fixture_loader import FixtureRefusal, load_fixture, parse_fixture
+
+
+def test_explicit_substitution_and_no_recursive_expansion(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VALUE", "ambient")
+    fixture = parse_fixture("fixture: 1\nkind: shell\nname: ${VALUE}\n", "one.yaml", {"VALUE": "${OTHER}"})
+    assert fixture.name == "${OTHER}"
+    with pytest.raises(FixtureRefusal, match=r"one.yaml:3: unset variable VALUE"):
+        parse_fixture("fixture: 1\nkind: shell\nname: ${VALUE}\n", "one.yaml", {})
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("fixture: 1\nkind: shell\nname: [\n", r"broken.yaml:4:"),
+        ("fixture: 1\nkind: nope\nname: test\n", r"broken.yaml:2:"),
+        ("fixture: 1\nname: test\n", r"broken.yaml:1:"),
+        ("fixture: 1\nkind: shell\nname: test\nissues: []\n", r"broken.yaml:4:.*kind backlog"),
+        (
+            "fixture: 1\nkind: runners\nname: test\nhosts:\n  - key: Bad\n    name: x\n    presence: online\n",
+            r"broken.yaml:5:",
+        ),
+    ],
+)
+def test_refusals_have_source_lines(text: str, message: str) -> None:
+    with pytest.raises(FixtureRefusal, match=message):
+        parse_fixture(text, "broken.yaml", {})
+
+
+def test_kind_order_not_filename_order(tmp_path: Path) -> None:
+    paths: list[Path] = []
+    for filename, kind in [("a.yaml", "activity"), ("z.yaml", "shell"), ("b.yaml", "backlog")]:
+        path = tmp_path / filename
+        path.write_text(f"fixture: 1\nkind: {kind}\nname: {kind}\n")
+        paths.append(path)
+    fixtures = [load_fixture(path, {}) for path in paths]
+    assert [fixture.kind for fixture in order_fixtures(fixtures)] == ["shell", "backlog", "activity"]
