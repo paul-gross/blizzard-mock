@@ -170,6 +170,8 @@ class IWriteGitBackend(IReadGitBackend, Protocol):
 
 
 class ISeedGitBackend(IWriteGitBackend, Protocol):
+    def invalidate_cache(self) -> None: ...
+
     """Git operations needed by fixture seeding and its transactions."""
 
     def branch_history(self, repo: Repo, base: str, head: str) -> list[BranchHistoryCommit]: ...

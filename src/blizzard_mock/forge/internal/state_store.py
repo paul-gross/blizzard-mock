@@ -30,6 +30,9 @@ class InMemoryForgeState:
     def __init__(self) -> None:
         self._repos: dict[str, _RepoState] = {}
 
+    def reset(self) -> None:
+        self._repos.clear()
+
     def fork(self) -> InMemoryForgeState:
         staged = InMemoryForgeState()
         staged._repos = deepcopy(self._repos)

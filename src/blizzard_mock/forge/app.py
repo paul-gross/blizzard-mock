@@ -60,14 +60,18 @@ def create_app(config: ForgeConfig, *, clock: Clock | None = None) -> FastAPI:
     journal = InMemoryRequestJournal()
     checks = InMemoryCheckRunStore()
     rate = InMemoryRateLedger(the_clock)
-    apps = AppService(InMemoryAppRegistry(), levers, the_clock)
-    service = ForgeService(git, state, levers, the_clock, checks, rate, apps, InMemoryStatusStore())
+    registry = InMemoryAppRegistry()
+    statuses = InMemoryStatusStore()
+    apps = AppService(registry, levers, the_clock)
+    service = ForgeService(git, state, levers, the_clock, checks, rate, apps, statuses)
 
     app = FastAPI(title="blizzard-mock forge", version="0.1.0")
     if isinstance(the_clock, ControlledClock):
         app.include_router(clock_router(the_clock))
     app.state.transactions = ForgeTransactionUnit(git, state, levers)
-    app.state.seed_service = SeedService(git, app.state.transactions, service)
+    app.state.seed_service = SeedService(
+        git, app.state.transactions, service, state, registry, levers, checks, statuses
+    )
     app.state.service = service
     app.state.levers = levers
     app.state.apps = apps

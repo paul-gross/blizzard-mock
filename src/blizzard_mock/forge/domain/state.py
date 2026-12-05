@@ -24,6 +24,10 @@ class IReadForgeState(IReadSeedKeys, Protocol):
     def list_labels(self, repo: str) -> list[Label]: ...
 
 
+class ResetForgeState(Protocol):
+    def reset(self) -> None: ...
+
+
 class IWriteForgeState(IReadForgeState, IWriteSeedKeys, Protocol):
     """Read-write variant, for callers that mutate state."""
 

@@ -116,6 +116,9 @@ class GitBackend:
     def begin(self, repos: Sequence[tuple[str, str]]) -> _GitTransaction:
         return _GitTransaction(self, self._root, self._errors, self._cache.clear, repos)
 
+    def invalidate_cache(self) -> None:
+        self._cache.clear()
+
     # -- resolution --------------------------------------------------------
 
     def _candidates(self, owner: str, name: str) -> list[Path]:

@@ -37,3 +37,9 @@ class InMemoryStatusStore:
         with self._lock:
             self._histories.clear()
             self._errors.clear()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._histories.clear()
+            self._errors.clear()
+            self._next_id = 1

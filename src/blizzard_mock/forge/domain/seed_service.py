@@ -1,8 +1,10 @@
 """Orchestrate fixture seeding through the forge's injected seams."""
 
+from blizzard_mock.forge.domain.apps import IAppRegistry
+from blizzard_mock.forge.domain.checks import ICheckRunStore
 from blizzard_mock.forge.domain.errors import RepoNotFound, ValidationError
 from blizzard_mock.forge.domain.git import ISeedGitBackend
-from blizzard_mock.forge.domain.levers import Lever, LeverKind
+from blizzard_mock.forge.domain.levers import ILeverStore, Lever, LeverKind
 from blizzard_mock.forge.domain.models import Comment, Issue, Label, MergeMethod, State
 from blizzard_mock.forge.domain.seed import (
     CommentSeed,
@@ -16,14 +18,39 @@ from blizzard_mock.forge.domain.seed import (
     repository_decision,
 )
 from blizzard_mock.forge.domain.service import ForgeService
+from blizzard_mock.forge.domain.state import ResetForgeState
+from blizzard_mock.forge.domain.statuses import IWriteStatusStore
 from blizzard_mock.forge.domain.transactions import ForgeTransactionUnit
 
 
 class SeedService:
-    def __init__(self, git: ISeedGitBackend, transactions: ForgeTransactionUnit, forge: ForgeService) -> None:
+    def __init__(
+        self,
+        git: ISeedGitBackend,
+        transactions: ForgeTransactionUnit,
+        forge: ForgeService,
+        state: ResetForgeState,
+        apps: IAppRegistry,
+        levers: ILeverStore,
+        checks: ICheckRunStore,
+        statuses: IWriteStatusStore,
+    ) -> None:
         self._git = git
         self._transactions = transactions
         self._forge = forge
+        self._state = state
+        self._apps = apps
+        self._levers = levers
+        self._checks = checks
+        self._statuses = statuses
+
+    def reset(self) -> None:
+        self._state.reset()
+        self._apps.clear()
+        self._levers.clear_all()
+        self._checks.clear_all()
+        self._statuses.reset()
+        self._git.invalidate_cache()
 
     def repository(self, seed: RepositorySeed, *, check: bool) -> RepositoryDecision:
         try:
@@ -69,7 +96,11 @@ class SeedService:
                         tx.dirty = True
                         tx.state.put_label(item.repo, Label(name=item.name, color=item.color))
                     else:
-                        diff = differences({"color": item.color}, {"color": held_label.color})
+                        diff = (
+                            differences({"color": item.color}, {"color": held_label.color})
+                            if "color" in item.model_fields_set
+                            else {}
+                        )
                         if diff:
                             result["differs"] = diff
                     results.append(result)
@@ -161,6 +192,9 @@ class SeedService:
                             "state_reason": issue.state_reason,
                             "comments": [(c.user, c.body) for c in issue.comments],
                         }
+                        if "state_reason" not in item.model_fields_set:
+                            expected.pop("state_reason")
+                            held.pop("state_reason")
                         diff = differences(expected, held)
                         if "comments" in diff:
                             diff["comments"] = len(issue.comments)
@@ -199,6 +233,9 @@ class SeedService:
                             if tx.levers.find(LeverKind.CHECKS_PENDING, item.repo, number)
                             else "passed",
                         }
+                        if "checks" not in item.model_fields_set:
+                            expected.pop("checks")
+                            held.pop("checks")
                         diff = differences(expected, held)
                     if diff:
                         result["differs"] = diff

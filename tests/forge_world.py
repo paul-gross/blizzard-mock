@@ -79,3 +79,45 @@ def sha_of(client: TestClient, ref: str) -> str:
 
 def open_pull(client: TestClient, head: str, base: str = "main") -> dict[str, Any]:
     return client.post(f"/repos/{REPO}/pulls", json={"title": head, "head": head, "base": base}).json()
+
+
+AT = "2026-01-01T12:00:00Z"
+
+
+def items() -> list[dict[str, Any]]:
+    return [
+        {"op": "label", "repo": REPO, "name": "ready", "color": "abcdef"},
+        {
+            "op": "issue",
+            "key": "issue-one",
+            "repo": REPO,
+            "title": "Original",
+            "body": "Details",
+            "labels": ["ready"],
+            "author": "alice",
+            "at": AT,
+            "state": "open",
+        },
+        {"op": "comment", "issue_key": "issue-one", "author": "alice", "at": AT, "body": "First"},
+        {"op": "comment", "issue_key": "issue-one", "author": "bob", "at": AT, "body": "Second"},
+        {
+            "op": "pull",
+            "key": "pull-one",
+            "repo": REPO,
+            "branch": "seed-feature",
+            "base": "main",
+            "title": "Feature",
+            "body": "Changes",
+            "author": "alice",
+            "at": AT,
+            "state": "open",
+            "commits": [{"message": "feature", "author": "alice", "at": AT, "files": {"new.txt": "hello\n"}}],
+            "checks": "passed",
+        },
+    ]
+
+
+def batch(client: TestClient, items: list[dict[str, Any]], *, check: bool = False) -> dict[str, Any]:
+    response = client.post("/_seed/batch", json={"items": items, "check": check})
+    assert response.status_code == 200, response.text
+    return {result["key"]: result for result in response.json()["results"]}

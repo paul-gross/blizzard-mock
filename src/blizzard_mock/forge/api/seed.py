@@ -91,6 +91,11 @@ def get_seed_service(request: Request) -> SeedService:
     return service
 
 
+@router.post("/reset", status_code=204)
+def reset(service: Annotated[SeedService, Depends(get_seed_service)]) -> None:
+    service.reset()
+
+
 @router.post("/repos")
 def seed_repo(body: RepositoryBody, service: Annotated[SeedService, Depends(get_seed_service)]) -> JSONResponse:
     seed = RepositorySeed(body.owner, body.name, body.default_branch, tuple(c.as_history() for c in body.history))
