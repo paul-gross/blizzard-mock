@@ -111,6 +111,8 @@ jobs:
         with:
           version: "0.13.6"
           python-version: "3.12"
+      - name: Install winter's Python
+        run: uv python install 3.13
       - name: sync blizzard
         run: uv sync
         working-directory: blizzard

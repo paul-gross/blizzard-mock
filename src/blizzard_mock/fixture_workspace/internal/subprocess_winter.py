@@ -7,6 +7,7 @@ workspace (pinned by ``tests/test_pin_mock.py``).
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -16,6 +17,11 @@ import structlog
 from blizzard_mock.fixture_workspace.errors import FixtureError
 
 log = structlog.get_logger(__name__)
+
+
+def winter_env() -> dict[str, str]:
+    """Let uv select an interpreter compatible with the fixture's winter project."""
+    return {key: value for key, value in os.environ.items() if key != "UV_PYTHON"}
 
 
 class SubprocessWinterCli:
@@ -39,6 +45,7 @@ class SubprocessWinterCli:
         result = subprocess.run(
             cmd,
             cwd=str(cwd),
+            env=winter_env(),
             capture_output=True,
             text=True,
         )

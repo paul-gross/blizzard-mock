@@ -31,6 +31,12 @@ def _clean_env() -> dict[str, str]:
     }
 
 
+def _winter_clean_env() -> dict[str, str]:
+    env = _clean_env()
+    env.pop("UV_PYTHON", None)
+    return env
+
+
 class Daemon:
     """A child daemon whose bound address and health are published before use."""
 
@@ -104,7 +110,7 @@ class FixtureApplyEnvironment:
             hub_url = (self.scratch / "hub.listening").read_text().strip()
             forge_url = (self.scratch / "forge.listening").read_text().strip()
             self.env = {
-                **_clean_env(),
+                **_winter_clean_env(),
                 "PATH": f"{self.layout.workspace / 'tools/winter-cli/bin'}:{os.environ.get('PATH', '')}",
                 "XDG_RUNTIME_DIR": os.environ.get("BLIZZARD_TMPDIR", tempfile.gettempdir()),
                 "BZ_HUB_URL": hub_url,
@@ -154,7 +160,7 @@ class FixtureApplyEnvironment:
 
     def winter(self, *args: str) -> str:
         cli = self.layout.workspace / "tools" / "winter-cli"
-        env = {**_clean_env(), "XDG_RUNTIME_DIR": os.environ.get("BLIZZARD_TMPDIR", tempfile.gettempdir())}
+        env = {**_winter_clean_env(), "XDG_RUNTIME_DIR": os.environ.get("BLIZZARD_TMPDIR", tempfile.gettempdir())}
         result = subprocess.run(
             ["uv", "run", "--project", str(cli), "winter", *args],
             cwd=cli,

@@ -36,7 +36,8 @@ def test_failed_daemon_start_is_bounded_and_reaped(tmp_path: Path) -> None:
 
 @pytest.mark.e2e
 @pytest.mark.needs_blizzard
-def test_fixture_mints_and_provisions_before_hosting_real_services() -> None:
+def test_fixture_mints_and_provisions_before_hosting_real_services(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UV_PYTHON", "3.12")
     mock = Path(__file__).resolve().parents[1]
     workspace = Path(os.environ.get("BLIZZARD_MOCK_WINTER_SOURCE", str(mock.parents[1])))
     assert (workspace / "tools/winter-cli/pyproject.toml").is_file()
@@ -51,6 +52,7 @@ def test_fixture_mints_and_provisions_before_hosting_real_services() -> None:
             mock / ".venv" / "bin" / "blizzard-mock-forge",
         ) as fixture,
     ):
+        assert "UV_PYTHON" not in fixture.env
         assert (fixture.layout.workspace / "work" / "toy-api").is_dir()
         assert httpx.get(fixture.env["BZ_HUB_URL"] + "/api/health", trust_env=False).status_code == 200
         assert httpx.get(fixture.env["BZ_FORGE_URL"] + "/repos/blizzard/toy-api", trust_env=False).status_code == 200
