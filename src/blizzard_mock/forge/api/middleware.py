@@ -18,7 +18,7 @@ from typing import cast
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp
 
 from blizzard_mock.forge.domain.app_service import AppService
 from blizzard_mock.forge.domain.errors import BadCredentials
@@ -43,19 +43,50 @@ _GRAPHQL_BUCKET_PREFIX = "graphql:"
 REQUEST_ID_HEADER = "X-GitHub-Request-Id"
 
 
-class ForgeCoordinationMiddleware:
-    """Serialize requests through completion, including control-plane writes."""
+class ForgeCoordinationMiddleware(BaseHTTPMiddleware):
+    """Exclude seed transactions from other stateful request handlers."""
 
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-        self._lock = asyncio.Lock()
+    def __init__(self, app: ASGIApp, levers: ILeverStore) -> None:
+        super().__init__(app)
+        self._levers = levers
+        self._condition = asyncio.Condition()
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        async with self._lock:
-            await self.app(scope, receive, send)
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        path = request.url.path
+        if path.startswith(("/healthz", "/docs", "/openapi.json", "/redoc", "/_journal", "/_clock")):
+            return await call_next(request)
+        seed = path == "/_seed" or path.startswith("/_seed/")
+        if not seed and not any(path.startswith(prefix) for prefix in _EXEMPT_PREFIXES):
+            async with self._condition:
+                await self._condition.wait_for(lambda: not self._writer and self._waiting_writers == 0)
+                latency = self._levers.find(LeverKind.LATENCY, _repo_from_path(path), None)
+                seconds = latency.seconds if latency is not None else None
+            if seconds:
+                await asyncio.sleep(seconds)
+        async with self._condition:
+            if seed:
+                self._waiting_writers += 1
+                try:
+                    await self._condition.wait_for(lambda: not self._writer and self._readers == 0)
+                    self._writer = True
+                finally:
+                    self._waiting_writers -= 1
+                    self._condition.notify_all()
+            else:
+                await self._condition.wait_for(lambda: not self._writer and self._waiting_writers == 0)
+                self._readers += 1
+        try:
+            return await call_next(request)
+        finally:
+            async with self._condition:
+                if seed:
+                    self._writer = False
+                else:
+                    self._readers -= 1
+                self._condition.notify_all()
 
 
 _SSO_MESSAGE = (
@@ -129,10 +160,6 @@ class LeverMiddleware(BaseHTTPMiddleware):
     async def _apply_levers(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         path = request.url.path
         repo = _repo_from_path(path)
-
-        latency = self._levers.find(LeverKind.LATENCY, repo, None)
-        if latency is not None and latency.seconds:
-            await asyncio.sleep(latency.seconds)
 
         if self._levers.find(LeverKind.UNREACHABLE, repo, None) is not None:
             return _error(503, "the forge is unreachable")

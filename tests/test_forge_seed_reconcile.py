@@ -1,5 +1,6 @@
 """Seed reconciliation through the forge's HTTP and real-git boundaries."""
 
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,24 @@ def test_checks_reconcile_against_live_pull(tmp_path: Path) -> None:
         assert result["pull-one"]["differs"]["checks"] == "pending"
         assert client.delete(f"/_levers/checks_pending?repo={REPO}&number={pull}").status_code == 200
         assert not batch(client, items(), check=True)["pull-one"].get("differs")
+
+
+def test_pull_reconciliation_with_binary_base_file(tmp_path: Path) -> None:
+    with forge(tmp_path) as client:
+        work = tmp_path / "repos" / "work"
+        (work / "binary.dat").write_bytes(b"\xff\x00binary")
+        subprocess.run(["git", "-C", str(work), "add", "binary.dat"], check=True)
+        subprocess.run(["git", "-C", str(work), "commit", "-m", "binary"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(work), "push", str(tmp_path / "repos" / "octocat" / "hello.git"), "main"],
+            check=True,
+            capture_output=True,
+        )
+        created = batch(client, items())
+        for check in (True, False):
+            result = batch(client, items(), check=check)
+            assert not result["pull-one"].get("differs")
+            assert result["pull-one"]["head_sha"] == created["pull-one"]["head_sha"]
 
 
 def test_repo_check_status_history_and_ignored_dates(tmp_path: Path) -> None:

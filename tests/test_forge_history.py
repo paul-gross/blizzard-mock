@@ -49,3 +49,17 @@ def test_history_creation_comparison_and_branch(tmp_path: Path) -> None:
     assert git("rev-parse", "feature/topic") == head
     assert git("rev-parse", f"{head}^") == git("rev-parse", "develop")
     assert git("show", f"{head}:a") == "feature"
+
+
+def test_supplied_ignored_files_are_committed(tmp_path: Path) -> None:
+    backend = GitBackend(tmp_path, GitErrorFactory(structlog.get_logger()))
+    initial = HistoryCommit("initial", "alice", "2026-01-01T12:00:00Z", {".gitignore": "*.log\n", "first.log": "first"})
+    repo = backend.create_history("org", "repo", "main", [initial])
+    assert backend.history_matches(repo, "main", [initial])
+    head = backend.write_history(
+        repo, "feature", "main", [HistoryCommit("next", "alice", initial.at, {"second.log": "second"})]
+    )
+    assert backend.branch_files(repo, head)["second.log"] == "second"
+
+    simple = backend.create("org", "simple", {".gitignore": "*.log\n", "first.log": "first"})
+    assert backend.branch_files(simple, "main")["first.log"] == "first"

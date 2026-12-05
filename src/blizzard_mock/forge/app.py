@@ -78,12 +78,12 @@ def create_app(config: ForgeConfig, *, clock: Clock | None = None) -> FastAPI:
     app.state.journal = journal
     app.state.base_url = config.base_url
 
-    # Added first, so it sits inside LeverMiddleware: a lever refusal is never counted or hashed.
+    # Inside LeverMiddleware: a lever refusal is never counted or hashed.
     app.add_middleware(RateHeaderMiddleware, rate=rate)
     app.add_middleware(LeverMiddleware, levers=levers, rate=rate, apps=apps, journal=journal)
+    app.add_middleware(ForgeCoordinationMiddleware, levers=levers)
     # Added last, so it is outermost and stamps every answer.
     app.add_middleware(RequestIdMiddleware)
-    app.add_middleware(ForgeCoordinationMiddleware)
 
     @app.exception_handler(ForgeError)
     async def _forge_error_handler(_request: Request, exc: ForgeError) -> JSONResponse:

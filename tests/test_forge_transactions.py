@@ -192,7 +192,7 @@ async def test_ordinary_request_waits_for_transaction(tmp_path: Path) -> None:
     levers: InMemoryLeverStore = app.state.levers
     levers.arm(Lever(kind=LeverKind.RATE_LIMITED, repo="org/repo", remaining=1))
 
-    @app.post("/test-transaction")
+    @app.post("/_seed/test-transaction")
     async def transaction() -> dict[str, bool]:
         with unit.transaction([("org", "repo")]) as tx:
             repo = tx.git.get_repo("org", "repo")
@@ -202,7 +202,7 @@ async def test_ordinary_request_waits_for_transaction(tmp_path: Path) -> None:
         return {"ok": True}
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://forge") as client:
-        writer = asyncio.create_task(client.post("/test-transaction"))
+        writer = asyncio.create_task(client.post("/_seed/test-transaction"))
         await asyncio.wait_for(staged.wait(), 5)
         requests = [
             asyncio.create_task(client.get("/repos/org/repo/commits/feature")),

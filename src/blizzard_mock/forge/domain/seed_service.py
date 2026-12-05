@@ -14,7 +14,8 @@ from blizzard_mock.forge.domain.seed import (
     RepositorySeed,
     SeedItem,
     differences,
-    normalized_commits,
+    issue_differences,
+    pull_differences,
     repository_decision,
 )
 from blizzard_mock.forge.domain.service import ForgeService
@@ -174,30 +175,7 @@ class SeedService:
                         issue = tx.state.get_issue(item.repo, number)
                         if issue is None:
                             raise ValidationError("seed key belongs to another kind")
-                        expected: dict[str, object] = {
-                            "title": item.title,
-                            "body": item.body,
-                            "labels": item.labels,
-                            "author": item.author,
-                            "state": item.state,
-                            "state_reason": item.state_reason,
-                            "comments": [(c.author, c.body) for c in comments.get(item.key, [])],
-                        }
-                        held: dict[str, object] = {
-                            "title": issue.title,
-                            "body": issue.body,
-                            "labels": issue.labels,
-                            "author": issue.user,
-                            "state": issue.state.value,
-                            "state_reason": issue.state_reason,
-                            "comments": [(c.user, c.body) for c in issue.comments],
-                        }
-                        if "state_reason" not in item.model_fields_set:
-                            expected.pop("state_reason")
-                            held.pop("state_reason")
-                        diff = differences(expected, held)
-                        if "comments" in diff:
-                            diff["comments"] = len(issue.comments)
+                        diff = issue_differences(item, comments.get(item.key, []), issue)
                     else:
                         pull = tx.state.get_pull(item.repo, number)
                         if pull is None:
@@ -209,34 +187,13 @@ class SeedService:
                             tx.git.resolve_ref(repo, pull.head) if tx.git.branch_exists(repo, pull.head) else binding[0]
                         )
                         actual_commits = tx.git.branch_history(repo, binding[1], head)
-                        expected_commits = normalized_commits(item.commits, tx.git.branch_files(repo, binding[1]))
-                        held_commits = [(c.message, c.author, dict(c.files)) for c in actual_commits]
-                        expected = {
-                            "branch": item.branch,
-                            "base": item.base,
-                            "title": item.title,
-                            "body": item.body,
-                            "author": item.author,
-                            "state": item.state,
-                            "commits": expected_commits,
-                            "checks": item.checks,
-                        }
-                        held = {
-                            "branch": pull.head,
-                            "base": pull.base,
-                            "title": pull.title,
-                            "body": pull.body,
-                            "author": pull.user,
-                            "state": "merged" if pull.merged else pull.state.value,
-                            "commits": held_commits,
-                            "checks": "pending"
-                            if tx.levers.find(LeverKind.CHECKS_PENDING, item.repo, number)
-                            else "passed",
-                        }
-                        if "checks" not in item.model_fields_set:
-                            expected.pop("checks")
-                            held.pop("checks")
-                        diff = differences(expected, held)
+                        diff = pull_differences(
+                            item,
+                            pull,
+                            actual_commits,
+                            tx.git.branch_files(repo, binding[1]),
+                            checks_pending=bool(tx.levers.find(LeverKind.CHECKS_PENDING, item.repo, number)),
+                        )
                     if diff:
                         result["differs"] = diff
                 results.append(result)

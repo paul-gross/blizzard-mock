@@ -189,7 +189,7 @@ class GitBackend:
     def branch_files(self, repo: RepoModel, ref: str) -> dict[str, str]:
         sha = self.resolve_ref(repo, ref)
         return {
-            entry.path: self.blob(repo, entry.sha).decode("utf-8")
+            entry.path: self.blob(repo, entry.sha).decode("utf-8", errors="surrogateescape")
             for entry in self.tree(repo, sha, recursive=True)
             if entry.type == "blob"
         }
@@ -205,7 +205,9 @@ class GitBackend:
                 files: dict[str, str | None] = {}
                 for diff in parent.diff(commit):
                     if diff.b_blob is not None and diff.b_path is not None:
-                        files[diff.b_path] = cast(bytes, diff.b_blob.data_stream.read()).decode("utf-8")
+                        files[diff.b_path] = cast(bytes, diff.b_blob.data_stream.read()).decode(
+                            "utf-8", errors="surrogateescape"
+                        )
                     elif diff.a_path is not None:
                         files[diff.a_path] = None
                 result.append(BranchHistoryCommit(str(commit.message), commit.author.name or "", files))
@@ -421,7 +423,8 @@ class GitBackend:
                 message.write(commit.message)
                 message.flush()
                 with work.git.custom_environment(**identity):
-                    work.git.add("-A")
+                    if commit.files:
+                        work.git.add("-f", "--", *(f":(literal){path}" for path in commit.files))
                     work.git.commit("--allow-empty", "--cleanup=verbatim", "-F", message.name)
 
     def create(self, owner: str, name: str, files: Mapping[str, str]) -> RepoModel:
@@ -445,7 +448,7 @@ class GitBackend:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content)
             with work.git.custom_environment(**_MERGE_IDENTITY):
-                work.git.add("-A")
+                work.git.add("-f", "--", *(f":(literal){path}" for path in files))
                 work.git.commit("-m", "chore: seed repository")
                 work.git.push(str(bare_path), "main:refs/heads/main")
         except BaseException:

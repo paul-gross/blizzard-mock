@@ -7,7 +7,8 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, field_validator
 
-from blizzard_mock.forge.domain.git import HistoryCommit
+from blizzard_mock.forge.domain.git import BranchHistoryCommit, HistoryCommit
+from blizzard_mock.forge.domain.models import Issue, PullRequest
 
 
 class RepositoryDecision(IntEnum):
@@ -124,3 +125,61 @@ def normalized_commits(commits: list[SeedCommit], initial: dict[str, str]) -> li
         files.update(commit.files)
         result.append((commit.message, commit.author, changes))
     return result
+
+
+def issue_differences(seed: IssueSeed, comments: list[CommentSeed], issue: Issue) -> dict[str, object]:
+    expected: dict[str, object] = {
+        "title": seed.title,
+        "body": seed.body,
+        "labels": seed.labels,
+        "author": seed.author,
+        "state": seed.state,
+        "comments": [(c.author, c.body) for c in comments],
+    }
+    held: dict[str, object] = {
+        "title": issue.title,
+        "body": issue.body,
+        "labels": issue.labels,
+        "author": issue.user,
+        "state": issue.state.value,
+        "comments": [(c.user, c.body) for c in issue.comments],
+    }
+    if "state_reason" in seed.model_fields_set:
+        expected["state_reason"] = seed.state_reason
+        held["state_reason"] = issue.state_reason
+    diff = differences(expected, held)
+    if "comments" in diff:
+        diff["comments"] = len(issue.comments)
+    return diff
+
+
+def pull_differences(
+    seed: PullSeed,
+    pull: PullRequest,
+    commits: list[BranchHistoryCommit],
+    base_files: dict[str, str],
+    *,
+    checks_pending: bool,
+) -> dict[str, object]:
+    expected: dict[str, object] = {
+        "branch": seed.branch,
+        "base": seed.base,
+        "title": seed.title,
+        "body": seed.body,
+        "author": seed.author,
+        "state": seed.state,
+        "commits": normalized_commits(seed.commits, base_files),
+    }
+    held: dict[str, object] = {
+        "branch": pull.head,
+        "base": pull.base,
+        "title": pull.title,
+        "body": pull.body,
+        "author": pull.user,
+        "state": "merged" if pull.merged else pull.state.value,
+        "commits": [(c.message, c.author, dict(c.files)) for c in commits],
+    }
+    if "checks" in seed.model_fields_set:
+        expected["checks"] = seed.checks
+        held["checks"] = "pending" if checks_pending else "passed"
+    return differences(expected, held)

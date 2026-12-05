@@ -34,7 +34,7 @@ async def test_requests_cannot_see_or_lose_writes_during_failed_publication(
 
     monkeypatch.setattr(InMemoryForgeState, "publish", hold_then_fail)
 
-    @app.post("/test-seed")
+    @app.post("/_seed/test-seed")
     def seed() -> dict[str, bool]:
         try:
             with app.state.transactions.transaction([("octocat", "hello")]) as tx:
@@ -66,7 +66,7 @@ async def test_requests_cannot_see_or_lose_writes_during_failed_publication(
         await app(scope, receive, send)
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=observed_app), base_url="http://forge") as client:
-        seed_request = asyncio.create_task(client.post("/test-seed"))
+        seed_request = asyncio.create_task(client.post("/_seed/test-seed"))
         try:
             assert await asyncio.to_thread(published.wait, 10), "publication was not reached"
             read_ref = asyncio.create_task(client.get(f"/repos/{REPO}/git/ref/heads/seed-partial"))
