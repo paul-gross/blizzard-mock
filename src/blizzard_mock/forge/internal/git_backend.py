@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -56,6 +56,54 @@ _MERGE_IDENTITY = {
 _HISTORY_EMAIL = "fixture@blizzard-mock.local"
 
 
+class _GitTransaction:
+    def __init__(
+        self,
+        backend: GitBackend,
+        root: Path,
+        errors: GitErrorFactory,
+        invalidate: Callable[[], None],
+        repos: Sequence[tuple[str, str]],
+    ) -> None:
+        self._invalidate = invalidate
+        self._temp = tempfile.TemporaryDirectory(prefix=".forge-transaction-", dir=root)
+        self._root = Path(self._temp.name)
+        staged_root = self._root / "staged"
+        self.git = GitBackend(staged_root, errors)
+        self._paths: list[tuple[Path, Path, Path]] = []
+        self._published: list[tuple[Path, Path]] = []
+        try:
+            for owner, name in dict.fromkeys(repos):
+                original = Path(backend.origin(backend.get_repo(owner, name)))
+                staged = staged_root / owner / f"{name}.git"
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(original, staged, symlinks=True)
+                backup = self._root / "backup" / owner / f"{name}.git"
+                self._paths.append((original, staged, backup))
+        except BaseException:
+            self.close()
+            raise
+
+    def publish(self) -> None:
+        for original, staged, backup in self._paths:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            original.rename(backup)
+            self._published.append((original, backup))
+            staged.rename(original)
+        self._invalidate()
+
+    def rollback(self) -> None:
+        for original, backup in reversed(self._published):
+            if original.exists():
+                shutil.rmtree(original)
+            backup.rename(original)
+        self._published.clear()
+        self._invalidate()
+
+    def close(self) -> None:
+        self._temp.cleanup()
+
+
 class GitBackend:
     """Bare-repo git backend. Implements ``IWriteGitBackend``."""
 
@@ -63,6 +111,9 @@ class GitBackend:
         self._root = repos_dir
         self._errors = error_factory
         self._cache: dict[str, Repo] = {}
+
+    def begin(self, repos: Sequence[tuple[str, str]]) -> _GitTransaction:
+        return _GitTransaction(self, self._root, self._errors, self._cache.clear, repos)
 
     # -- resolution --------------------------------------------------------
 

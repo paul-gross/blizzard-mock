@@ -20,7 +20,12 @@ from blizzard_mock.forge.api.issues import router as issues_router
 from blizzard_mock.forge.api.journal import router as journal_router
 from blizzard_mock.forge.api.labels import router as labels_router
 from blizzard_mock.forge.api.levers import router as levers_router
-from blizzard_mock.forge.api.middleware import LeverMiddleware, RateHeaderMiddleware, RequestIdMiddleware
+from blizzard_mock.forge.api.middleware import (
+    ForgeCoordinationMiddleware,
+    LeverMiddleware,
+    RateHeaderMiddleware,
+    RequestIdMiddleware,
+)
 from blizzard_mock.forge.api.pulls import router as pulls_router
 from blizzard_mock.forge.api.refs import router as refs_router
 from blizzard_mock.forge.api.repos import router as repos_router
@@ -30,6 +35,7 @@ from blizzard_mock.forge.domain.app_service import AppService
 from blizzard_mock.forge.domain.clock import Clock
 from blizzard_mock.forge.domain.errors import ForgeError
 from blizzard_mock.forge.domain.service import ForgeService
+from blizzard_mock.forge.domain.transactions import ForgeTransactionUnit
 from blizzard_mock.forge.internal.app_registry import InMemoryAppRegistry
 from blizzard_mock.forge.internal.check_store import InMemoryCheckRunStore
 from blizzard_mock.forge.internal.errors import GitErrorFactory
@@ -59,6 +65,7 @@ def create_app(config: ForgeConfig, *, clock: Clock | None = None) -> FastAPI:
     if isinstance(the_clock, ControlledClock):
         app.include_router(clock_router(the_clock))
     app.state.service = service
+    app.state.transactions = ForgeTransactionUnit(git, state, levers)
     app.state.levers = levers
     app.state.apps = apps
     app.state.journal = journal
@@ -69,6 +76,7 @@ def create_app(config: ForgeConfig, *, clock: Clock | None = None) -> FastAPI:
     app.add_middleware(LeverMiddleware, levers=levers, rate=rate, apps=apps, journal=journal)
     # Added last, so it is outermost and stamps every answer.
     app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(ForgeCoordinationMiddleware)
 
     @app.exception_handler(ForgeError)
     async def _forge_error_handler(_request: Request, exc: ForgeError) -> JSONResponse:

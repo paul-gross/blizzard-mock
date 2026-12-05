@@ -10,9 +10,10 @@ from __future__ import annotations
 from typing import Protocol
 
 from blizzard_mock.forge.domain.models import Comment, Issue, Label, PullRequest
+from blizzard_mock.forge.domain.seed_keys import IReadSeedKeys, IWriteSeedKeys
 
 
-class IReadForgeState(Protocol):
+class IReadForgeState(IReadSeedKeys, Protocol):
     """Read-only queries over issue/PR metadata."""
 
     def get_issue(self, repo: str, number: int) -> Issue | None: ...
@@ -23,7 +24,7 @@ class IReadForgeState(Protocol):
     def list_labels(self, repo: str) -> list[Label]: ...
 
 
-class IWriteForgeState(IReadForgeState, Protocol):
+class IWriteForgeState(IReadForgeState, IWriteSeedKeys, Protocol):
     """Read-write variant, for callers that mutate state."""
 
     def next_number(self, repo: str) -> int:
@@ -37,3 +38,15 @@ class IWriteForgeState(IReadForgeState, Protocol):
     def add_issue_comment(self, repo: str, number: int, comment: Comment) -> None: ...
     def add_pull_comment(self, repo: str, number: int, comment: Comment) -> None: ...
     def put_label(self, repo: str, label: Label) -> None: ...
+
+
+class StateTransaction(Protocol):
+    @property
+    def state(self) -> IWriteForgeState: ...
+
+    def publish(self) -> None: ...
+    def rollback(self) -> None: ...
+
+
+class StateTransactionFactory(Protocol):
+    def begin(self) -> StateTransaction: ...

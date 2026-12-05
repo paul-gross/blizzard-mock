@@ -30,7 +30,7 @@ from typing import cast
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from blizzard_mock.forge.domain.app_service import AppService
 from blizzard_mock.forge.domain.errors import BadCredentials
@@ -43,6 +43,22 @@ _EXEMPT_PREFIXES = ("/_clock", "/_journal", "/_levers", "/_repos", "/healthz", "
 _GRAPHQL_BUCKET_PREFIX = "graphql:"
 
 REQUEST_ID_HEADER = "X-GitHub-Request-Id"
+
+
+class ForgeCoordinationMiddleware:
+    """Serialize requests through completion, including control-plane writes."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self._lock = asyncio.Lock()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        async with self._lock:
+            await self.app(scope, receive, send)
+
 
 _SSO_MESSAGE = (
     "Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this"

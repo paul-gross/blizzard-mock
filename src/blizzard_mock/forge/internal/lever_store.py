@@ -7,6 +7,8 @@ same lifetime as the forge process.
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 from blizzard_mock.forge.domain.levers import Lever, LeverKind
 
 
@@ -15,6 +17,17 @@ class InMemoryLeverStore:
 
     def __init__(self) -> None:
         self._levers: dict[tuple[LeverKind, str], Lever] = {}
+
+    def fork(self) -> InMemoryLeverStore:
+        staged = InMemoryLeverStore()
+        staged._levers = deepcopy(self._levers)
+        return staged
+
+    def publish(self, staged: InMemoryLeverStore) -> None:
+        self._levers = staged._levers
+
+    def begin(self) -> _LeverTransaction:
+        return _LeverTransaction(self)
 
     def arm(self, lever: Lever) -> None:
         self._levers[lever.kind, lever.scope_key()] = lever
@@ -50,3 +63,16 @@ class InMemoryLeverStore:
         lever.remaining -= 1
         if lever.remaining <= 0:
             self._levers.pop((lever.kind, lever.scope_key()), None)
+
+
+class _LeverTransaction:
+    def __init__(self, store: InMemoryLeverStore) -> None:
+        self._store = store
+        self._before = store.fork()
+        self.levers = store.fork()
+
+    def publish(self) -> None:
+        self._store.publish(self.levers)
+
+    def rollback(self) -> None:
+        self._store.publish(self._before)
