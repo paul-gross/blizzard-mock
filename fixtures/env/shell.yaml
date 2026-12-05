@@ -1,8 +1,5 @@
-# The env shell: what every feature env's hub holds from its first `service up`. The env's mock forge, the token the hub
-# reaches it with, and a work source and a repository for each of the fixture workspace's two toy repositories, linked
-# to the tenant's `default` project, which ingests from them and lands in them. hub-host.sh applies this file on every
-# `up`, and `reset --env` after it empties the stores; an apply never writes over a record, so neither rewrites a world.
-# The starter world builds on it. `${VAR}` is read from the env.
+# An example env shell: a mock forge, token, work sources and repositories for two toy repositories, linked to the
+# tenant's `default` project. Apply it explicitly; `${VAR}` is resolved from the selected feature env.
 fixture: 1
 kind: shell
 name: env
