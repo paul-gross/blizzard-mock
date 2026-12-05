@@ -119,6 +119,25 @@ def test_check_apply_adoption_idempotence_and_locator_difference(target: Fixture
         assert export(target, tenant) == after
         assert ledger.read_bytes() == ledger_before
 
+    # Extending a fixture creates the new source; removing it from the file does
+    # not retire the record the previous apply created.
+    document.write_text((MOCK / "fixtures/env/shell.yaml").read_text().replace("${BZ_BASE_BRANCH}", "main"))
+    original = document.read_text()
+    document.write_text(
+        original.replace(
+            "repositories:\n",
+            "  - {slug: extra, provider: github, locator: blizzard/extra, forge: mock, credential: mock-forge}\n"
+            "repositories:\n",
+        )
+    )
+    extended = report(command(target, "apply", document))
+    assert extended["created"] == {"source": 1}
+    extended_state = export(target, tenant)
+    assert {item["slug"] for item in extended_state["work_sources"]} == {"toy-api", "toy-web", "extra"}
+    document.write_text(original)
+    report(command(target, "apply", document))
+    assert export(target, tenant) == extended_state
+
 
 def test_prefixes_create_distinct_repositories_in_first_tenant(target: FixtureApplyEnvironment) -> None:
     document = shell(target)
