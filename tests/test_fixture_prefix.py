@@ -166,6 +166,57 @@ def test_activity_gardening_and_runners():
     assert generated_event_key("log", 2, "p-") == "p-log#generated-2"
 
 
+def test_routine_effective_identity_and_references() -> None:
+    garden = GardeningFixture.model_validate(
+        {
+            "fixture": 1,
+            "kind": "gardening",
+            "name": "garden",
+            "routines": [
+                {"name": "named", "graph_name": "graph", "default_scope_slug": "scope"},
+                {"name": "Cleanup job", "graph_name": "graph", "default_scope_slug": "scope"},
+                {"slug": "explicit", "name": "display", "graph_name": "graph", "default_scope_slug": "scope"},
+                {"slug": "slug-only", "graph_name": "graph", "default_scope_slug": "scope"},
+            ],
+            "cadences": [
+                {
+                    "slug": "cadence",
+                    "chores": [
+                        {"key": f"chore-{i}", "routine": name}
+                        for i, name in enumerate(
+                            ["named", "Cleanup job", "explicit", "slug-only", "display", "external"]
+                        )
+                    ],
+                }
+            ],
+            "proposals": [
+                {"key": name, "routine": name, "class": "c", "at": "now", "title": "t", "body": "b"}
+                for name in ["named", "explicit", "slug-only", "display", "external"]
+            ],
+        }
+    )
+    original = garden.model_dump()
+    (result,) = prefix_fixtures([garden], "p-")
+    assert isinstance(result, GardeningFixture)
+    assert [(r.slug, r.name) for r in result.routines] == [
+        (None, "p-named"),
+        (None, "p-Cleanup job"),
+        ("p-explicit", "display"),
+        ("p-slug-only", "slug-only"),
+    ]
+    expected = ["p-named", "p-explicit", "p-slug-only", "display", "external"]
+    assert [c.routine for c in result.cadences[0].chores] == [
+        "p-named",
+        "p-Cleanup job",
+        "p-explicit",
+        "p-slug-only",
+        "display",
+        "external",
+    ]
+    assert [p.routine for p in result.proposals] == expected
+    assert garden.model_dump() == original
+
+
 def test_thread_authors_and_reserved_runner_identity():
     shell = ShellFixture.model_validate(
         {

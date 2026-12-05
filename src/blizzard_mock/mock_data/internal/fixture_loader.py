@@ -37,9 +37,18 @@ class FixtureRefusal(ValueError):
     """A fixture cannot be parsed or validated at the given source location."""
 
 
+class _FixtureLoader(yaml.SafeLoader):
+    def construct_object(self, node: Node, deep: bool = False) -> object:
+        try:
+            # PyYAML's constructor method lacks complete type annotations.
+            return cast(object, super().construct_object(node, deep=deep))  # pyright: ignore[reportUnknownMemberType]
+        except (ValueError, OverflowError) as exc:
+            raise yaml.constructor.ConstructorError(None, None, str(exc), node.start_mark) from exc
+
+
 def parse_fixture(text: str, source: str, variables: Mapping[str, str]) -> AnyFixture:
     """Parse one fixture, substituting only variables supplied by the caller."""
-    loader = yaml.SafeLoader(text)
+    loader = _FixtureLoader(text)
     try:
         node = loader.get_single_node()
         if node is None:

@@ -43,8 +43,10 @@ def prefix_fixtures(fixtures: Sequence[Fixture], prefix: str) -> list[Fixture]:
         elif isinstance(f, GraphsFixture):
             declarations["graph"].update(str(x.definition["name"]) for x in f.graphs)
         elif isinstance(f, GardeningFixture):
-            for kind, records in (("scope", f.scopes), ("routine", f.routines)):
-                declarations[kind].update(x.slug for x in records if x.slug is not None)
+            declarations["scope"].update(x.slug for x in f.scopes)
+            declarations["routine"].update(
+                identity for x in f.routines if (identity := x.slug if x.slug is not None else x.name) is not None
+            )
         elif isinstance(f, RunnersFixture):
             declarations["host"].update(x.key for x in f.hosts)
             declarations["runner"].update(x.key for x in f.runners if x.key != "self")
@@ -134,7 +136,11 @@ def prefix_fixtures(fixtures: Sequence[Fixture], prefix: str) -> list[Fixture]:
                 x.project = ref(x.project, "project")
             for x in f.routines:
                 if x.slug is not None:
+                    if x.name is None:
+                        x.name = x.slug
                     x.slug = prefix + x.slug
+                elif x.name is not None:
+                    x.name = prefix + x.name
                 x.graph_name = ref(x.graph_name, "graph")
                 x.default_scope_slug = ref(x.default_scope_slug, "scope")
                 x.default_urgency = ref(x.default_urgency, "urgency")

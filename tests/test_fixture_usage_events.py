@@ -50,6 +50,20 @@ def test_events_shape() -> None:
     assert rows != generate_events(filler, INSTANT, key="activity", prefix="p-", seed=2)
 
 
+def test_event_severity_weights_determine_selection() -> None:
+    for selected in ("info", "warning", "critical"):
+        filler = EventFiller.model_validate(
+            {
+                "count": 30,
+                "over": "2d",
+                "severities": {severity: float(severity == selected) for severity in ("info", "warning", "critical")},
+            }
+        )
+        rows = generate_events(filler, INSTANT, key="activity")
+        assert len(rows) == 30
+        assert {row.severity for row in rows} == {selected}
+
+
 def test_generated_outputs_are_stable_across_processes() -> None:
     code = """
 import json

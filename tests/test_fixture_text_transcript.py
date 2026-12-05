@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
+import pytest
+
 from blizzard_mock.mock_data.domain.fixture.fillers.text import generate_text
 from blizzard_mock.mock_data.domain.fixture.fillers.thread import generate_thread
 from blizzard_mock.mock_data.domain.fixture.fillers.transcript import generate_transcript
@@ -34,6 +36,12 @@ def test_text_shape_and_literal() -> None:
     assert text != generate_text(spec, seed=2, prefix="demo", key="task", field="body")
     assert all(2 <= len(paragraph.split(". ")) <= 5 for paragraph in text.split("\n\n"))
     assert generate_text("authored", **_INPUT) == "authored"
+
+
+@pytest.mark.parametrize("paragraphs", [1, 4])
+def test_text_respects_requested_paragraph_count(paragraphs: int) -> None:
+    text = generate_text(TextFiller(generate=ParagraphSpec(paragraphs=paragraphs)), **_INPUT)
+    assert len(text.split("\n\n")) == paragraphs
 
 
 def test_thread_spacing_and_authors() -> None:

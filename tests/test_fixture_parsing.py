@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,27 @@ def test_explicit_substitution_and_no_recursive_expansion(monkeypatch: pytest.Mo
 def test_refusals_have_source_lines(text: str, message: str) -> None:
     with pytest.raises(FixtureRefusal, match=message):
         parse_fixture(text, "broken.yaml", {})
+
+
+@pytest.mark.parametrize("scalar", ["2026-99-99", "2026-02-30", "2026-01-01T25:00:00Z", "!!int nope"])
+def test_invalid_nested_scalar_reports_file_and_line(tmp_path: Path, scalar: str) -> None:
+    path = tmp_path / "broken.yaml"
+    path.write_text(
+        f"fixture: 1\nkind: graphs\nname: test\ngraphs:\n  - definition:\n      name: example\n      at: {scalar}\n"
+    )
+    with pytest.raises(FixtureRefusal) as exc:
+        load_fixture(path, {})
+    assert str(exc.value).startswith(f"{path}:7:")
+
+
+def test_valid_yaml_date_preserves_date_type() -> None:
+    fixture = parse_fixture(
+        "fixture: 1\nkind: graphs\nname: test\ngraphs:\n  - definition:\n      name: example\n      at: 2026-01-02\n",
+        "valid.yaml",
+        {},
+    )
+    assert fixture.kind == "graphs"
+    assert fixture.graphs[0].definition["at"] == date(2026, 1, 2)
 
 
 def test_kind_order_not_filename_order(tmp_path: Path) -> None:
