@@ -10,7 +10,9 @@ then the drift guard runs; both rule sets live in the domain.
 from __future__ import annotations
 
 import random
+import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import groupby
 from typing import Any
 
 from sqlalchemy import (
@@ -36,6 +38,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql.dml import Delete
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.selectable import Select
 
 from blizzard_mock.clock import SystemClock
 from blizzard_mock.mock_data.domain.facts import FactRow
@@ -83,6 +86,20 @@ _SQLITE_BUSY_TIMEOUT_SECONDS = 30.0
 #: Alembic's own bookkeeping table. ``reset`` must never touch it — deleting
 #: it breaks the next daemon migrate (pinned by tests/test_mock_data_reflected_store.py).
 _MIGRATION_TRACKING_TABLE = "alembic_version"
+_BATCH_PARAMETER_LIMIT = 900
+
+
+def _insert_batches(conn: Connection, table: Table, rows: Sequence[FactRow], parameter_limit: int) -> None:
+    """Insert consecutive rows with identical column sets without replacing omitted values with NULL."""
+    for _, group in groupby(rows, key=lambda row: frozenset(row.values)):
+        values = [dict(row.values) for row in group]
+        if not values[0]:
+            for value in values:
+                conn.execute(insert(table).values(**value))
+            continue
+        size = max(1, parameter_limit // len(values[0]))
+        for start in range(0, len(values), size):
+            conn.execute(insert(table).values(values[start : start + size]))
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: Any, connection_record: Any) -> None:
@@ -185,6 +202,14 @@ def _allocate_outbox_seqs(conn: Connection, meta: MetaData, rows: Sequence[FactR
     lane_tables = {lane: meta.tables[name] for name, lane in OUTBOX_LANES.items() if name in meta.tables}
 
     def last_issued(runner_id: str, lane: str) -> int:
+        key = (counters.c.runner_id == runner_id) & (counters.c.lane == lane)
+        locked = conn.execute(update(counters).where(key).values(last_seq=counters.c.last_seq))
+        if not locked.rowcount:
+            try:
+                with conn.begin_nested():
+                    conn.execute(insert(counters).values(runner_id=runner_id, lane=lane, last_seq=0))
+            except IntegrityError:
+                conn.execute(update(counters).where(key).values(last_seq=counters.c.last_seq))
         counted = conn.execute(
             select(counters.c.last_seq).where(counters.c.runner_id == runner_id, counters.c.lane == lane)
         ).scalar()
@@ -198,11 +223,18 @@ def _allocate_outbox_seqs(conn: Connection, meta: MetaData, rows: Sequence[FactR
         )
         return max(int(counted or 0), int(held or 0))
 
-    assigned, issued = assign_outbox_seqs(rows, last_issued)
+    keys = sorted(
+        {
+            (str(row.values[RUNNER_COLUMN]), OUTBOX_LANES[row.table])
+            for row in rows
+            if row.table in OUTBOX_LANES and row.values.get(RUNNER_COLUMN) is not None
+        }
+    )
+    starts = {key: last_issued(*key) for key in keys}
+    assigned, issued = assign_outbox_seqs(rows, lambda runner_id, lane: starts[(runner_id, lane)])
     for (runner_id, lane), last_seq in issued.items():
         key = (counters.c.runner_id == runner_id) & (counters.c.lane == lane)
-        if not conn.execute(update(counters).where(key).values(last_seq=last_seq)).rowcount:
-            conn.execute(insert(counters).values(runner_id=runner_id, lane=lane, last_seq=last_seq))
+        conn.execute(update(counters).where(key).values(last_seq=last_seq))
     return assigned
 
 
@@ -223,16 +255,28 @@ class ReflectedStore:
     store's ``runner_id`` columns are never stamped.
     """
 
-    def __init__(self, engine: Engine, *, tenant: str | None = None, runner: str | None = None) -> None:
+    def __init__(
+        self, engine: Engine, *, tenant: str | None = None, runner: str | None = None, _prepared: bool = False
+    ) -> None:
         self._engine = engine
         self._named_tenant = tenant
         self._named_runner = runner
         self._resolved_tenant: str | None = None
         self._scope_rng = random.Random()
+        self._prepared = _prepared
+        self._metadata: MetaData | None = None
+
+    def prepare(self) -> ReflectedStore:
+        """Return an invocation-scoped view which reuses one lazily reflected schema."""
+        return ReflectedStore(self._engine, tenant=self._named_tenant, runner=self._named_runner, _prepared=True)
 
     def _reflect(self) -> MetaData:
+        if self._metadata is not None:
+            return self._metadata
         meta = MetaData()
         meta.reflect(bind=self._engine)
+        if self._prepared:
+            self._metadata = meta
         return meta
 
     def _tenant_for(self, meta: MetaData, tables: Iterable[str]) -> str | None:
@@ -314,12 +358,15 @@ class ReflectedStore:
             with self._engine.begin() as conn:
                 rows = _allocate_outbox_seqs(conn, meta, rows)
                 check_drift(schema, rows)
+                driver = conn.connection.driver_connection
+                parameter_limit = _BATCH_PARAMETER_LIMIT
+                if isinstance(driver, sqlite3.Connection):
+                    parameter_limit = min(parameter_limit, driver.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
                 by_table: dict[str, list[FactRow]] = {}
                 for row in rows:
                     by_table.setdefault(row.table, []).append(row)
                 for table in meta.sorted_tables:  # parents before children (FK-safe)
-                    for row in by_table.get(table.name, []):
-                        conn.execute(insert(table).values(**row.values))
+                    _insert_batches(conn, table, by_table.get(table.name, []), parameter_limit)
         except IntegrityError as exc:
             raise SeedIntegrityError(
                 "constraint violation writing seeded rows — a referenced row (e.g. a "
@@ -358,6 +405,52 @@ class ReflectedStore:
             stmt = stmt.where(reflected.c[column] == value)
         with self._engine.connect() as conn:
             return [dict(row) for row in conn.execute(stmt).mappings().all()]
+
+    def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
+        """Read each requested table once after checking its required columns."""
+        if not columns:
+            return {}
+        if "membership_facts" in columns:
+            raise ValueError("membership_facts requires query_latest_memberships")
+        meta = self._reflect()
+        tenant_id = self._tenant_for(meta, columns)
+        statements: dict[str, Select[Any]] = {}
+        for name, required in columns.items():
+            table = meta.tables.get(name)
+            if table is None:
+                raise SchemaDriftError(f"schema drift: table {name!r} does not exist in the live store — see {GUIDE}")
+            missing = required - set(table.c.keys())
+            if missing:
+                raise SchemaDriftError(f"schema drift: table {name!r} has no column(s) {sorted(missing)} — see {GUIDE}")
+            stmt = select(table)
+            if tenant_id is not None and TENANT_COLUMN in table.c:
+                stmt = stmt.where(table.c[TENANT_COLUMN] == tenant_id)
+            statements[name] = stmt
+        with self._engine.connect() as conn:
+            return {name: [dict(row) for row in conn.execute(stmt).mappings()] for name, stmt in statements.items()}
+
+    def query_latest_memberships(self, tenant_id: str) -> list[Mapping[str, object]]:
+        """Read only the latest membership fact per user in one tenant."""
+        meta = self._reflect()
+        table = meta.tables.get("membership_facts")
+        if table is None:
+            raise SchemaDriftError(
+                f"schema drift: table 'membership_facts' does not exist in the live store — see {GUIDE}"
+            )
+        missing = {"id", "tenant_id", "user_id"} - set(table.c.keys())
+        if missing:
+            raise SchemaDriftError(
+                f"schema drift: table 'membership_facts' has no column(s) {sorted(missing)} — see {GUIDE}"
+            )
+        latest = (
+            select(func.max(table.c.id).label("id"))
+            .where(table.c.tenant_id == tenant_id)
+            .group_by(table.c.user_id)
+            .subquery()
+        )
+        stmt = select(table).join(latest, table.c.id == latest.c.id).where(table.c.tenant_id == tenant_id)
+        with self._engine.connect() as conn:
+            return [dict(row) for row in conn.execute(stmt).mappings()]
 
     def has_column(self, table: str, column: str) -> bool:
         reflected = _snapshot(self._reflect()).get(table)
