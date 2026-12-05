@@ -1,8 +1,8 @@
 """In-memory forge-state store (``IWriteForgeState``).
 
-Issue/PR metadata lives beside the bare repos as process-local state; git is
-the durable truth for refs and commits, this holds the vendor metadata
-(bodies, comments, merge dispositions) — in-memory is the right lifetime.
+This adapter holds issue/PR metadata as process-local state; git is the
+durable truth for refs and commits. The SQLite adapter provides an optional
+longer lifetime for vendor metadata.
 """
 
 from __future__ import annotations

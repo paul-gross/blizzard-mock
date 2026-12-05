@@ -46,11 +46,12 @@ class SeedService:
         self._statuses = statuses
 
     def reset(self) -> None:
-        self._state.reset()
-        self._apps.clear()
-        self._levers.clear_all()
-        self._checks.clear_all()
-        self._statuses.reset()
+        with self._transactions.metadata_transaction():
+            self._state.reset()
+            self._apps.clear()
+            self._levers.clear_all()
+            self._checks.clear_all()
+            self._statuses.reset()
         self._git.invalidate_cache()
 
     def repository(self, seed: RepositorySeed, *, check: bool) -> RepositoryDecision:
@@ -161,6 +162,7 @@ class SeedService:
                         pull = tx.state.get_pull(item.repo, number)
                         assert pull is not None
                         pull.created_at = item.at
+                        tx.state.put_pull(item.repo, pull)
                         tx.state.put_seed_git(item.repo, item.key, head, base_sha)
                         if item.checks == "pending":
                             tx.levers.arm(Lever(kind=LeverKind.CHECKS_PENDING, repo=item.repo, number=number))

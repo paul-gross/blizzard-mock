@@ -17,6 +17,7 @@ DEFAULT_PORT = 8080
 ENV_HOST = "BZ_FORGE_HOST"
 ENV_PORT = "BZ_FORGE_PORT"
 ENV_REPOS_DIR = "BZ_FORGE_REPOS_DIR"
+ENV_RUNTIME = "BZ_FORGE_RUNTIME"
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class ForgeConfig:
     repos_dir: Path
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
+    runtime_dir: Path | None = None
 
     @property
     def base_url(self) -> str:
@@ -45,4 +47,10 @@ class ForgeConfig:
             raise ValueError(f"repos directory is required (pass --repos-dir or set {ENV_REPOS_DIR})")
         resolved_port = port if port is not None else int(os.environ.get(ENV_PORT, DEFAULT_PORT))
         resolved_host = host or os.environ.get(ENV_HOST, DEFAULT_HOST)
-        return cls(repos_dir=Path(resolved_dir).resolve(), host=resolved_host, port=resolved_port)
+        runtime = os.environ.get(ENV_RUNTIME)
+        return cls(
+            repos_dir=Path(resolved_dir).resolve(),
+            host=resolved_host,
+            port=resolved_port,
+            runtime_dir=Path(runtime).resolve() if runtime else None,
+        )

@@ -43,6 +43,7 @@ the FastAPI app via uvicorn. Config is resolved from flags with env fallbacks:
 | Bind host | `--host` | `BZ_FORGE_HOST` | `127.0.0.1` |
 | Bind port | `--port` | `BZ_FORGE_PORT` | `8080` |
 | Listening file | `--listening-file` | — | *(none)* — once serving, `http://<host>:<bound-port>` is written there atomically; with `--port 0` the bound port is the one the OS picked, and every URL the daemon emits carries it |
+| Metadata runtime directory | — | `BZ_FORGE_RUNTIME` | *(none)* — use in-memory metadata |
 
 The winter service band injects `BZ_FORGE_PORT` (band +1). `base_url` is derived
 `http://{host}:{port}` and used to build vendor-native URLs in responses.
@@ -207,15 +208,21 @@ models in `domain/seed.py`, and the history and transaction ports in
   as `null`, and non-UTF-8 contents as `{"encoding": "base64", "content": "..."}`.
   Results identify created or existing objects; `check: true` previews the batch
   without committing it. Pull seeds can write branch history and merge into the base.
-- `POST /_seed/reset` clears the forge's in-memory metadata and seed bindings,
+- `POST /_seed/reset` clears the forge's metadata and seed bindings,
   levers, check and status data, and App registry, and invalidates the forge's
   opened-repository cache. It preserves the request journal, rate plumbing, and
   clock. It does not write to git or remove repositories or refs; client caches
   are unaffected.
 
-Seeded metadata and key bindings live only for the forge process, while bare git
-repositories survive it. Resetting metadata does not undo git history created by
-seeding, so a later seed must account for the refs left behind.
+Without `BZ_FORGE_RUNTIME`, seeded metadata and key bindings live only for the forge
+process. With it set, metadata lives in `forge.db` within that directory and
+survives restart; bare git repositories are separate in either mode. Resetting
+metadata does not undo git history created by seeding, so a later seed must
+account for the refs left behind.
+
+Metadata writes commit before success is returned; shutdown closes the backing
+store rather than saving a final snapshot. An unreadable, corrupt, or unsupported
+database stops startup rather than silently discarding the existing world.
 
 ## Lever surface (`/_levers`)
 
@@ -267,10 +274,11 @@ requests. The journal holds the latest 10,000 entries (`JOURNAL_CAPACITY`); past
 
 ## Recorded decisions (corpus was silent)
 
-- **Metadata store is in-process, git is on-disk truth.** Issue/PR/comment
-  metadata and merge dispositions live in memory beside the bare repos; refs and
-  commits are the durable git truth. A fresh `winter service up` starts a fresh
-  forge, so in-memory is the right lifetime.
+- **Metadata lifetime is optional; git remains separate on-disk truth.** By default,
+  issue/PR/comment metadata and merge dispositions live in memory. Setting
+  `BZ_FORGE_RUNTIME` persists forge metadata in SQLite across restarts; the request
+  journal and rate-limit ledger remain in memory. SQLite commits are atomic, but
+  SQLite and git publication are not jointly crash-atomic.
 - **Repo resolution is permissive** (the fixture-workspace scaffold owns the
   on-disk names): `{owner}/{repo}` resolves to the first valid git repo among
   `<dir>/owner/name(.git)`, `<dir>/name(.git)`, `<dir>/owner__name(.git)`.
@@ -304,15 +312,15 @@ requests. The journal holds the latest 10,000 entries (`JOURNAL_CAPACITY`); past
   the git/state/lever/check-run/rate-ledger/clock Protocol seams, and `ForgeService`
   (the rules, including every refusal).
 - `internal/` — package-private adapters (`bzh:dependency-inversion`): the
-  GitPython git backend, in-memory state, lever, check-run and rate-ledger stores,
-  git-error factory.
+  GitPython git backend, in-memory and SQLite metadata stores, in-memory rate ledger,
+  and git-error factory.
 - `domain/apps.py`, `domain/app_service.py` — the credential and App model (`MockApp`,
   `MockInstallation`, `MockToken`, the `IAppRegistry` seam) and `AppService`, the rules for
-  authentication, JWT checks, mint, and per-route authorization; `internal/app_registry.py`
-  holds them in memory.
+  authentication, JWT checks, mint, and per-route authorization; the composition root
+  selects the in-memory or SQLite registry.
 - `domain/seed.py`, `domain/seed_service.py` and the seed, git, and transaction
   ports — seed models, reconciliation and transaction rules; `api/seed.py` exposes
-  the controls, backed by the in-memory stores and git adapter.
+  the controls, backed by the selected metadata stores and git adapter.
 - `api/` — GitHub-shaped and seed routers (controllers delegate writes to domain services,
   `bzh:controller-read-only`) + serialization + the request-lever middleware and the conditional/rate middleware
   inside it.
