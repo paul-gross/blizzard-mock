@@ -19,6 +19,7 @@ class _RepoState:
     pulls: dict[int, PullRequest] = field(default_factory=dict[int, PullRequest])
     labels: dict[str, Label] = field(default_factory=dict[str, Label])
     seed_numbers: dict[str, int] = field(default_factory=dict[str, int])
+    seed_git: dict[str, tuple[str, str]] = field(default_factory=dict[str, tuple[str, str]])
     next_number: int = 1
     next_comment_id: int = 1
 
@@ -74,6 +75,9 @@ class InMemoryForgeState:
     def get_seed_number(self, repo: str, key: str) -> int | None:
         return self._repo(repo).seed_numbers.get(key)
 
+    def get_seed_git(self, repo: str, key: str) -> tuple[str, str] | None:
+        return self._repo(repo).seed_git.get(key)
+
     # -- writes ------------------------------------------------------------
 
     def next_number(self, repo: str) -> int:
@@ -107,6 +111,9 @@ class InMemoryForgeState:
 
     def put_seed_number(self, repo: str, key: str, number: int) -> None:
         self._repo(repo).seed_numbers[key] = number
+
+    def put_seed_git(self, repo: str, key: str, head: str, base: str) -> None:
+        self._repo(repo).seed_git[key] = (head, base)
 
 
 class _StateTransaction:

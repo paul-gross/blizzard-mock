@@ -25,6 +25,7 @@ from blizzard_mock.forge.domain.errors import (
     RepoNotFound,
 )
 from blizzard_mock.forge.domain.git import (
+    BranchHistoryCommit,
     GitAuthor,
     GitCommit,
     GitCompare,
@@ -181,6 +182,33 @@ class GitBackend:
             if actual != files:
                 return False
         return True
+
+    def branch_files(self, repo: RepoModel, ref: str) -> dict[str, str]:
+        sha = self.resolve_ref(repo, ref)
+        return {
+            entry.path: self.blob(repo, entry.sha).decode("utf-8")
+            for entry in self.tree(repo, sha, recursive=True)
+            if entry.type == "blob"
+        }
+
+    def branch_history(self, repo: RepoModel, base: str, head: str) -> list[BranchHistoryCommit]:
+        git = self._open(repo.owner, repo.name)
+        try:
+            merge_base = git.git.merge_base(base, head).strip()
+            commits = list(reversed(list(git.iter_commits(f"{merge_base}..{head}", first_parent=True))))
+            result: list[BranchHistoryCommit] = []
+            for commit in commits:
+                parent = commit.parents[0]
+                files: dict[str, str | None] = {}
+                for diff in parent.diff(commit):
+                    if diff.b_blob is not None and diff.b_path is not None:
+                        files[diff.b_path] = cast(bytes, diff.b_blob.data_stream.read()).decode("utf-8")
+                    elif diff.a_path is not None:
+                        files[diff.a_path] = None
+                result.append(BranchHistoryCommit(str(commit.message), commit.author.name or "", files))
+            return result
+        except (BadName, GitCommandError) as exc:
+            raise BranchNotFound("branch history not found") from exc
 
     def branch_exists(self, repo: RepoModel, branch: str) -> bool:
         git = self._open(repo.owner, repo.name)
@@ -348,6 +376,11 @@ class GitBackend:
                 work = Repo.init(directory, initial_branch=default_branch)
                 self._append_commits(work, Path(directory), history)
                 work.git.push(str(bare_path), f"HEAD:refs/heads/{default_branch}")
+        except GitCommandError as exc:
+            shutil.rmtree(bare_path, ignore_errors=True)
+            raise self._errors.from_git(
+                exc, "could not create fixture repository", repo=f"{owner}/{name}", op="seed"
+            ) from exc
         except BaseException:
             shutil.rmtree(bare_path, ignore_errors=True)
             raise

@@ -35,6 +35,13 @@ class HistoryCommit:
 
 
 @dataclass(frozen=True)
+class BranchHistoryCommit:
+    message: str
+    author: str
+    files: Mapping[str, str | None]
+
+
+@dataclass(frozen=True)
 class GitCommit:
     sha: str
     message: str
@@ -80,10 +87,6 @@ class GitCompare:
 
 
 class IReadGitBackend(Protocol):
-    def history_matches(self, repo: Repo, default_branch: str, history: Sequence[HistoryCommit]) -> bool:
-        """Compare ordered messages, author keys and effective file updates, ignoring dates."""
-        ...
-
     def get_repo(self, owner: str, name: str) -> Repo:
         """Resolve ``owner/name`` to a backing bare repo, reading its default
         branch from ``HEAD``. Raises ``RepoNotFound`` when none backs it."""
@@ -124,14 +127,6 @@ class IReadGitBackend(Protocol):
 
 
 class IWriteGitBackend(IReadGitBackend, Protocol):
-    def create_history(self, owner: str, name: str, default_branch: str, history: Sequence[HistoryCommit]) -> Repo:
-        """Create an origin with the supplied nonempty history and default branch."""
-        ...
-
-    def write_history(self, repo: Repo, branch: str, base: str, history: Sequence[HistoryCommit]) -> str:
-        """Create a branch at base and append the supplied commits, returning its head."""
-        ...
-
     def create(self, owner: str, name: str, files: Mapping[str, str]) -> Repo:
         """Create the bare repo ``owner/name`` with one commit of ``files`` on
         ``main`` and serve it from the next request. Raises ``RepoAlreadyExists``."""
@@ -174,9 +169,28 @@ class IWriteGitBackend(IReadGitBackend, Protocol):
         ...
 
 
+class ISeedGitBackend(IWriteGitBackend, Protocol):
+    """Git operations needed by fixture seeding and its transactions."""
+
+    def branch_history(self, repo: Repo, base: str, head: str) -> list[BranchHistoryCommit]: ...
+    def branch_files(self, repo: Repo, ref: str) -> dict[str, str]: ...
+
+    def history_matches(self, repo: Repo, default_branch: str, history: Sequence[HistoryCommit]) -> bool:
+        """Compare ordered messages, author keys and effective file updates, ignoring dates."""
+        ...
+
+    def create_history(self, owner: str, name: str, default_branch: str, history: Sequence[HistoryCommit]) -> Repo:
+        """Create an origin with the supplied nonempty history and default branch."""
+        ...
+
+    def write_history(self, repo: Repo, branch: str, base: str, history: Sequence[HistoryCommit]) -> str:
+        """Create a branch at base and append the supplied commits, returning its head."""
+        ...
+
+
 class GitTransaction(Protocol):
     @property
-    def git(self) -> IWriteGitBackend: ...
+    def git(self) -> ISeedGitBackend: ...
 
     def publish(self) -> None: ...
     def rollback(self) -> None: ...

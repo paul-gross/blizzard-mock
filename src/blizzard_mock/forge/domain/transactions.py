@@ -4,16 +4,17 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from blizzard_mock.forge.domain.git import GitTransactionFactory, IWriteGitBackend
+from blizzard_mock.forge.domain.git import GitTransactionFactory, ISeedGitBackend
 from blizzard_mock.forge.domain.levers import ILeverStore, LeverTransactionFactory
 from blizzard_mock.forge.domain.state import IWriteForgeState, StateTransactionFactory
 
 
-@dataclass(frozen=True)
+@dataclass
 class ForgeTransaction:
-    git: IWriteGitBackend
+    git: ISeedGitBackend
     state: IWriteForgeState
     levers: ILeverStore
+    dirty: bool = True
 
 
 class ForgeTransactionUnit:
@@ -32,8 +33,9 @@ class ForgeTransactionUnit:
         try:
             state = self._state.begin()
             levers = self._levers.begin()
-            yield ForgeTransaction(git.git, state.state, levers.levers)
-            if not check:
+            transaction = ForgeTransaction(git.git, state.state, levers.levers)
+            yield transaction
+            if not check and transaction.dirty:
                 try:
                     git.publish()
                     state.publish()

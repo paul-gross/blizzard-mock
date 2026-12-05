@@ -1,22 +1,10 @@
-"""Request-scoped middleware — the network/auth/rate edge states, conditional reads,
-and the rate headers.
+"""Request middleware for coordination, control-plane exemptions, levers and rate limits.
 
-``LeverMiddleware`` is the outer layer. ``latency`` delays a request by its ``seconds``, and
-five state levers bend a request before it reaches a route: ``unreachable`` (503),
-``token_rejected`` (401), ``sso_required`` (403, ``/repos/`` only), ``rate_limited`` (403), and
-``secondary_rate_limited`` (403). ``/_levers``, ``/_journal``, and the health check are exempt, so a
-test can always clear a lever it armed. Every other request takes its place in the request journal on
-arrival and gets the status it was answered on completion.
-
-``RateHeaderMiddleware`` sits inside it, so a lever refusal short-circuits before
-anything is counted or hashed. It owns the ``/repos/`` surface and ``/graphql``, which draws from its own
-window per credential and answers an exhausted one ``200`` with a ``RATE_LIMITED`` error. On ``/repos/``, every
-200 ``GET`` answers a strong ``ETag`` and a matching ``If-None-Match`` answers ``304``, uncounted;
-every other answer that reaches a route spends one request from the credential's
-window and carries ``X-RateLimit-*``.
-
-Being outermost, ``LeverMiddleware`` also stamps every answer, a lever refusal included, with a unique
-``X-GitHub-Request-Id``, as GitHub does.
+Control routes (including ``/_seed``, ``/_levers``, ``/_journal``, ``/_clock`` and
+``/_repos``), health and API docs bypass lever, authentication, journal and rate handling.
+``RateHeaderMiddleware`` handles the public repo and GraphQL rate windows and conditional reads;
+``LeverMiddleware`` handles request-bending levers and the journal. ``RequestIdMiddleware``
+stamps every response, including control routes and lever refusals.
 """
 
 from __future__ import annotations
@@ -38,7 +26,17 @@ from blizzard_mock.forge.domain.journal import IRequestJournal
 from blizzard_mock.forge.domain.levers import ILeverStore, LeverKind
 from blizzard_mock.forge.domain.rate import ANONYMOUS_BUCKET, IRateLedger, RateWindow
 
-_EXEMPT_PREFIXES = ("/_clock", "/_journal", "/_levers", "/_repos", "/healthz", "/docs", "/openapi.json", "/redoc")
+_EXEMPT_PREFIXES = (
+    "/_seed",
+    "/_clock",
+    "/_journal",
+    "/_levers",
+    "/_repos",
+    "/healthz",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+)
 
 _GRAPHQL_BUCKET_PREFIX = "graphql:"
 
