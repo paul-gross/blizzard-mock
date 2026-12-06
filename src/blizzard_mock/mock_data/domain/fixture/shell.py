@@ -7,7 +7,7 @@ from typing import Protocol, cast
 
 from pydantic import BaseModel
 
-from .application import ApplicationPlan, ApplicationRefusal, Difference, Document, Intention
+from .application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
 from .models import ShellFixture
 from .time import resolve_invitation_time
 
@@ -98,7 +98,10 @@ class ShellHandler:
                 raise ApplicationRefusal(f"{document.location((collection, index))}: duplicate {kind} key {key}")
             seen.add(identity)
 
-    def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan:
+    def plan(
+        self, documents: Sequence[Document], prefix: str, declarations: DeclarationView | None = None
+    ) -> ApplicationPlan:
+        declarations = declarations or DeclarationView({})
         entries = list(_records(documents))
         keys = frozenset(
             [(kind, key) for _, _, _, kind, key, _ in entries]
@@ -124,7 +127,7 @@ class ShellHandler:
         known.update(("source", key) for key in snapshot.builtin_sources)
 
         def require(document: Document, path: tuple[str | int, ...], kind: str, key: str | None) -> None:
-            if key is not None and (kind, key) not in known:
+            if key is not None and (kind, key) not in known and declarations.resolve(kind, key, {}) is None:
                 raise ApplicationRefusal(f"{document.location(path)}: unresolved {kind} reference {key}")
 
         for document, collection, index, kind, _, record in entries:

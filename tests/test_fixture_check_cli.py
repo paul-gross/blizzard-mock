@@ -22,7 +22,7 @@ def test_report_includes_difference_values_and_seconds(monkeypatch: pytest.Monke
     def workspace(_path: Path) -> Path:
         return Path("/workspace")
 
-    def check(*_args: object) -> ApplicationPlan:
+    def check(*_args: object, seed: int) -> ApplicationPlan:
         return plan
 
     monkeypatch.setattr(app, "workspace_root", workspace)
@@ -57,7 +57,7 @@ def test_report_excludes_conflicted_adoption_but_counts_distinct_forge(
     def workspace(_path: Path) -> Path:
         return Path("/workspace")
 
-    def operation(*_args: object) -> ApplicationPlan:
+    def operation(*_args: object, seed: int) -> ApplicationPlan:
         return next(plans)
 
     monkeypatch.setattr(app, "workspace_root", workspace)
@@ -113,7 +113,7 @@ def test_ledger_exception_does_not_leak_details(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(app, "workspace_root", workspace)
 
-    def fail(*_args: object) -> None:
+    def fail(*_args: object, seed: int) -> None:
         raise sqlite3.DatabaseError("sensitive ledger detail")
 
     monkeypatch.setattr(app, "check_fixtures", fail)

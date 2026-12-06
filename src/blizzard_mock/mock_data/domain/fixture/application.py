@@ -6,7 +6,8 @@ from typing import Protocol, cast
 
 from pydantic import BaseModel
 
-from .models import AnyFixture
+from .models import AnyFixture, GardeningFixture, GraphsFixture, ShellFixture
+from .models.configuration import Routine
 from .ordering import KIND_ORDER
 from .prefix import prefix_fixtures
 
@@ -50,16 +51,85 @@ class ApplicationPlan:
     differences: tuple[Difference, ...]
 
 
+@dataclass(frozen=True)
+class DeclarationView:
+    """Same-apply declarations, indexed after prefixing, before any handler plans."""
+
+    records: Mapping[tuple[str, str | None, str], object]
+
+    def resolve(
+        self, kind: str, key: str, held: Mapping[tuple[str, str | None, str], object], project: str | None = None
+    ) -> object | None:
+        identity = (kind, project, key)
+        return self.records.get(identity, held.get(identity))
+
+    def resolve_unscoped(
+        self, kind: str, key: str, held: Mapping[tuple[str, str | None, str], object]
+    ) -> tuple[str | None, object] | None:
+        """Resolve a reference without a project only when its project is unambiguous.
+
+        Declarations replace held records at the same identity, not records with
+        the same slug in a different project.
+        """
+        candidates = {
+            project: value
+            for (record_kind, project, record_key), value in held.items()
+            if record_kind == kind and record_key == key
+        }
+        candidates.update(
+            {
+                project: value
+                for (record_kind, project, record_key), value in self.records.items()
+                if record_kind == kind and record_key == key
+            }
+        )
+        if len(candidates) > 1:
+            raise ApplicationRefusal(f"ambiguous {kind} reference {key}: multiple projects")
+        return next(iter(candidates.items()), None)
+
+    @classmethod
+    def of(cls, documents: Sequence[Document]) -> "DeclarationView":
+        records: dict[tuple[str, str | None, str], object] = {}
+        for document in documents:
+            fixture = document.fixture
+            if isinstance(fixture, ShellFixture):
+                for kind, items, field in (
+                    ("project", fixture.projects, "slug"),
+                    ("person", fixture.people, "key"),
+                    ("urgency", fixture.urgencies, "slug"),
+                ):
+                    for item in items:
+                        records[(kind, None, getattr(item, field))] = item
+            elif isinstance(fixture, GraphsFixture):
+                for graph in fixture.graphs:
+                    records[("graph", None, str(graph.definition["name"]))] = graph
+            elif isinstance(fixture, GardeningFixture):
+                for scope in fixture.scopes:
+                    records[("scope", scope.project, scope.slug)] = scope
+                for routine in fixture.routines:
+                    key = routine.slug or routine.name
+                    if key is not None:
+                        records[("routine", routine.project, key)] = routine
+        return cls(records)
+
+
 class KindHandler(Protocol):
     def validate(self, documents: Sequence[Document]) -> None: ...
 
-    def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan: ...
+    def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan: ...
 
 
 def _restore_presence(original: object, rewritten: object) -> None:
     if isinstance(original, BaseModel) and isinstance(rewritten, BaseModel):
         rewritten.__pydantic_fields_set__.clear()
         rewritten.__pydantic_fields_set__.update(original.model_fields_set)
+        if (
+            isinstance(original, Routine)
+            and isinstance(rewritten, Routine)
+            and original.slug is None
+            and rewritten.slug is not None
+        ):
+            rewritten.__pydantic_fields_set__.add("slug")
         for name in type(original).model_fields:
             _restore_presence(getattr(original, name), getattr(rewritten, name))
     elif isinstance(original, list) and isinstance(rewritten, list):
@@ -95,7 +165,8 @@ def plan_application(
 ) -> ApplicationPlan:
     """Validate all kinds before invoking any handler; handlers have read-only ports."""
     groups = validate_application(documents, handlers, prefix)
-    plans = [handlers[kind].plan(group, prefix) for kind, group in groups.items()]
+    declarations = DeclarationView.of([document for group in groups.values() for document in group])
+    plans = [handlers[kind].plan(group, prefix, declarations) for kind, group in groups.items()]
     return ApplicationPlan(
         tuple(intention for plan in plans for intention in plan.intentions),
         tuple(difference for plan in plans for difference in plan.differences),

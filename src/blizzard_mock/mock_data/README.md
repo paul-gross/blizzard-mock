@@ -4,13 +4,13 @@
 
 A CLI tool for setting up test cases repeatably. Its create, reset, and scenario
 verbs operate on hub or runner data stores (sqlite or postgres); fixture application
-uses service APIs and direct store writes for shell people and invitations, forge
-batches for backlog labels and issues, and the hub's route for backlog work items.
+uses service APIs and direct store writes for people, invitations, and historical garden
+proposals and closures, forge batches for backlog labels and issues, and the hub route for backlog work items.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk
   parked on a question," not for rows.
-- File-based **fixtures** describe reusable configuration; application supports
-  shell configuration, people, invitations, and backlogs.
+- File-based **fixtures** describe reusable shell, codebase, backlog, graph, and gardening state;
+  the [fixture guide](../../../fixtures/guide.md) describes the supported subset.
 - **Reset** returns a store to a known-clean state, so every test run starts
   from the same ground.
 
@@ -29,8 +29,8 @@ own: `board`, `fleet`), and the `fixture` subgroup (`schema`, `check`, `apply`).
 ## State of this component
 
 **Fourteen `create` verbs plus `scenario board`/`scenario fleet` live.**
-`fixture schema` is offline; `fixture check` and `fixture apply` support shell
-configuration, people, invitations, and backlogs. The service tier seeds and cleans the real hub/runner stores.
+`fixture schema` is offline; `fixture check` and `fixture apply` support shell,
+codebase history, backlogs, graphs, and gardening. The service tier seeds and cleans the real hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is
 a `UsageError`; which store(s) serve a concept is `domain/store_targets.py`'s
@@ -340,8 +340,8 @@ before.
   `--hub-url`/`--hub-dir` should name instead.
   Never clear the mirrored runner's local pause from the panel afterward.
 - `fixture schema` — **implemented**, prints the fixture JSON Schema without a
-  target. `fixture check` and `fixture apply` operate on shell fixture files,
-  including people and invitations. People are adopted by username; conflicting
+  target. `fixture check` and `fixture apply` operate on the supported shell,
+  graph, and gardening fixture files. People are adopted by username; conflicting
   declared fields are reported, and an email held by another username is refused.
   Missing tenant memberships use the declared role. Invitations have unissued
   tokens. Store batches use pending ledger identities to recover safely after a

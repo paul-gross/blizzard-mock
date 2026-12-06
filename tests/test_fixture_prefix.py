@@ -1,3 +1,11 @@
+from collections.abc import Sequence
+
+from blizzard_mock.mock_data.domain.fixture.application import (
+    ApplicationPlan,
+    DeclarationView,
+    Document,
+    plan_application,
+)
 from blizzard_mock.mock_data.domain.fixture.models import (
     ActivityFixture,
     BacklogFixture,
@@ -219,6 +227,41 @@ def test_routine_effective_identity_and_references() -> None:
     assert isinstance(unprefixed, GardeningFixture)
     assert unprefixed.routines[0].slug is None
     assert unprefixed.routines[0].name == "named"
+
+
+def test_planning_preserves_generated_slug_and_sparse_presence() -> None:
+    garden = GardeningFixture.model_validate(
+        {
+            "fixture": 1,
+            "kind": "gardening",
+            "name": "garden",
+            "routines": [{"name": "prune", "graph_name": "graph", "default_scope_slug": "scope"}],
+            "cadences": [{"slug": "yearly", "chores": [{"key": "chore", "routine": "prune"}]}],
+            "proposals": [{"key": "p", "routine": "prune", "class": "c", "at": "now", "title": "t", "body": "b"}],
+        }
+    )
+
+    class Handler:
+        def validate(self, documents: Sequence[Document]) -> None:
+            pass
+
+        def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan:
+            fixture = documents[0].fixture
+            assert isinstance(fixture, GardeningFixture)
+            routine = fixture.routines[0]
+            assert routine.model_dump(exclude_unset=True) == {
+                "slug": "p-prune",
+                "name": "prune",
+                "graph_name": "graph",
+                "default_scope_slug": "scope",
+            }
+            assert declarations.resolve("routine", "p-prune", {}) is routine
+            assert fixture.cadences[0].chores[0].routine == "p-prune"
+            assert fixture.proposals[0].routine == "p-prune"
+            return ApplicationPlan((), ())
+
+    plan_application([Document("garden", garden)], {"gardening": Handler()}, "p-")
+    assert garden.routines[0].slug is None
 
 
 def test_thread_authors_and_reserved_runner_identity():

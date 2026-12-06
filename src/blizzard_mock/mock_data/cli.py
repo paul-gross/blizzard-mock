@@ -1875,7 +1875,7 @@ def fixture_schema() -> None:
 @_fixture_tenant_option(creates=True)
 def fixture_apply(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str, tenant: str | None) -> None:
     """Apply fixture files to an environment."""
-    _fixture_run(paths, env, prefix, report, tenant, apply=True)
+    _fixture_run(paths, env, prefix, report, tenant, seed=seed, apply=True)
 
 
 @fixture.command("check")
@@ -1887,7 +1887,7 @@ def fixture_apply(paths: tuple[Path, ...], env: str, prefix: str, seed: int, rep
 @_fixture_tenant_option(creates=False)
 def fixture_check(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str, tenant: str | None) -> None:
     """Plan fixture files against an environment without writing."""
-    _fixture_run(paths, env, prefix, report, tenant, apply=False)
+    _fixture_run(paths, env, prefix, report, tenant, seed=seed, apply=False)
 
 
 def _fixture_run(
@@ -1897,6 +1897,7 @@ def _fixture_run(
     report: str,
     tenant: str | None,
     *,
+    seed: int = 1,
     apply: bool,
     elapsed: Callable[[], float] = time.monotonic,
 ) -> None:
@@ -1913,7 +1914,10 @@ def _fixture_run(
     started = elapsed()
     try:
         workspace = workspace_root(Path.cwd())
-        plan = run_fixture_operation(apply_fixtures if apply else check_fixtures, paths, env, workspace, prefix, tenant)
+        operation = apply_fixtures if apply else check_fixtures
+        plan = run_fixture_operation(
+            lambda p, e, w, x, t: operation(p, e, w, x, t, seed=seed), paths, env, workspace, prefix, tenant
+        )
     except FixtureExit as exc:
         if exc.code != 4:
             raise click.UsageError(str(exc)) from None
@@ -1938,7 +1942,7 @@ def _fixture_run(
         "seconds": round(elapsed() - started, 3),
     }
     if report == "json":
-        click.echo(json.dumps(result))
+        click.echo(json.dumps(result, default=str))
     else:
         click.echo(f"{'Created' if apply else 'Prospective creates'}: {created}; unchanged/adopted: {unchanged}")
         for difference in differences:

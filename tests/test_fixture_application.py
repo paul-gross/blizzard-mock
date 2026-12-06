@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -58,6 +59,88 @@ def _first_tenant(monkeypatch: pytest.MonkeyPatch, tenant_id: str = "first") -> 
         return [TenantRecord(tenant_id, "")]
 
     monkeypatch.setattr(app, "read_identity", identity)
+
+
+def test_garden_preflight_resolves_adopted_person_for_held_closure(tmp_path: Path) -> None:
+    from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
+
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    fixture = tmp_path / "world.yaml"
+    fixture.write_text(
+        "fixture: 1\nkind: shell\nname: shell\n"
+        "people: [{key: alice, username: alice, display_name: Alice, email: alice@example.com, role: admin}]\n"
+    )
+    garden = tmp_path / "garden.yaml"
+    garden.write_text(
+        "fixture: 1\nkind: gardening\nname: garden\n"
+        "proposals: [{key: p, routine: audit, class: bug, at: now, title: title, body: body, "
+        "closure: {kind: passed, by: alice, at: now}}]\n"
+    )
+
+    class Store:
+        def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
+            data: dict[str, list[Mapping[str, object]]] = {
+                "users": [
+                    {
+                        "id": "user-1",
+                        "username": "alice",
+                        "display_name": "Alice",
+                        "email": "alice@example.com",
+                        "created_at": instant,
+                    }
+                ],
+                "garden_proposals": [
+                    {
+                        "proposal_id": "proposal-1",
+                        "project_id": "project-1",
+                        "routine_name": "audit",
+                        "class": "bug",
+                        "title": "title",
+                        "body": "body",
+                        "created_at": instant,
+                    }
+                ],
+                "garden_proposal_closures": [
+                    {
+                        "proposal_id": "proposal-1",
+                        "closure": "passed",
+                        "item_outcome": None,
+                        "closed_by": "user-1",
+                        "closed_at": instant,
+                    }
+                ],
+            }
+            return {key: data[key] for key in columns}
+
+        def query_latest_memberships(self) -> list[Mapping[str, object]]:
+            return [{"user_id": "user-1", "role": "admin", "set_at": instant, "set_by": "operator"}]
+
+        def has_column(self, table: str, column: str) -> bool:
+            return True
+
+        def validate_fixture_rows(self, rows: object) -> None:
+            pass
+
+    config: dict[str, object] = {
+        "version": 3,
+        "projects": [{"slug": "alpha"}],
+        "routines": [{"slug": "audit", "project": "alpha"}],
+    }
+    ledger = LedgerEntry("tenant", "proposal", "p", "hub", "proposal-1", None, "done", instant.isoformat())
+    ports = app.ReadCollaborators(
+        lambda env, workspace: _env(tmp_path),
+        lambda url: [TenantRecord("tenant", "")],
+        lambda url: [],
+        lambda url, tenant: HubSnapshot("tenant", config, [], {}),
+        lambda url, tenant, kinds: {("project", "alpha"): "project-1"},
+        lambda runtime, first: {("tenant", "proposal", "p", "hub"): ledger},
+        app.FixtureForge,
+        open_store=lambda env, tenant: app.ReadStoreAccess(Store(), lambda: None),
+        read_graphs=lambda url, tenant, names: {},
+    )
+    plan = app.check_fixtures([fixture, garden], "work", tmp_path, collaborators=ports, now=lambda: instant)
+    assert not plan.differences
+    assert next(item.action for item in plan.intentions if item.kind == "proposal") == "unchanged"
 
 
 @pytest.mark.parametrize("boundary", ["after_pending", "after_store_commit", "partial", "revoked", "conflict"])
@@ -766,6 +849,90 @@ def test_check_of_absent_tenant_plans_its_creation_without_creating(tmp_path: Pa
     assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "kind: graphs\npackaged: [default]\n",
+        "kind: graphs\ngraphs: [{definition: {name: default}}]\n",
+        "kind: gardening\nscopes: [{slug: src, project: default}]\n"
+        "routines: [{slug: audit, project: default, graph_name: default, default_scope_slug: src}]\n",
+    ],
+)
+def test_absent_tenant_graph_preflight_is_prospective_without_writes(tmp_path: Path, content: str) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text(f"fixture: 1\nname: test\n{content}")
+    fleet = _Fleet(tmp_path, [_FIRST])
+    plan = app.check_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.reads())
+    assert plan.intentions[0] == Intention("tenant", "fresh", "create")
+    assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_absent_tenant_still_refuses_known_garden_errors_before_creation(tmp_path: Path) -> None:
+    fixture = tmp_path / "garden.yaml"
+    fixture.write_text(
+        "fixture: 1\nkind: gardening\nname: test\n"
+        "routines: [{slug: audit, project: default, graph_name: maybe, default_scope_slug: missing}]\n"
+    )
+    fleet = _Fleet(tmp_path, [_FIRST])
+    with pytest.raises(ApplicationRefusal, match="unresolved scope reference missing"):
+        app.apply_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators())
+    assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_absent_tenant_missing_packaged_graph_refuses_after_creation(tmp_path: Path) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: test\npackaged: [missing]\n")
+    fleet = _Fleet(tmp_path, [_FIRST])
+
+    def no_graphs(_url: str, _tenant: str, _names: frozenset[str]) -> dict[str, str]:
+        return {}
+
+    ports = replace(fleet.collaborators(), read_graphs=no_graphs)
+    with pytest.raises(app.FixtureExit, match="unresolved graph reference missing") as error:
+        app.run_fixture_operation(
+            lambda paths, env, workspace, prefix, tenant: app.apply_fixtures(
+                paths, env, workspace, prefix, tenant, collaborators=ports
+            ),
+            [fixture],
+            "work",
+            tmp_path,
+            "",
+            "fresh",
+        )
+    assert error.value.code == 4
+    assert fleet.events == [
+        ("read_ledger", "t_first"),
+        ("list_tenants",),
+        ("create_tenant", "fresh"),
+        ("migrate", "t_first"),
+        ("ack", "", "tenant", "fresh", "hub", "t_new"),
+    ]
+
+
+def test_existing_tenant_uses_its_own_graph_inventory(tmp_path: Path) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: test\npackaged: [default]\n")
+    fleet = _Fleet(tmp_path, [_FIRST, TenantRecord("t_work", "work")])
+    calls: list[str] = []
+
+    def graphs(_url: str, tenant: str, _names: frozenset[str]) -> dict[str, str]:
+        calls.append(tenant)
+        return {"default": ""}
+
+    app.check_fixtures(
+        [fixture], "work", tmp_path, "", "work", collaborators=replace(fleet.reads(), read_graphs=graphs)
+    )
+    assert calls == ["t_work"]
+
+
+def test_empty_graph_fixture_does_not_block_absent_tenant(tmp_path: Path) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: test\n")
+    fleet = _Fleet(tmp_path, [_FIRST])
+    plan = app.check_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.reads())
+    assert plan.intentions == (Intention("tenant", "fresh", "create"),)
+
+
 def test_apply_creates_and_records_absent_tenant_before_planning_and_writing_into_it(tmp_path: Path) -> None:
     fleet = _Fleet(tmp_path, [_FIRST])
 
@@ -978,8 +1145,8 @@ def test_backlog_is_planned_beside_a_shell_resolving_its_references_in_the_same_
 
 def test_an_unregistered_kind_is_still_refused_before_any_read(tmp_path: Path) -> None:
     fixture = tmp_path / "graphs.yaml"
-    fixture.write_text("fixture: 1\nkind: graphs\nname: g\n")
+    fixture.write_text("fixture: 1\nkind: runners\nname: g\n")
     fleet = _Fleet(tmp_path, [_FIRST])
-    with pytest.raises(ApplicationRefusal, match="kind graphs is not yet applied"):
+    with pytest.raises(ApplicationRefusal, match="kind runners is not yet applied"):
         app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
     assert fleet.events == []

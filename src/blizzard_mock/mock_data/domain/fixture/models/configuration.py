@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from ..enums import LandingPolicy
 from .shared import Model
@@ -83,6 +83,7 @@ class Scope(Model):
 
 
 class Routine(Model):
+    _synthetic_slug: bool = PrivateAttr(default=False)
     slug: str | None = None
     name: str | None = None
     graph_name: str
@@ -93,6 +94,12 @@ class Routine(Model):
     default_urgency: str | None = None
     scopes: list[str] = Field(default_factory=list[str])
     project: str | None = None
+
+    def mark_synthetic_slug(self) -> None:
+        self._synthetic_slug = True
+
+    def has_synthetic_slug(self) -> bool:
+        return self._synthetic_slug
 
 
 class CadenceSchedule(Model):
