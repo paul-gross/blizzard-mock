@@ -117,6 +117,13 @@ class LabelNotFound(ForgeError):
     status = 404
 
 
+class BranchMissing(ForgeError):
+    """``GET …/branches/{branch}`` named a branch that does not exist (GitHub 404,
+    ``Branch not found``)."""
+
+    status = 404
+
+
 class MergeConflict(ForgeError):
     """A branch merge (``POST /merges``) hit a real conflict (GitHub 409,
     ``Merge conflict``)."""

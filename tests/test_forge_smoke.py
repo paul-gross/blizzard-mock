@@ -577,6 +577,7 @@ def test_lever_catalog_lists_every_kind(client: TestClient) -> None:
         "status_read_error",
         "branch_protected",
         "ruleset",
+        "branch_rules",
         "merge_commits_disallowed",
         "rebase_merge_disallowed",
         "squash_merge_disallowed",

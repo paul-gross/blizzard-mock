@@ -12,6 +12,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
+from blizzard_mock.forge.domain.branch_rules import BranchRuleSpec
 from blizzard_mock.forge.domain.checks import CheckSpec
 from blizzard_mock.forge.domain.models import MergeableState, MergeMethod
 from blizzard_mock.forge.domain.statuses import StatusSpec
@@ -49,6 +50,9 @@ class LeverKind(StrEnum):
     #: Per repo and glob pattern: ``POST git/refs`` and ``POST /merges`` on a matching
     #: branch are refused by a repository rule.
     RULESET = "ruleset"
+    #: Per repo and branch: the branch's rules — linear history, signatures, approving
+    #: reviews, required checks — served on the rules and branch reads and enforced at merge.
+    BRANCH_RULES = "branch_rules"
     #: Per repo: ``PUT .../merge`` refuses the ``merge`` method.
     MERGE_COMMITS_DISALLOWED = "merge_commits_disallowed"
     REBASE_MERGE_DISALLOWED = "rebase_merge_disallowed"
@@ -108,6 +112,7 @@ STATE_LEVERS: frozenset[LeverKind] = frozenset(
         LeverKind.BASE_CHECKS_FAILED,
         LeverKind.BRANCH_PROTECTED,
         LeverKind.RULESET,
+        LeverKind.BRANCH_RULES,
         LeverKind.MERGE_COMMITS_DISALLOWED,
         LeverKind.REBASE_MERGE_DISALLOWED,
         LeverKind.SQUASH_MERGE_DISALLOWED,
@@ -172,6 +177,8 @@ class Lever(BaseModel):
     state: MergeableState | None = None
     #: ``latency``: seconds each matching request waits before it is answered.
     seconds: int | None = None
+    #: ``branch_rules``: the rules ``branch`` carries.
+    rules: BranchRuleSpec | None = None
 
     def scope_key(self) -> str:
         return _scope_key(self.repo, self.number, self.branch, self.pattern) + (
@@ -226,6 +233,8 @@ class LeverParams(BaseModel):
     permissions: dict[str, str] = Field(default_factory=dict)
     #: ``token_lifetime``: seconds a minted token lives. ``latency``: seconds each request waits.
     seconds: int | None = None
+    #: ``branch_rules``: the rules ``branch`` carries.
+    rules: BranchRuleSpec | None = None
 
 
 def _scope_key(repo: str | None, number: int | None, branch: str | None = None, pattern: str | None = None) -> str:

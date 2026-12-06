@@ -247,3 +247,28 @@ def merge_branches(
     if commit is None:
         return Response(status_code=204)
     return JSONResponse(status_code=201, content=ser.commit_json(f"{owner}/{repo}", commit, base_url))
+
+
+@router.get("/repos/{owner}/{repo}/rules/branches/{branch:path}", dependencies=[requires("metadata", "read")])
+def get_branch_rules(
+    owner: str, repo: str, branch: str, service: Annotated[ForgeService, Depends(get_service)]
+) -> list[dict[str, Any]]:
+    """The ruleset rules that apply to ``branch`` — ``[]`` when none, or when the armed
+    rules stand for classic protection, which this read does not show."""
+    spec = service.branch_rules(owner, repo, branch)
+    if spec is None or spec.source != "ruleset":
+        return []
+    return ser.branch_rules_json(f"{owner}/{repo}", spec)
+
+
+@router.get("/repos/{owner}/{repo}/branches/{branch:path}", dependencies=[requires("contents", "read")])
+def get_branch(
+    owner: str,
+    repo: str,
+    branch: str,
+    service: Annotated[ForgeService, Depends(get_service)],
+    base_url: Annotated[str, Depends(get_base_url)],
+) -> dict[str, Any]:
+    """A branch, with classic protection's required status checks."""
+    sha, spec = service.branch(owner, repo, branch)
+    return ser.branch_json(f"{owner}/{repo}", branch, sha, spec, base_url)
