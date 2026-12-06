@@ -459,7 +459,7 @@ def test_timestamp_differences_are_cli_serializable(monkeypatch: pytest.MonkeyPa
     def workspace(_path: Path) -> Path:
         return Path("/workspace")
 
-    def check(*_args: object) -> ApplicationPlan:
+    def check(*_args: object, **_kwargs: object) -> ApplicationPlan:
         return result_plan
 
     monkeypatch.setattr(app, "workspace_root", workspace)

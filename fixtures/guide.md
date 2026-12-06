@@ -3,7 +3,7 @@
 Fixture documents are YAML data in this checkout, not commands. The library under
 [`env/`](env/) and [`starter/`](starter/) and the [JSON Schema](schema.json) are
 checkout-relative assets; they are not installed as wheel data. Application supports
-shell configuration, people and invitations, backlogs, graphs, and gardening configuration
+shell configuration, people and invitations, codebase history, backlogs, graphs, and gardening configuration
 and historical proposals, not whole-world seeding.
 
 ## Check and apply
@@ -28,8 +28,24 @@ earlier apply, then by name among the hub's open tenants, and is created when
 neither finds it. A name that more than one open tenant holds, with no ledger
 record, is refused with their ids. `apply` creates a missing tenant before any
 other write and records it in the ledger, so a rerun finds the same tenant.
-`check` never creates one: it plans against what a new tenant holds and counts
-the tenant as a prospective create.
+`check` never creates one: for supported preflight cases it plans against what
+a new tenant holds and counts the tenant as a prospective create.
+
+New tenants receive packaged graphs, but the hub does not expose their exact
+definitions through a read-only tenant-independent API. Therefore `check` and
+`apply` refuse graph declarations or gardening routines targeting an absent
+tenant before any writes. To create it separately using fixtures, apply an empty
+shell fixture, then retry the original command with the same tenant name:
+
+```sh
+printf 'fixture: 1\nkind: shell\nname: empty\n' > empty-shell.yaml
+uv run blizzard-mock-data fixture apply empty-shell.yaml --env my-env --tenant my-tenant
+uv run blizzard-mock-data fixture apply my-fixtures/ --env my-env --tenant my-tenant
+```
+
+An administrator can instead create the tenant through the hub's tenant
+administration API. Once it exists, planning reads its actual graph inventory.
+Other fixture content can still create an absent tenant normally.
 
 `--prefix` rewrites declared keys and their references, allowing separate prefixed
 copies. `--seed` accepts an integer (default `1`) and affects generated filler,
@@ -58,6 +74,14 @@ Shell `invitations` declare `key`, `email`, `role`, `at`, and optionally `expire
 a token hash; the token is never issued. Their keys identify them across retries.
 Prefixing rewrites person keys, usernames and email local parts, and invitation
 keys and email local parts.
+
+## Codebase
+
+Codebase fixtures seed a mock forge repository's commit history. Each declared commit
+supplies its message, author, time, and file contents. Authors matching people declared
+in a shell fixture resolve to their usernames; other authors are used as written.
+The forge checks the history before writes: a matching history is unchanged, a
+different existing history is reported as unreconciled and not overwritten.
 
 ## Backlog
 

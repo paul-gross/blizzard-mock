@@ -57,10 +57,12 @@ def test_proposal_composition_and_pending_recovery(kind: str | None, outcome: st
         {"routine": "routine", "class": "quality", "at": "-2d", "title": "Title", "body": "Body", "closure": closure},
         {"project_id": "project-id", "closure_actor_id": "usr-id"},
     )
-    assert entropy_requests([item], {}) == (("proposal", "p", "gprop", False),)
-    pending = LedgerEntry("proposal", "p", "hub", "gprop_reserved", None, "pending", "2026-01-03T00:00:00+00:00")
-    ledger = {("proposal", "p", "hub"): pending}
-    assert entropy_requests([item], ledger) == ()
+    assert entropy_requests([item], "tenant", {}) == (("proposal", "p", "gprop", False),)
+    pending = LedgerEntry(
+        "tenant", "proposal", "p", "hub", "gprop_reserved", None, "pending", "2026-01-03T00:00:00+00:00"
+    )
+    ledger = {("tenant", "proposal", "p", "hub"): pending}
+    assert entropy_requests([item], "tenant", ledger) == ()
     batch = compose_store_batch([item], ledger, "tenant", datetime(2026, 2, 1, tzinfo=UTC), {}, {})
     assert batch.entries == [pending]
     proposal = batch.rows[0].values
@@ -92,7 +94,7 @@ def test_proposal_composition_and_pending_recovery(kind: str | None, outcome: st
 
 def test_proposal_unchanged_and_unreconciled_do_not_write() -> None:
     items = [Intention("proposal", action, action, {}) for action in ("unchanged", "unreconciled")]
-    assert entropy_requests(items, {}) == ()
+    assert entropy_requests(items, "tenant", {}) == ()
     batch = compose_store_batch(items, {}, "tenant", datetime(2026, 1, 1, tzinfo=UTC), {}, {})
     assert batch.rows == []
     assert batch.entries == []

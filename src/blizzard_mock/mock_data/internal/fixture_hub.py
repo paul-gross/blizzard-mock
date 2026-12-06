@@ -158,7 +158,9 @@ def create_tenant(base_url: str, name: str, *, transport: httpx.BaseTransport | 
     return created.tenant_id
 
 
-def read_graphs(base_url: str, tenant_id: str, names: Collection[str] | None = None, *, transport: httpx.BaseTransport | None = None) -> dict[str, str]:
+def read_graphs(
+    base_url: str, tenant_id: str, names: Collection[str] | None = None, *, transport: httpx.BaseTransport | None = None
+) -> dict[str, str]:
     """Read definitions only for the effective graph version of each name."""
     headers = {"X-Blizzard-Tenant": tenant_id}
     with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
@@ -298,7 +300,9 @@ def post_hub_item(
     return MintedHubItem(minted.ref, minted.chunk_id)
 
 
-def write_hub(base_url: str, tenant_id: str, path: str, body: object, *, transport: httpx.BaseTransport | None = None) -> None:
+def write_hub(
+    base_url: str, tenant_id: str, path: str, body: object, *, transport: httpx.BaseTransport | None = None
+) -> None:
     """Post a public write without exposing request or response bodies in diagnostics."""
     try:
         with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:

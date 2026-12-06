@@ -38,7 +38,9 @@ def test_check_seed_reaches_gardening_filler(monkeypatch: pytest.MonkeyPatch, tm
 
     bodies: list[object] = []
 
-    def check(paths: tuple[Path, ...], env: str, workspace: Path, prefix: str, seed: int) -> ApplicationPlan:
+    def check(
+        paths: tuple[Path, ...], env: str, workspace: Path, prefix: str, tenant: str | None, *, seed: int
+    ) -> ApplicationPlan:
         doc = Document(str(paths[0]), parse_fixture(paths[0].read_text(), str(paths[0]), {}))
         plan = plan_application([doc], {"gardening": GardeningHandler(Reader(), seed)}, prefix)
         bodies.append(next(item.value["body"] for item in plan.intentions if item.kind == "proposal"))
@@ -61,7 +63,7 @@ def test_apply_reports_differences(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
     monkeypatch.setattr(app, "workspace_root", root)
 
-    def apply(*_args: object) -> ApplicationPlan:
+    def apply(*_args: object, **_kwargs: object) -> ApplicationPlan:
         return plan
 
     monkeypatch.setattr(app, "apply_fixtures", apply)
@@ -76,7 +78,7 @@ def test_apply_write_failure_exit(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 
     monkeypatch.setattr(app, "workspace_root", root)
 
-    def fail(*_args: object) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
         raise app.ApplyFailure("write failed")
 
     monkeypatch.setattr(app, "apply_fixtures", fail)
@@ -91,7 +93,7 @@ def test_tenant_name_reaches_operation(monkeypatch: pytest.MonkeyPatch, tmp_path
     def root(_path: Path) -> Path:
         return tmp_path
 
-    def operation(*args: object) -> ApplicationPlan:
+    def operation(*args: object, **_kwargs: object) -> ApplicationPlan:
         received.append(args)
         return ApplicationPlan((), ())
 
@@ -113,7 +115,7 @@ def test_tenant_refusal_exits_2(
     def root(_path: Path) -> Path:
         return tmp_path
 
-    def refuse(*_args: object) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
         raise refusal
 
     monkeypatch.setattr(app, "workspace_root", root)

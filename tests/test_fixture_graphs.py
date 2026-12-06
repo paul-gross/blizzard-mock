@@ -9,6 +9,7 @@ import yaml
 
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Document, plan_application
 from blizzard_mock.mock_data.domain.fixture.graphs import GraphHandler
+from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
 from blizzard_mock.mock_data.internal.fixture_hub import HubSnapshot, read_graphs, write_hub
@@ -95,15 +96,28 @@ graphs:
 
     ports = app.Collaborators(
         resolve,
+        lambda url: [TenantRecord("tenant", "")],
+        lambda url: [],
         hub,
         ids,
+        lambda url, name: "tenant",
         lambda base, tenant, path, body: write_hub(base, tenant, path, body, transport=observer),
         app.read_ledger,
+        app.migrate_ledger,
         app.acknowledge,
         forge,
         read_graphs=lambda base, tenant, names: read_graphs(base, tenant, names, transport=observer),
     )
-    reads = app.ReadCollaborators(resolve, hub, ids, app.read_ledger, forge, read_graphs=ports.read_graphs)
+    reads = app.ReadCollaborators(
+        ports.resolve_environment,
+        ports.read_identity,
+        ports.list_tenants,
+        ports.read_hub,
+        ports.read_hub_ids,
+        ports.read_ledger,
+        ports.forge,
+        read_graphs=ports.read_graphs,
+    )
     app.check_fixtures([fixture], "test", tmp_path, collaborators=reads)
     assert observer.requests == [("GET", "/api/graphs")]
     app.apply_fixtures([fixture], "test", tmp_path, collaborators=ports)

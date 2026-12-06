@@ -39,9 +39,9 @@ from ..domain.fixture.backlog import (
     shell_references,
 )
 from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
-from ..domain.fixture.models import ShellFixture
 from ..domain.fixture.gardening import GardeningHandler, GardeningSnapshot
 from ..domain.fixture.graphs import GraphHandler
+from ..domain.fixture.models import ShellFixture
 from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
 from ..domain.fixture.prefix import prefix_fixtures
 from ..domain.fixture.records import compose_store_batch, entropy_requests
@@ -461,7 +461,11 @@ class _GardenReader:
         reader = self.reader
         tenant = reader.tenant_id
         config = reader.read_hub().config if tenant is not None else absent_tenant_snapshot().config
-        projects = reader.collaborators.read_hub_ids(reader.environment.hub_url, tenant, {"project"}) if tenant is not None else {}
+        projects = (
+            reader.collaborators.read_hub_ids(reader.environment.hub_url, tenant, {"project"})
+            if tenant is not None
+            else {}
+        )
         reader.identities.update(projects)
         entries = [entry for entry in reader.ledger.values() if entry.tenant_id == tenant and entry.store == "hub"]
         proposal_entries = [entry for entry in entries if entry.kind == "proposal" and entry.minted_id]
@@ -775,6 +779,17 @@ def _plan(
     seed: int = 1,
     open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] | None = None,
 ) -> _Prepared:
+    if tenant_id is None:
+        for document in loaded.documents:
+            fixture = document.fixture
+            needs_graphs = (fixture.kind == "graphs" and bool(fixture.graphs or fixture.packaged)) or (
+                fixture.kind == "gardening" and bool(fixture.routines)
+            )
+            if needs_graphs:
+                raise ApplicationRefusal(
+                    f"{document.location(())}: cannot preflight graph inventory for an absent tenant; "
+                    "create the tenant separately, then retry with --tenant"
+                )
     writers: list[WriteFixtureStore] = []
     if open_write_store is not None:
 
@@ -981,7 +996,19 @@ def _write(
     }
     batch = compose_store_batch(shell_intentions, loaded.ledger, tenant, instant, identities, token_hashes)
     for item in plan.intentions:
-        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation", "hub_item", "scope", "routine", "cadence", "proposal", *FORGE_KINDS}:
+        if item.kind in {
+            "forge_repository",
+            "codebase",
+            "tenant",
+            "person",
+            "invitation",
+            "hub_item",
+            "scope",
+            "routine",
+            "cadence",
+            "proposal",
+            *FORGE_KINDS,
+        }:
             continue
         if item.kind == "secret":
             if item.action == "create":

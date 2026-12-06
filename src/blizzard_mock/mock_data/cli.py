@@ -1915,7 +1915,9 @@ def _fixture_run(
     try:
         workspace = workspace_root(Path.cwd())
         operation = apply_fixtures if apply else check_fixtures
-        plan = run_fixture_operation(lambda p, e, w, x, t: operation(p, e, w, x, t, seed=seed), paths, env, workspace, prefix, tenant)
+        plan = run_fixture_operation(
+            lambda p, e, w, x, t: operation(p, e, w, x, t, seed=seed), paths, env, workspace, prefix, tenant
+        )
     except FixtureExit as exc:
         if exc.code != 4:
             raise click.UsageError(str(exc)) from None

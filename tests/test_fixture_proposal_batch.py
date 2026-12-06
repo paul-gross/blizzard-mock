@@ -83,7 +83,7 @@ def test_proposals_and_closures_batch_after_pending_failure(tmp_path: Path) -> N
 
     with pytest.raises(RuntimeError, match="after pending"):
         write_fixture_batch(tmp_path, store, initial, after_pending=fail)
-    ledger = read_ledger(tmp_path)
+    ledger = read_ledger(tmp_path, "tenant")
     assert all(entry.state == "pending" for entry in ledger.values())
     retry = compose_store_batch(items, ledger, "tenant", datetime(2026, 2, 1, tzinfo=UTC), {}, {})
     assert retry.entries == initial.entries
@@ -108,5 +108,5 @@ def test_proposals_and_closures_batch_after_pending_failure(tmp_path: Path) -> N
     assert all(row["closed_by"] == "user" and row["closed_at"] == datetime(2026, 1, 2) for row in closed)
     assert all(row["source"] == "hub" for row in closed)
     assert [row["ref"] for row in closed] == list(identities.values())
-    assert all(entry.state == "done" for entry in read_ledger(tmp_path).values())
+    assert all(entry.state == "done" for entry in read_ledger(tmp_path, "tenant").values())
     engine.dispose()

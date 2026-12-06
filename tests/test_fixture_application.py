@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -125,12 +126,14 @@ def test_garden_preflight_resolves_adopted_person_for_held_closure(tmp_path: Pat
         "projects": [{"slug": "alpha"}],
         "routines": [{"slug": "audit", "project": "alpha"}],
     }
-    ledger = LedgerEntry("proposal", "p", "hub", "proposal-1", None, "done", instant.isoformat())
+    ledger = LedgerEntry("tenant", "proposal", "p", "hub", "proposal-1", None, "done", instant.isoformat())
     ports = app.ReadCollaborators(
         lambda env, workspace: _env(tmp_path),
-        lambda url: HubSnapshot("tenant", config, [], {}),
+        lambda url: [TenantRecord("tenant", "")],
+        lambda url: [],
+        lambda url, tenant: HubSnapshot("tenant", config, [], {}),
         lambda url, tenant, kinds: {("project", "alpha"): "project-1"},
-        lambda runtime: {("proposal", "p", "hub"): ledger},
+        lambda runtime, first: {("tenant", "proposal", "p", "hub"): ledger},
         app.FixtureForge,
         open_store=lambda env, tenant: app.ReadStoreAccess(Store(), lambda: None),
         read_graphs=lambda url, tenant, names: {},
@@ -846,6 +849,51 @@ def test_check_of_absent_tenant_plans_its_creation_without_creating(tmp_path: Pa
     assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
 
 
+@pytest.mark.parametrize("operation", ["check", "apply"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "kind: graphs\npackaged: [default]\n",
+        "kind: graphs\ngraphs: [{definition: {name: default}}]\n",
+        "kind: gardening\nroutines: [{slug: audit, project: default, graph_name: default, default_scope_slug: src}]\n",
+    ],
+)
+def test_absent_tenant_graph_preflight_refuses_without_writes(
+    tmp_path: Path, operation: str, content: str
+) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text(f"fixture: 1\nname: test\n{content}")
+    fleet = _Fleet(tmp_path, [_FIRST])
+    with pytest.raises(ApplicationRefusal, match="create the tenant separately, then retry with --tenant"):
+        if operation == "check":
+            app.check_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.reads())
+        else:
+            app.apply_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators())
+    assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_existing_tenant_uses_its_own_graph_inventory(tmp_path: Path) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: test\npackaged: [default]\n")
+    fleet = _Fleet(tmp_path, [_FIRST, TenantRecord("t_work", "work")])
+    calls: list[str] = []
+
+    def graphs(_url: str, tenant: str, _names: frozenset[str]) -> dict[str, str]:
+        calls.append(tenant)
+        return {"default": ""}
+
+    app.check_fixtures([fixture], "work", tmp_path, "", "work", collaborators=replace(fleet.reads(), read_graphs=graphs))
+    assert calls == ["t_work"]
+
+
+def test_empty_graph_fixture_does_not_block_absent_tenant(tmp_path: Path) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: test\n")
+    fleet = _Fleet(tmp_path, [_FIRST])
+    plan = app.check_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.reads())
+    assert plan.intentions == (Intention("tenant", "fresh", "create"),)
+
+
 def test_apply_creates_and_records_absent_tenant_before_planning_and_writing_into_it(tmp_path: Path) -> None:
     fleet = _Fleet(tmp_path, [_FIRST])
 
@@ -1058,8 +1106,8 @@ def test_backlog_is_planned_beside_a_shell_resolving_its_references_in_the_same_
 
 def test_an_unregistered_kind_is_still_refused_before_any_read(tmp_path: Path) -> None:
     fixture = tmp_path / "graphs.yaml"
-    fixture.write_text("fixture: 1\nkind: graphs\nname: g\n")
+    fixture.write_text("fixture: 1\nkind: runners\nname: g\n")
     fleet = _Fleet(tmp_path, [_FIRST])
-    with pytest.raises(ApplicationRefusal, match="kind graphs is not yet applied"):
+    with pytest.raises(ApplicationRefusal, match="kind runners is not yet applied"):
         app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
     assert fleet.events == []

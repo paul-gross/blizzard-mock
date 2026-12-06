@@ -91,6 +91,35 @@ def proposal_rows(target: FixtureApplyEnvironment) -> tuple[list[tuple[object, .
         )
 
 
+def test_named_tenant_graph_preflight_requires_separate_creation(target: FixtureApplyEnvironment) -> None:
+    fixture = target.scratch / "packaged.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: packaged\npackaged: [garden-routine]\n")
+    tenant_before = get(target, "/api/admin/tenants")
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    with target.failing_hub("/never") as requests:
+        for verb in ("check", "apply"):
+            requests.clear()
+            result = command(target, verb, fixture, "--tenant", "new-garden")
+            assert result.returncode == 2, (result.stdout, result.stderr)
+            assert "create the tenant separately" in result.stderr
+            assert not any(method != "GET" for method, _, _ in requests)
+            assert get(target, "/api/admin/tenants") == tenant_before
+            assert not ledger.exists()
+
+    response = httpx.post(
+        target.env["BZ_HUB_URL"] + "/api/admin/tenants", json={"name": "new-garden"}, trust_env=False
+    )
+    response.raise_for_status()
+    tenant = response.json()["tenant_id"]
+    assert any(graph["name"] == "garden-routine" for graph in get(target, "/api/graphs", tenant))
+    report(command(target, "check", fixture, "--tenant", "new-garden"))
+    report(command(target, "apply", fixture, "--tenant", "new-garden"))
+
+    fixture.write_text("fixture: 1\nkind: graphs\nname: collision\ngraphs: [{definition: {name: garden-routine}}]\n")
+    collision = report(command(target, "check", fixture, "--tenant", "new-garden"), 3)
+    assert any(item["field"] == "definition_yaml" for item in collision["unreconciled"])
+
+
 def test_same_apply_garden_readback_and_closure_difference(target: FixtureApplyEnvironment) -> None:
     directory = documents(target)
     tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
