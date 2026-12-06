@@ -52,6 +52,8 @@ from ..domain.fixture.persistence import (
 )
 from ..domain.fixture.prefix import prefix_fixtures
 from ..domain.fixture.records import compose_store_batch, entropy_requests
+from ..domain.fixture.runner_records import RunnersRecords
+from ..domain.fixture.runners import RunnersHandler
 from ..domain.fixture.shell import ShellHandler, ShellSnapshot
 from ..domain.fixture.shell_records import ShellRecords
 from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant_snapshot, select_tenant
@@ -74,15 +76,17 @@ from .fixture_hub import (
     read_hub,
     read_hub_ids,
     read_identity,
+    read_offline_cutoff,
     write_hub,
 )
 from .fixture_ledger import ENV_GLOBAL, LedgerEntry, LedgerKey, acknowledge, migrate_ledger, read_ledger, record_entries
 from .fixture_loader import FixtureRefusal, parse_fixture
 from .fixture_locations import fixture_locations
 from .fixture_persistence import write_fixture_batch
+from .fixture_runners import StoreRunnersReader
 from .reflected_store import ReflectedStore, create_seed_engine
 
-_STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (ShellRecords(), GardenRecords())
+_STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (ShellRecords(), GardenRecords(), RunnersRecords())
 _STORE_KINDS = frozenset(kind for contributor in _STORE_CONTRIBUTORS for kind in contributor.kinds)
 
 
@@ -197,6 +201,7 @@ class ReadCollaborators:
     forge: Callable[[FixtureEnvironment, str], ReadForge]
     open_store: Callable[[FixtureEnvironment, str], ReadStoreAccess] = _open_read_store
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
+    read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
 
 
 @dataclass(frozen=True)
@@ -219,6 +224,7 @@ class Collaborators:
     write_batch: WriteBatch = write_fixture_batch
     post_hub_item: Callable[[str, str, str, Mapping[str, object]], MintedHubItem] = post_hub_item
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
+    read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
 
 
 def _collaborators() -> Collaborators:
@@ -254,6 +260,7 @@ def _reads(collaborators: Collaborators) -> ReadCollaborators:
         collaborators.forge,
         collaborators.open_store,
         collaborators.read_graphs,
+        collaborators.read_offline_cutoff,
     )
 
 
@@ -331,6 +338,26 @@ class _Reader:
             return {}
         return self.collaborators.read_graphs(self.environment.hub_url, self.tenant_id, names)
 
+    def project_ids(self) -> dict[str, str]:
+        """The tenant's project ids by slug, also kept for the store write's references."""
+        assert self.tenant_id is not None
+        found = self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, {"project"})
+        self.identities.update(found)
+        return {key: value for (kind, key), value in found.items() if kind == "project"}
+
+    def offline_cutoff(self) -> int:
+        return self.collaborators.read_offline_cutoff(self.environment.hub_url)
+
+    def runners(self) -> StoreRunnersReader:
+        return StoreRunnersReader(
+            instant=self.instant,
+            tenant=lambda: self.tenant_id,
+            ledger=lambda: self.ledger,
+            store=self.open_store,
+            projects=self.project_ids,
+            cutoff=self.offline_cutoff,
+        )
+
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
         if self.tenant_id is None:
             return absent_tenant_snapshot()
@@ -345,7 +372,7 @@ class _Reader:
             if "project" in kinds:
                 kinds.add("source")
             if kinds:
-                self.identities = self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, kinds)
+                self.identities.update(self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, kinds))
         store_ids = {
             (entry.kind, entry.key): entry.minted_id
             for entry in self.ledger.values()
@@ -714,6 +741,7 @@ def _handlers(
     }
     handlers: dict[str, KindHandler] = {
         "shell": ShellHandler(reader),
+        "runners": RunnersHandler(reader.runners()),
         "graphs": GraphHandler(reader, inventory_unknown=reader.tenant_id is None),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
         "gardening": GardeningHandler(_GardenReader(reader), seed, graph_inventory_unknown=reader.tenant_id is None),

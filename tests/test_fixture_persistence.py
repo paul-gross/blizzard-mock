@@ -1,19 +1,27 @@
+import os
 import sqlite3
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier
 
 import httpx2 as httpx
 import pytest
-from sqlalchemy import Column, Integer, MetaData, String, Table, event, select, text
+from sqlalchemy import Column, Engine, Integer, MetaData, String, Table, event, select, text
 
 from blizzard_mock.mock_data.domain.facts import FactRow
-from blizzard_mock.mock_data.domain.fixture.persistence import StoreBatch
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, Document, plan_application
+from blizzard_mock.mock_data.domain.fixture.persistence import StoreBatch, StoreInputs
+from blizzard_mock.mock_data.domain.fixture.runner_records import RunnersRecords
+from blizzard_mock.mock_data.domain.fixture.runners import RunnersHandler
 from blizzard_mock.mock_data.domain.schema_contract import SchemaDriftError
 from blizzard_mock.mock_data.domain.seeding import SeedIntegrityError
 from blizzard_mock.mock_data.internal.fixture_hub import read_hub_ids
 from blizzard_mock.mock_data.internal.fixture_ledger import LedgerEntry, read_ledger, record_entries
+from blizzard_mock.mock_data.internal.fixture_loader import parse_fixture
 from blizzard_mock.mock_data.internal.fixture_persistence import write_fixture_batch
+from blizzard_mock.mock_data.internal.fixture_runners import StoreRunnersReader
 from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore, create_seed_engine
 from tests.support.round_trips import HTTPObserver, SQLObserver
 
@@ -272,4 +280,123 @@ def test_recovered_entries_are_acknowledged_without_store_access(tmp_path: Path)
     assert observer.statements == []
     assert not (tmp_path / "never-created.db").exists()
     assert read_ledger(tmp_path, "t")[("t", "thing", "one", "hub")].state == "done"
+    engine.dispose()
+
+
+_BLIZZARD = Path(os.environ.get("BLIZZARD_SOURCE") or Path(__file__).resolve().parents[2] / "blizzard")
+_RUNNERS_NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
+_RUNNERS = """\
+fixture: 1
+kind: runners
+name: fleet
+hosts:
+  - key: rack
+    name: rack
+    presence: online
+    workspaces: [{workspace_id: ws, env_capacity: 2}]
+    subscriptions: [{slug: max, name: Max, provider: anthropic}]
+    usage_samples: [{subscription: max, at: -10m, windows: [{window: 5h, utilization_pct: 4.0, resets_at: +1h}]}]
+    usage_misses: [{subscription: max, at: -5m, reason: credential_lapsed}]
+runners:
+"""
+_RUNNER = """\
+  - key: r{n}
+    name: r{n}
+    presence: online
+    fleet_paused: {{at: -2h}}
+    local_paused: {{at: -1h, reason: quiet}}
+    retired: {{at: -3h}}
+    capabilities: [{{harness_id: claude_code, version: 2.4.1, default: true}}]
+    declining: [{{lever: utilization, subscription: own, detail: busy, until: +1h}}]
+    subscriptions: [{{slug: own, name: Own, provider: openai}}]
+    projects: [default]
+    usage_samples: [{{subscription: own, at: -5m, windows: [{{window: 7d, utilization_pct: 9.5, resets_at: +2d}}]}}]
+    usage_misses: [{{subscription: own, at: -4m, reason: endpoint_unreachable}}]
+  - {{key: h{n}, name: h{n}, host: rack, presence: offline, subscription: max, agents: 1,
+      bindings: [{{project: default, workspace: ws}}]}}
+"""
+
+
+def _hub_store(path: Path) -> Engine:
+    """A store with the real hub schema, built from the sibling's own ``metadata``, holding one tenant."""
+    python = _BLIZZARD / ".venv" / "bin" / "python"
+    assert python.exists(), f"no sibling blizzard interpreter at {python}; `uv sync` it or set $BLIZZARD_SOURCE"
+    url = f"sqlite:///{path}"
+    build = (
+        "import sys; from sqlalchemy import create_engine\n"
+        "from blizzard.hub.store.schema import metadata\n"
+        "metadata.create_all(create_engine(sys.argv[1]))\n"
+    )
+    subprocess.run([str(python), "-c", build, url], check=True, capture_output=True, timeout=120)
+    engine = create_seed_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO tenants (tenant_id, name, created_at, created_by) VALUES ('ten_1', 't', :at, 'op')"),
+            {"at": "2026-06-01 12:00:00"},
+        )
+    return engine
+
+
+def _runners_plan(store: ReflectedStore, runtime: Path) -> ApplicationPlan:
+    reader = StoreRunnersReader(
+        instant=_RUNNERS_NOW,
+        tenant=lambda: "ten_1",
+        ledger=lambda: read_ledger(runtime, "ten_1"),
+        store=lambda: store,
+        projects=lambda: {"default": "proj_1"},
+        cutoff=lambda: 300,
+    )
+    source = _RUNNERS + "".join(_RUNNER.format(n=n) for n in range(5))
+    document = Document("runners.yaml", parse_fixture(source, "runners.yaml", {}))
+    return plan_application([document], {"runners": RunnersHandler(reader)})
+
+
+def _runners_batch(plan: ApplicationPlan, runtime: Path) -> StoreBatch:
+    records = RunnersRecords()
+    ledger = read_ledger(runtime, "ten_1")
+    needs = records.entropy(plan.intentions, "ten_1", ledger)
+    inputs = StoreInputs(
+        "ten_1",
+        _RUNNERS_NOW,
+        {(need.kind, need.key): f"{need.id_prefix}_{need.key}" for need in needs if need.id_prefix},
+        {(need.kind, need.key): f"hash-{need.key}" for need in needs if need.token},
+        {("project", "default"): "proj_1"},
+    )
+    return records.compose(plan.intentions, ledger, inputs)
+
+
+@pytest.mark.needs_blizzard
+def test_runners_apply_in_one_insert_per_table_and_a_rerun_writes_nothing(tmp_path: Path) -> None:
+    engine = _hub_store(tmp_path / "hub.db")
+    store = ReflectedStore(engine, tenant="ten_1").prepare()
+    first = _runners_plan(store, tmp_path)
+    assert {item.action for item in first.intentions} == {"create"}
+    with SQLObserver(engine) as observed:
+        write_fixture_batch(tmp_path, store, _runners_batch(first, tmp_path))
+    inserts = [sql.split()[2] for sql in observed.statements if sql.startswith("INSERT INTO")]
+    assert sorted(inserts) == sorted(
+        {
+            "hosts",
+            "host_external_usage",
+            "host_external_usage_misses",
+            "runner_registrations",
+            "runner_pause_facts",
+            "runner_local_pause_facts",
+            "runner_lifecycle_facts",
+            "runner_external_usage",
+            "runner_external_usage_misses",
+        }
+    )
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM runner_registrations")).scalar_one() == 10
+    assert {entry.state for entry in read_ledger(tmp_path, "ten_1").values()} == {"done"}
+    ledger = (tmp_path / "fixtures" / "ledger.db").read_bytes()
+
+    second = _runners_plan(store, tmp_path)
+    assert second.differences == ()
+    assert {item.action for item in second.intentions} == {"unchanged"}
+    with SQLObserver(engine) as observed:
+        write_fixture_batch(tmp_path, store, _runners_batch(second, tmp_path))
+    assert not any(sql.startswith("INSERT") for sql in observed.statements)
+    assert (tmp_path / "fixtures" / "ledger.db").read_bytes() == ledger
     engine.dispose()
