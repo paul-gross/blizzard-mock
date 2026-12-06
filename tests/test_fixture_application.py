@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import event, text
@@ -23,12 +23,12 @@ def _env(tmp_path: Path) -> FixtureEnvironment:
 
 
 def _ports(
-    resolve: Callable[..., FixtureEnvironment],
-    hub: Callable[..., HubSnapshot],
-    ids: Callable[..., dict[tuple[str, str], str]],
-    write: Callable[..., None],
-    ledger: Callable[..., app.Ledger],
-    **extra: object,
+    resolve: Callable[[str, Path], FixtureEnvironment],
+    hub: Callable[[str, str], HubSnapshot],
+    ids: Callable[[str, str, set[str]], dict[tuple[str, str], str]],
+    write: Callable[[str, str, str, object], None],
+    ledger: Callable[[Path, str], app.Ledger],
+    **extra: Any,
 ) -> app.Collaborators:
     """Collaborators over the one tenant ``tenant``, with the real acknowledge and forge."""
 
@@ -47,7 +47,7 @@ def _ports(
         app.migrate_ledger,
         app.acknowledge,
         app.FixtureForge,
-        **extra,  # type: ignore[arg-type]
+        **extra,
     )
 
 

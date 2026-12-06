@@ -225,7 +225,7 @@ def test_failure_boundaries_leave_pending_ids_durable(tmp_path: Path, failure: s
     meta = MetaData()
     table = Table("things", meta, Column("id", String, primary_key=True))
     meta.create_all(engine)
-    entry = LedgerEntry("thing", "one", "hub", "id1", None, "pending", "now")
+    entry = LedgerEntry("t", "thing", "one", "hub", "id1", None, "pending", "now")
 
     def fail() -> None:
         raise RuntimeError("injected")
@@ -238,7 +238,7 @@ def test_failure_boundaries_leave_pending_ids_durable(tmp_path: Path, failure: s
             after_pending=fail if failure == "pending" else lambda: None,
             after_store_commit=fail if failure == "committed" else lambda: None,
         )
-    assert read_ledger(tmp_path)[("thing", "one", "hub")] == entry
+    assert read_ledger(tmp_path, "t")[("t", "thing", "one", "hub")] == entry
     with engine.connect() as conn:
         assert conn.execute(select(table.c.id)).scalars().all() == ([] if failure == "pending" else ["id1"])
     engine.dispose()
@@ -252,24 +252,24 @@ def test_store_failure_rolls_back_and_empty_batch_does_not_create_ledger(tmp_pat
     store = ReflectedStore(engine)
     write_fixture_batch(tmp_path, store, StoreBatch([], []))
     assert not (tmp_path / "fixtures").exists()
-    entry = LedgerEntry("thing", "one", "hub", "id1", None, "pending", "now")
+    entry = LedgerEntry("t", "thing", "one", "hub", "id1", None, "pending", "now")
     with pytest.raises(SeedIntegrityError):
         write_fixture_batch(tmp_path, store, StoreBatch([FactRow("things", {"id": "id1"})] * 2, [entry]))
-    assert read_ledger(tmp_path)[("thing", "one", "hub")].state == "pending"
+    assert read_ledger(tmp_path, "t")[("t", "thing", "one", "hub")].state == "pending"
     with engine.connect() as conn:
         assert conn.execute(select(table.c.id)).scalars().all() == []
     write_fixture_batch(tmp_path, store, StoreBatch([FactRow("things", {"id": "id1"})], [entry]))
-    assert read_ledger(tmp_path)[("thing", "one", "hub")].state == "done"
+    assert read_ledger(tmp_path, "t")[("t", "thing", "one", "hub")].state == "done"
     engine.dispose()
 
 
 def test_recovered_entries_are_acknowledged_without_store_access(tmp_path: Path) -> None:
     engine = create_seed_engine(f"sqlite:///{tmp_path / 'never-created.db'}")
-    entry = LedgerEntry("thing", "one", "hub", "id1", None, "pending", "now")
+    entry = LedgerEntry("t", "thing", "one", "hub", "id1", None, "pending", "now")
     record_entries(tmp_path, [entry])
     with SQLObserver(engine) as observer:
         write_fixture_batch(tmp_path, ReflectedStore(engine).prepare(), StoreBatch([], [entry]))
     assert observer.statements == []
     assert not (tmp_path / "never-created.db").exists()
-    assert read_ledger(tmp_path)[("thing", "one", "hub")].state == "done"
+    assert read_ledger(tmp_path, "t")[("t", "thing", "one", "hub")].state == "done"
     engine.dispose()
