@@ -1,7 +1,7 @@
 import httpx2 as httpx
 import pytest
 
-from blizzard_mock.mock_data.internal.fixture_hub import HubRefusal, read_hub
+from blizzard_mock.mock_data.internal.fixture_hub import GraphSync, HubRefusal, read_hub, sync_graphs
 
 
 def _identity() -> dict[str, object]:
@@ -104,3 +104,34 @@ def test_read_ids_uses_public_tenant_inventories() -> None:
         ("source", "hub"): "hub",
     }
     assert all(request.headers["x-blizzard-tenant"] == "first" for request in calls)
+
+
+def test_sync_graphs_posts_untenanted_and_names_each_failed_graph() -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        entries = [{"name": "g1", "status": "failed"}, {"name": "g2", "status": "unchanged"}]
+        tenant = {"tenant_id": "first", "name": "alpha", "ok": False, "entries": entries}
+        return httpx.Response(200, json={"ok": False, "tenants": [tenant]})
+
+    assert sync_graphs("http://localhost:1234", transport=httpx.MockTransport(handle)) == GraphSync(
+        ok=False, failed=("alpha / g1",)
+    )
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/api/admin/graphs/sync")
+    assert request.content == b"{}"
+    assert "x-blizzard-tenant" not in request.headers
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(500, json={"ok": True, "tenants": []}),
+        httpx.Response(200, json={"ok": "yes", "tenants": []}),
+        httpx.Response(200, content=b"not json"),
+    ],
+)
+def test_sync_graphs_refuses_a_failed_or_malformed_reply(response: httpx.Response) -> None:
+    with pytest.raises(HubRefusal):
+        sync_graphs("http://localhost:1234", transport=httpx.MockTransport(lambda _request: response))

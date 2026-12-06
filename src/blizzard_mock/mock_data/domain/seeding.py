@@ -62,6 +62,10 @@ SERVED_PROJECTS_COLUMN = "projects"
 
 #: The hub's built-in work source's per-tenant counter, seeded when a tenant is created.
 WORK_ITEM_SEQUENCE_TABLE = "work_item_sequence"
+NEXT_REF_COLUMN = "next_ref"
+
+#: The hub's own event log — global, so a hub reset boundary keeps it; an env reset deletes it.
+HUB_EVENT_LOG_TABLE = "hub_event_log"
 
 #: One row per tenant, naming the urgency that is the tenant's default.
 TENANT_SETTINGS_TABLE = "tenant_settings"
@@ -90,7 +94,7 @@ HUB_GLOBAL_TABLES: frozenset[str] = frozenset(
         "hub_admin_facts",
         "config_import_facts",
         "membership_facts",
-        "hub_event_log",
+        HUB_EVENT_LOG_TABLE,
         "trace_cursor",
         "egress_cursor",
         "hub_locks",

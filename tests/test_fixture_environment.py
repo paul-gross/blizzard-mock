@@ -82,3 +82,17 @@ def test_winter_output_is_only_substitution_source(
     monkeypatch.setenv("AMBIENT_ONLY", "secret")
     target = resolve_environment("feature", tmp_path)
     assert "AMBIENT_ONLY" not in target.variables
+
+
+def test_runner_url_is_fenced_to_the_environments_runner_port(tmp_path: Path, values: dict[str, str]) -> None:
+    values["BZ_RUNNER_PORT"] = "12347"
+    target = environment_from_values("feature", tmp_path, values)
+    target.validate_runner_url("http://127.0.0.1:12347")
+    with pytest.raises(EnvironmentRefusal, match="runner"):
+        target.validate_runner_url("http://127.0.0.1:12346")
+
+
+def test_runner_url_is_refused_without_a_runner_port(tmp_path: Path, values: dict[str, str]) -> None:
+    target = environment_from_values("feature", tmp_path, values)
+    with pytest.raises(EnvironmentRefusal, match="runner port"):
+        target.validate_runner_url("http://127.0.0.1:12347")

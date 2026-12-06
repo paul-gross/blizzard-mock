@@ -45,7 +45,11 @@ from blizzard_mock.mock_data.domain.seeding import (
     TenantResolutionError,
     hub_reset_boundary,
 )
-from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore, create_seed_engine
+from blizzard_mock.mock_data.internal.reflected_store import (
+    ReflectedStore,
+    create_seed_engine,
+    is_runner_registered,
+)
 
 
 def _hub_store(tmp_path: Path) -> tuple[str, Table, Table]:
@@ -1001,6 +1005,60 @@ def test_hub_reset_keeps_memberships_hub_admins_and_the_hub_event_log(tmp_path: 
     assert _rows(url, "membership_facts", "tenant_id", "user_id") == [(_TENANT_B, "usr_1")]
     assert _rows(url, "hub_admin_facts", "user_id") == [("usr_1",)]
     assert _rows(url, "hub_event_log", "kind") == [("hub-started",)]
+
+
+def _env_reset_store(tmp_path: Path) -> str:
+    """``_tenant_boundary_store`` plus a ``hub_settings`` row and two ``hub_event_log`` rows."""
+    url, _meta = _tenant_boundary_store(tmp_path)
+    engine = create_engine(url)
+    meta = MetaData()
+    hub_events = Table(
+        "hub_event_log",
+        meta,
+        Column("id", Integer, primary_key=True, autoincrement=True),
+        Column("kind", String, nullable=False),
+    )
+    hub_settings = Table("hub_settings", meta, Column("key", String, primary_key=True), Column("value", String))
+    meta.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(hub_events.insert(), [{"kind": "hub-started"}, {"kind": "tenant-created"}])
+        conn.execute(hub_settings.insert().values(key="signup", value="open"))
+    return url
+
+
+def test_env_reset_also_empties_the_hub_event_log_and_restarts_every_sequence(tmp_path: Path) -> None:
+    url = _env_reset_store(tmp_path)
+
+    _store(url).reset_hub_env(hub_reset_boundary(HUB_GLOBAL_TABLES))
+
+    assert _rows(url, "hub_event_log", "kind") == []
+    assert _rows(url, "work_item_sequence", "tenant_id", "next_ref") == [(_TENANT_A, 1), (_TENANT_B, 1)]
+    assert _rows(url, "tenants", "tenant_id") == [(_TENANT_A,), (_TENANT_B,)]
+    assert _rows(url, "users", "user_id") == [("usr_1",)]
+    assert _rows(url, "hub_settings", "key", "value") == [("signup", "open")]
+    assert _rows(url, "projects", "project_id") == [(f"proj_{_TENANT_A}",), (f"proj_{_TENANT_B}",)]
+    assert _rows(url, "tenant_settings", "tenant_id", "default_urgency_id") == [
+        (_TENANT_A, "urg_a_urgent"),
+        (_TENANT_B, "urg_b_standard"),
+    ]
+    assert _rows(url, "runner_registrations", "runner_id") == []
+
+
+def test_env_reset_refuses_a_store_without_a_hub_event_log(tmp_path: Path) -> None:
+    url, _meta = _tenant_boundary_store(tmp_path)
+
+    with pytest.raises(SchemaDriftError, match="hub_event_log"):
+        _store(url).reset_hub_env(hub_reset_boundary(HUB_GLOBAL_TABLES))
+
+    assert _rows(url, "runner_registrations", "runner_id") == [("r1",)]  # nothing was deleted
+
+
+def test_is_runner_registered_reads_the_registrations_table(tmp_path: Path) -> None:
+    url, *_ = _hub_store(tmp_path)
+    _store(url).write([_registration("r1")])
+    engine = create_seed_engine(url)
+    assert is_runner_registered(engine, "r1")
+    assert not is_runner_registered(engine, "r2")
 
 
 def test_hub_reset_leaves_the_store_seedable_by_its_tenant(tmp_path: Path) -> None:

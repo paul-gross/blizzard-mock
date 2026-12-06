@@ -21,6 +21,31 @@ class _Identity(BaseModel):
     tenants: list[_Tenant]
 
 
+class _GraphSyncEntry(BaseModel):
+    name: str
+    status: str
+
+
+class _TenantGraphSync(BaseModel):
+    tenant_id: str
+    name: str
+    ok: bool
+    entries: list[_GraphSyncEntry]
+
+
+class _GraphSync(BaseModel):
+    ok: bool
+    tenants: list[_TenantGraphSync]
+
+
+@dataclass(frozen=True)
+class GraphSync:
+    """A packaged-graph reconciliation's verdict: ``failed`` names each ``tenant / graph`` that failed."""
+
+    ok: bool
+    failed: tuple[str, ...]
+
+
 class _Secret(BaseModel):
     name: str
     retired: bool
@@ -121,6 +146,30 @@ def _get(
         if isinstance(exc, HubRefusal):
             raise
         raise HubRefusal(f"hub request {path} failed") from None
+
+
+def sync_graphs(base_url: str, *, transport: httpx.BaseTransport | None = None) -> GraphSync:
+    """Reconcile the packaged graphs into every open tenant; a hub-level call, so it sends no tenant header."""
+    path = "/api/admin/graphs/sync"
+    try:
+        with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
+            response = client.post(path, json={})
+        if not 200 <= response.status_code < 300:
+            raise HubRefusal(f"hub request {path} failed (HTTP {response.status_code})")
+        body = _GraphSync.model_validate(response.json(), strict=True)
+    except ValidationError:
+        raise HubRefusal(f"invalid hub response {path}") from None
+    except (httpx.HTTPError, ValueError) as exc:
+        if isinstance(exc, HubRefusal):
+            raise
+        raise HubRefusal(f"hub request {path} failed") from None
+    failed = tuple(
+        f"{tenant.name} / {entry.name}"
+        for tenant in body.tenants
+        for entry in tenant.entries
+        if entry.status == "failed"
+    )
+    return GraphSync(body.ok, failed)
 
 
 def write_hub(base_url: str, tenant_id: str, path: str, body: object) -> None:

@@ -854,6 +854,65 @@ def test_reset_clears_all_rows_in_a_runner_shaped_store(tmp_path: Path) -> None:
         assert conn.execute(select(lease_context)).all() == []
 
 
+# --- reset --env -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("args", [["reset"], ["reset", "--env", "x", "--store", "hub"]])
+def test_reset_takes_exactly_one_of_env_or_store(args: list[str]) -> None:
+    result = _runner().invoke(cli, args)
+    assert result.exit_code == 2
+    assert "exactly one of --env or --store" in result.output
+
+
+@pytest.mark.parametrize(("flag", "value"), [("--url", "sqlite:///x.db"), ("--dir", "runtime")])
+def test_reset_env_refuses_a_store_flag_given_on_the_command_line(flag: str, value: str) -> None:
+    result = _runner().invoke(cli, ["reset", "--env", "x", flag, value])
+    assert result.exit_code == 2
+    assert flag in result.output
+
+
+def test_reset_help_names_env_and_store() -> None:
+    result = _runner().invoke(cli, ["reset", "--help"])
+    assert result.exit_code == 0
+    assert "--env" in result.output and "--store" in result.output
+
+
+def _env_reset_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: int | Exception) -> list[str]:
+    """A winter workspace at ``tmp_path`` as cwd, with ``reset_env`` faked to record its env and yield ``outcome``."""
+    from blizzard_mock.mock_data.internal import env_reset
+
+    (tmp_path / ".winter").mkdir()
+    (tmp_path / ".winter" / "config.toml").write_text("")
+    monkeypatch.chdir(tmp_path)
+    invoked: list[str] = []
+
+    def reset_env(env: str, workspace: Path) -> int:
+        invoked.append(env)
+        assert workspace == tmp_path.resolve()
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(env_reset, "reset_env", reset_env)
+    return invoked
+
+
+def test_reset_env_ignores_database_url_from_the_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    invoked = _env_reset_workspace(tmp_path, monkeypatch, 0)
+    result = _runner().invoke(cli, ["reset", "--env", "x"], env={"DATABASE_URL": "sqlite:///elsewhere.db"})
+    assert result.exit_code == 0, result.output
+    assert invoked == ["x"]
+
+
+@pytest.mark.parametrize("outcome", [3, 4])
+def test_reset_env_exits_with_its_outcome_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: int) -> None:
+    from blizzard_mock.mock_data.internal.env_reset import EnvResetFailure
+
+    _env_reset_workspace(tmp_path, monkeypatch, outcome if outcome == 3 else EnvResetFailure(4, "step 3 failed"))
+    result = _runner().invoke(cli, ["reset", "--env", "x"])
+    assert result.exit_code == outcome
+
+
 # --- create runner (implemented) -------------------------------------------
 
 
