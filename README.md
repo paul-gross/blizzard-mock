@@ -32,7 +32,7 @@ requests, and `clock.py`, the injected clock (`bzh:injected-clock`) that lets a 
 an instant and assert exact timestamps.
 
 The checkout's [fixture guide](fixtures/guide.md) describes authoring and applying
-shell fixtures to a feature environment. The [JSON Schema](fixtures/schema.json)
+the supported shell, graph, and gardening fixtures to a feature environment. The [JSON Schema](fixtures/schema.json)
 is also available offline through `blizzard-mock-data fixture schema`.
 
 ## Toolchain

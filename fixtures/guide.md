@@ -3,8 +3,8 @@
 Fixture documents are YAML data in this checkout, not commands. The library under
 [`env/`](env/) and [`starter/`](starter/) and the [JSON Schema](schema.json) are
 checkout-relative assets; they are not installed as wheel data. Application supports
-shell configuration, people and invitations, and backlogs (labels, issues with their
-threads, and hub work items), not whole-world seeding.
+shell configuration, people and invitations, backlogs, graphs, and gardening configuration
+and historical proposals, not whole-world seeding.
 
 ## Check and apply
 
@@ -32,8 +32,8 @@ other write and records it in the ledger, so a rerun finds the same tenant.
 the tenant as a prospective create.
 
 `--prefix` rewrites declared keys and their references, allowing separate prefixed
-shells. `--seed` accepts an integer (default `1`); it has no effect on shell
-application and does not determine invitation tokens. `--report text|json`
+copies. `--seed` accepts an integer (default `1`) and affects generated filler,
+including proposal bodies; it does not determine invitation tokens. `--report text|json`
 selects output, defaulting to text.
 `check` plans without writing, including without creating a ledger. `apply`
 creates missing records and adopts existing ones; it does not delete omitted
@@ -89,6 +89,37 @@ posting again. When more than one work item qualifies, the apply is refused with
 exit status `2`, naming each candidate ref. A held item whose title, body, priority,
 urgency or project differs is unreconciled.
 
+## Graphs and gardening
+
+Graph declarations are reconciled by effective graph name through the public graph
+API, not by ledger identity or a retired version. A missing non-packaged graph is
+created; an effective graph is adopted without posting another version. For a
+declared definition, parsed YAML data is compared with the held definition:
+formatting and mapping order do not matter, but sequence order does. A difference
+is reported as `definition_yaml`, not written as a new version. Packaged graph
+declarations are references only: the named effective graph must already exist;
+application neither creates nor renames it.
+
+Gardening scopes, routines, and cadences are created through public configuration
+apply after graph creation. Existing records with declared differences are reported,
+not edited. References can resolve to records already held or declared in the same
+apply, including a routine's graph; missing required references are refused before
+writes. Garden records are resolved within their project.
+
+Historical proposals and their optional closures are written to the hub store.
+Proposals carry routine-run lineage and the resolved routine's project. A closure's
+`by` names a person key, resolved to the person's hub user ID in `closed_by`, not
+the key or username. Closures may be passed, accepted with a minted outcome, or
+accepted with a declined outcome. A minted closure uses the reserved `hub` source
+and the proposal ID as its ref; it does not create a backlog item. A changed
+declared closure is reported as `closure` and the proposal is not overwritten.
+Relative proposal and closure times retain their creation-time anchor on reruns.
+
+Prefixing rewrites declared garden identities and links, including person keys and
+graph references to declared non-packaged graphs. Packaged graphs stay shared
+across prefixed copies. References to held records not declared in the supplied
+documents remain unprefixed.
+
 For store records, apply commits chosen identities to the ledger as pending before
 the store batch, commits the batch, then marks those identities done. After an
 interruption, a retry reuses the pending identity: it adopts an already committed
@@ -103,7 +134,7 @@ Exit status is `0` for
 no differences, `2` for invalid input, unsupported kinds or fields, or an unsafe
 target, `3` for unreconciled differences, and `4` for a write failure. A failure
 can follow confirmed writes; retrying adopts effects already present. Valid
-fixture kinds and fields outside the supported shell subset are refused as not
+fixture kinds and fields outside the supported subset are refused as not
 yet applied rather than silently ignored. Schema validity alone does not imply
 that a document can be applied.
 
