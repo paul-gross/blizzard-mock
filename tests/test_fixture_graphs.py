@@ -24,7 +24,7 @@ class Reader:
     def __init__(self, held: dict[str, str]) -> None:
         self.held = held
 
-    def graphs(self) -> dict[str, str]:
+    def graphs(self, names: frozenset[str]) -> dict[str, str]:
         return self.held
 
 
@@ -56,11 +56,12 @@ def test_graph_http_counts_and_noop(tmp_path: Path) -> None:
     fixture.write_text("""fixture: 1
 kind: graphs
 name: test
+packaged: [packaged]
 graphs:
 - definition: {name: a, nodes: [one]}
 - definition: {name: b, nodes: [two]}
 """)
-    definitions: dict[str, str] = {}
+    definitions: dict[str, str] = {"packaged": "name: packaged", "unrelated": "name: unrelated"}
 
     def handle(request: httpx.Request) -> httpx.Response:
         assert request.headers["x-blizzard-tenant"] == "tenant"
@@ -100,16 +101,18 @@ graphs:
         app.read_ledger,
         app.acknowledge,
         forge,
-        read_graphs=lambda base, tenant: read_graphs(base, tenant, transport=observer),
+        read_graphs=lambda base, tenant, names: read_graphs(base, tenant, names, transport=observer),
     )
     reads = app.ReadCollaborators(resolve, hub, ids, app.read_ledger, forge, read_graphs=ports.read_graphs)
     app.check_fixtures([fixture], "test", tmp_path, collaborators=reads)
-    assert not definitions
-    app.apply_fixtures([fixture], "test", tmp_path, collaborators=ports)
+    assert observer.requests == [("GET", "/api/graphs")]
     app.apply_fixtures([fixture], "test", tmp_path, collaborators=ports)
     assert observer.requests.count(("POST", "/api/graphs")) == 2
+    observer.requests.clear()
+    app.apply_fixtures([fixture], "test", tmp_path, collaborators=ports)
+    assert observer.requests == [("GET", "/api/graphs"), ("GET", "/api/graphs/a"), ("GET", "/api/graphs/b")]
     fixture.write_text(fixture.read_text().replace("[one]", "[changed]"))
     plan = app.apply_fixtures([fixture], "test", tmp_path, collaborators=ports)
     assert [difference.field for difference in plan.differences] == ["definition_yaml"]
-    assert observer.requests.count(("POST", "/api/graphs")) == 2
+    assert observer.requests.count(("POST", "/api/graphs")) == 0
     assert not (tmp_path / "fixture-ledger.db").exists()

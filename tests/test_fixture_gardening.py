@@ -200,13 +200,51 @@ def test_duplicate_and_ambiguous_project():
         )
 
 
-def test_filler_seed_and_prefix_are_deterministic():
+def test_filler_seed_is_deterministic():
     fixture = garden(
         "proposals: [{key: p, routine: audit, class: bug, at: now, title: hi, body: {generate: {paragraphs: 2}}}]\n"
     )
     first = plan([fixture], snap(), seed=7).intentions[-1].value["body"]
     assert first == plan([fixture], snap(), seed=7).intentions[-1].value["body"]
     assert first != plan([fixture], snap(), seed=8).intentions[-1].value["body"]
+
+
+def test_filler_prefix_changes_generated_body():
+    prefixed_fixture = garden(
+        "proposals: [{key: p, routine: audit, class: bug, at: now, title: hi, body: {generate: {paragraphs: 2}}}]\n"
+    )
+    plain_fixture = garden(
+        "proposals: [{key: one-p, routine: audit, class: bug, at: now, title: hi, body: {generate: {paragraphs: 2}}}]\n"
+    )
+    plain = plan([plain_fixture], snap(), seed=7).intentions[-1]
+    prefixed = plan([prefixed_fixture], snap(), prefix="one-", seed=7).intentions[-1]
+    assert plain.key == prefixed.key == "one-p"
+    assert plain.value["body"] != prefixed.value["body"]
+
+
+@pytest.mark.parametrize("field", ["class", "title", "body"])
+def test_blank_proposal_fields_are_refused(field: str):
+    values = {"class": "issue", "title": "Hi", "body": "text"}
+    values[field] = "  "
+    fixture = garden(
+        "proposals: [{key: p, routine: audit, at: now, "
+        + ", ".join(f"{key}: '{value}'" for key, value in values.items())
+        + "}]\n"
+    )
+    with pytest.raises(ApplicationRefusal, match=rf"garden.yaml:1: {field} must not be blank"):
+        plan([fixture], snap())
+
+
+def test_blank_generated_body_is_refused(monkeypatch: pytest.MonkeyPatch):
+    def blank_text(*args: object, **kwargs: object) -> str:
+        return " \n "
+
+    monkeypatch.setattr("blizzard_mock.mock_data.domain.fixture.gardening.generate_text", blank_text)
+    fixture = garden(
+        "proposals: [{key: p, routine: audit, class: bug, at: now, title: hi, body: {generate: {paragraphs: 2}}}]\n"
+    )
+    with pytest.raises(ApplicationRefusal, match="body must not be blank"):
+        plan([fixture], snap())
 
 
 def test_prefixed_declarations_and_same_apply_actor_keys():

@@ -107,6 +107,7 @@ apply, including a routine's graph; missing required references are refused befo
 writes. Garden records are resolved within their project.
 
 Historical proposals and their optional closures are written to the hub store.
+Proposal class, title, and body must not be blank.
 Proposals carry routine-run lineage and the resolved routine's project. A closure's
 `by` names a person key, resolved to the person's hub user ID in `closed_by`, not
 the key or username. Closures may be passed, accepted with a minted outcome, or

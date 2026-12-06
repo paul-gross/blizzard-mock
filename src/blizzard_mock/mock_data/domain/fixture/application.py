@@ -7,6 +7,7 @@ from typing import Protocol, cast
 from pydantic import BaseModel
 
 from .models import AnyFixture, GardeningFixture, GraphsFixture, ShellFixture
+from .models.configuration import Routine
 from .ordering import KIND_ORDER
 from .prefix import prefix_fixtures
 
@@ -122,6 +123,13 @@ def _restore_presence(original: object, rewritten: object) -> None:
     if isinstance(original, BaseModel) and isinstance(rewritten, BaseModel):
         rewritten.__pydantic_fields_set__.clear()
         rewritten.__pydantic_fields_set__.update(original.model_fields_set)
+        if (
+            isinstance(original, Routine)
+            and isinstance(rewritten, Routine)
+            and original.slug is None
+            and rewritten.slug is not None
+        ):
+            rewritten.__pydantic_fields_set__.add("slug")
         for name in type(original).model_fields:
             _restore_presence(getattr(original, name), getattr(rewritten, name))
     elif isinstance(original, list) and isinstance(rewritten, list):

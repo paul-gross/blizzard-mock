@@ -183,7 +183,7 @@ class ReadCollaborators:
     read_ledger: Callable[[Path, str], Ledger]
     forge: Callable[[FixtureEnvironment, str], ReadForge]
     open_store: Callable[[FixtureEnvironment, str], ReadStoreAccess] = _open_read_store
-    read_graphs: Callable[[str, str], dict[str, str]] = read_graphs
+    read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
 
 
 @dataclass(frozen=True)
@@ -205,7 +205,7 @@ class Collaborators:
     open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] = _open_write_store
     write_batch: WriteBatch = write_fixture_batch
     post_hub_item: Callable[[str, str, str, Mapping[str, object]], MintedHubItem] = post_hub_item
-    read_graphs: Callable[[str, str], dict[str, str]] = read_graphs
+    read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
 
 
 def _collaborators() -> Collaborators:
@@ -312,10 +312,11 @@ class _Reader:
         if self.store is None:
             self.store = self.collaborators.open_store(self.environment, self.tenant_id)
         return self.store.reader
-    def graphs(self) -> Mapping[str, str]:
+
+    def graphs(self, names: frozenset[str] = frozenset()) -> Mapping[str, str]:
         if self.tenant_id is None:
             return {}
-        return self.collaborators.read_graphs(self.environment.hub_url, self.tenant_id)
+        return self.collaborators.read_graphs(self.environment.hub_url, self.tenant_id, names)
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
         if self.tenant_id is None:

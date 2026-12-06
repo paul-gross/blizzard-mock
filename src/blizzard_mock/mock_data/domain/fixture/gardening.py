@@ -277,6 +277,11 @@ class GardeningHandler:
                     ),
                     "closure": closure,
                 }
+                for name in ("class", "title", "body"):
+                    if not cast(str, value[name]).strip():
+                        raise ApplicationRefusal(
+                            f"{document.location(('proposals', index, name))}: {name} must not be blank"
+                        )
                 context: dict[str, object] = {
                     "project": project,
                     "project_id": snapshot.project_ids.get(project),

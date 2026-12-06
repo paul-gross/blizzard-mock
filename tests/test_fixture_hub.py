@@ -12,10 +12,12 @@ from blizzard_mock.mock_data.internal.fixture_hub import (
     create_tenant,
     list_open_tenants,
     post_hub_item,
+    read_graphs,
     read_hub,
     read_identity,
     sync_graphs,
 )
+from tests.support.round_trips import HTTPObserver
 
 
 def _identity() -> dict[str, object]:
@@ -28,6 +30,32 @@ def _identity() -> dict[str, object]:
             {"tenant_id": "third", "name": "three", "permissions": ["config:edit", "graph:edit", "chunk:control"]},
         ],
     }
+
+
+def test_graph_inventory_reads_only_requested_effective_definitions() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-blizzard-tenant"] == "first"
+        if request.url.path == "/api/graphs":
+            return httpx.Response(
+                200,
+                json=[
+                    {"name": "custom", "graph_id": "old", "effective": False},
+                    {"name": "custom", "graph_id": "new", "effective": True},
+                    {"name": "packaged", "graph_id": "package", "effective": True},
+                ],
+            )
+        assert request.url.path == "/api/graphs/new"
+        return httpx.Response(200, json={"definition_yaml": "name: custom"})
+
+    transport = HTTPObserver(httpx.MockTransport(handle))
+    assert read_graphs("http://localhost:1234", "first", {"custom", "missing"}, transport=transport) == {
+        "custom": "name: custom",
+        "packaged": "",
+    }
+    assert transport.requests == [("GET", "/api/graphs"), ("GET", "/api/graphs/new")]
+    transport.requests.clear()
+    assert set(read_graphs("http://localhost:1234", "first", set(), transport=transport)) == {"custom", "packaged"}
+    assert transport.requests == [("GET", "/api/graphs")]
 
 
 def test_reads_ordered_tenant_and_actual_inventory() -> None:

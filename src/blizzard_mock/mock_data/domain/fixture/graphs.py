@@ -10,7 +10,7 @@ from .models import GraphsFixture
 
 
 class GraphReader(Protocol):
-    def graphs(self) -> Mapping[str, str]: ...
+    def graphs(self, names: frozenset[str]) -> Mapping[str, str]: ...
 
 
 class GraphHandler:
@@ -28,7 +28,12 @@ class GraphHandler:
                 seen.add(name)
 
     def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan:
-        held = self._reader.graphs()
+        names = frozenset(
+            str(graph.definition["name"])
+            for document in documents
+            for graph in cast(GraphsFixture, document.fixture).graphs
+        )
+        held = self._reader.graphs(names)
         intentions: list[Intention] = []
         differences: list[Difference] = []
         for document in documents:

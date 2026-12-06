@@ -158,7 +158,7 @@ def create_tenant(base_url: str, name: str, *, transport: httpx.BaseTransport | 
     return created.tenant_id
 
 
-def read_graphs(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport | None = None) -> dict[str, str]:
+def read_graphs(base_url: str, tenant_id: str, names: Collection[str] | None = None, *, transport: httpx.BaseTransport | None = None) -> dict[str, str]:
     """Read definitions only for the effective graph version of each name."""
     headers = {"X-Blizzard-Tenant": tenant_id}
     with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
@@ -173,6 +173,9 @@ def read_graphs(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport
                 name, graph_id = row.get("name"), row.get("graph_id")
                 if not isinstance(name, str) or not isinstance(graph_id, str) or not graph_id or name in result:
                     raise HubRefusal("invalid hub graph inventory")
+                if names is not None and name not in names:
+                    result[name] = ""
+                    continue
                 detail = TypeAdapter(dict[str, object]).validate_python(
                     _get(client, f"/api/graphs/{graph_id}", headers=headers)
                 )

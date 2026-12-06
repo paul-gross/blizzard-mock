@@ -133,7 +133,7 @@ def test_garden_preflight_resolves_adopted_person_for_held_closure(tmp_path: Pat
         lambda runtime: {("proposal", "p", "hub"): ledger},
         app.FixtureForge,
         open_store=lambda env, tenant: app.ReadStoreAccess(Store(), lambda: None),
-        read_graphs=lambda url, tenant: {},
+        read_graphs=lambda url, tenant, names: {},
     )
     plan = app.check_fixtures([fixture, garden], "work", tmp_path, collaborators=ports, now=lambda: instant)
     assert not plan.differences
