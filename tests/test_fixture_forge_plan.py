@@ -8,11 +8,16 @@ import pytest
 
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, Document, Intention
 from blizzard_mock.mock_data.domain.fixture.shell import ShellHandler
+from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
 from blizzard_mock.mock_data.internal.fixture_forge import ForgeRepository
 from blizzard_mock.mock_data.internal.fixture_forge_plan import plan_forge_repositories
 from blizzard_mock.mock_data.internal.fixture_hub import HubSnapshot
+
+
+def _identity(_url: str) -> list[TenantRecord]:
+    return [TenantRecord("tenant", "")]
 
 
 def test_forge_plan_preserves_hub_action() -> None:
@@ -69,6 +74,7 @@ def test_check_and_apply_report_missing_forge_for_existing_hub(tmp_path: Path, m
         return HubSnapshot("tenant", {}, [], {})
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
+    monkeypatch.setattr(app, "read_identity", _identity)
     monkeypatch.setattr(app, "read_hub", read_hub)
     monkeypatch.setattr(app, "plan_application", plan)
     monkeypatch.setattr(app, "FixtureForge", Forge)

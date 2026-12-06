@@ -1,22 +1,61 @@
 """Composition checks use only fenced read ports and parse the whole input."""
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Intention
+from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
-from blizzard_mock.mock_data.internal.fixture_hub import HubSnapshot
+from blizzard_mock.mock_data.internal.fixture_hub import HubRefusal, HubSnapshot, TenantNameRefused
 
 
 def _env(tmp_path: Path) -> FixtureEnvironment:
     return FixtureEnvironment({}, "http://127.0.0.1:1234", "http://127.0.0.1:1235", tmp_path, tmp_path)
+
+
+def _ports(
+    resolve: Callable[[str, Path], FixtureEnvironment],
+    hub: Callable[[str, str], HubSnapshot],
+    ids: Callable[[str, str, set[str]], dict[tuple[str, str], str]],
+    write: Callable[[str, str, str, object], None],
+    ledger: Callable[[Path, str], app.Ledger],
+    **extra: Any,
+) -> app.Collaborators:
+    """Collaborators over the one tenant ``tenant``, with the real acknowledge and forge."""
+
+    def create(*_args: object) -> str:
+        pytest.fail("apply without --tenant created a tenant")
+
+    return app.Collaborators(
+        resolve,
+        lambda _url: [TenantRecord("tenant", "")],
+        lambda _url: [],
+        hub,
+        ids,
+        create,
+        write,
+        ledger,
+        app.migrate_ledger,
+        app.acknowledge,
+        app.FixtureForge,
+        **extra,
+    )
+
+
+def _first_tenant(monkeypatch: pytest.MonkeyPatch, tenant_id: str = "first") -> None:
+    def identity(_url: str) -> list[TenantRecord]:
+        return [TenantRecord(tenant_id, "")]
+
+    monkeypatch.setattr(app, "read_identity", identity)
 
 
 @pytest.mark.parametrize("boundary", ["after_pending", "after_store_commit", "partial", "revoked", "conflict"])
@@ -48,6 +87,7 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
     monkeypatch.setattr(app, "read_hub", hub)
+    _first_tenant(monkeypatch, "tenant")
     engine_factory = app.create_seed_engine
     disposed: list[bool] = []
 
@@ -60,9 +100,7 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
         return engine
 
     monkeypatch.setattr(app, "create_seed_engine", factory)
-    collaborators = app.Collaborators(
-        resolve, hub, app.read_hub_ids, app.write_hub, app.read_ledger, app.acknowledge, app.FixtureForge
-    )
+    collaborators = _ports(resolve, hub, app.read_hub_ids, app.write_hub, app.read_ledger)
 
     def fail() -> None:
         raise OSError("injected")
@@ -73,7 +111,7 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
     with pytest.raises(app.ApplyFailure, match="injected"):
         app.apply_fixtures([fixture], "test", tmp_path, collaborators=replace(collaborators, **{hook: fail}))
     assert disposed == [True]
-    pending = app.read_ledger(tmp_path)[("person", "alice", "hub")]
+    pending = app.read_ledger(tmp_path, "tenant")[("tenant", "person", "alice", "hub")]
     assert pending.state == "pending"
     if boundary in {"partial", "revoked", "conflict"}:
         with sqlite3.connect(db) as conn:
@@ -89,7 +127,7 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
     if boundary == "conflict":
         with pytest.raises(ValueError, match=r"reserved identity .* username alice owned by other"):
             app.apply_fixtures([fixture], "test", tmp_path, collaborators=collaborators)
-        assert app.read_ledger(tmp_path)[("person", "alice", "hub")] == pending
+        assert app.read_ledger(tmp_path, "tenant")[("tenant", "person", "alice", "hub")] == pending
         with sqlite3.connect(db) as conn:
             assert conn.execute("SELECT count(*) FROM membership_facts").fetchone() == (0,)
         return
@@ -101,7 +139,7 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
         assert facts == ([(pending.minted_id, None, "operator")] if boundary == "revoked" else []) + [
             (pending.minted_id, "admin", "operator")
         ]
-    assert app.read_ledger(tmp_path)[("person", "alice", "hub")].state == "done"
+    assert app.read_ledger(tmp_path, "tenant")[("tenant", "person", "alice", "hub")].state == "done"
     app.apply_fixtures([fixture], "test", tmp_path, collaborators=collaborators)
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT count(*) FROM membership_facts").fetchone() == (2 if boundary == "revoked" else 1,)
@@ -109,7 +147,7 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
         conn.execute("DELETE FROM membership_facts")
         conn.execute("DELETE FROM users")
     app.apply_fixtures([fixture], "test", tmp_path, collaborators=collaborators)
-    replacement = app.read_ledger(tmp_path)[("person", "alice", "hub")]
+    replacement = app.read_ledger(tmp_path, "tenant")[("tenant", "person", "alice", "hub")]
     assert replacement.state == "done"
     assert replacement.minted_id != pending.minted_id
     with sqlite3.connect(db) as conn:
@@ -142,6 +180,7 @@ invitations: [{key: invite, email: USER@example.com, role: guest, at: now, expir
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
     monkeypatch.setattr(app, "read_hub", hub)
+    _first_tenant(monkeypatch, "tenant")
     first = datetime(2026, 1, 1, tzinfo=UTC)
     app.apply_fixtures([fixture], "test", tmp_path, now=lambda: first)
     result = app.apply_fixtures([fixture], "test", tmp_path, now=lambda: datetime(2026, 2, 1, tzinfo=UTC))
@@ -155,11 +194,11 @@ invitations: [{key: invite, email: USER@example.com, role: guest, at: now, expir
         assert row[3] == "operator"
         conn.execute("UPDATE invitations SET created_at = '2020-01-01', expires_at = '2020-01-02'")
     assert not app.apply_fixtures([fixture], "test", tmp_path).differences
-    original = app.read_ledger(tmp_path)[("invitation", "invite", "hub")]
+    original = app.read_ledger(tmp_path, "tenant")[("tenant", "invitation", "invite", "hub")]
     with sqlite3.connect(data / "hub.db") as conn:
         conn.execute("DELETE FROM invitations")
     app.apply_fixtures([fixture], "test", tmp_path)
-    replacement = app.read_ledger(tmp_path)[("invitation", "invite", "hub")]
+    replacement = app.read_ledger(tmp_path, "tenant")[("tenant", "invitation", "invite", "hub")]
     assert replacement.state == "done"
     assert replacement.minted_id != original.minted_id
     fixture.write_text("""fixture: 1
@@ -171,19 +210,10 @@ invitations: [{key: retry, email: retry@example.com, role: guest, at: '2025-01-0
     def fail() -> None:
         raise OSError("injected")
 
-    ports = app.Collaborators(
-        resolve,
-        hub,
-        app.read_hub_ids,
-        app.write_hub,
-        app.read_ledger,
-        app.acknowledge,
-        app.FixtureForge,
-        after_pending=fail,
-    )
+    ports = _ports(resolve, hub, app.read_hub_ids, app.write_hub, app.read_ledger, after_pending=fail)
     with pytest.raises(app.ApplyFailure, match="injected"):
         app.apply_fixtures([fixture], "test", tmp_path, now=lambda: first, collaborators=ports)
-    pending = app.read_ledger(tmp_path)[("invitation", "retry", "hub")]
+    pending = app.read_ledger(tmp_path, "tenant")[("tenant", "invitation", "retry", "hub")]
     app.apply_fixtures([fixture], "test", tmp_path, now=lambda: datetime(2026, 2, 1, tzinfo=UTC))
     with sqlite3.connect(data / "hub.db") as conn:
         created = conn.execute(
@@ -223,6 +253,7 @@ invitations: [{key: invite, email: user@example.com, role: guest, at: '2025-01-0
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
     monkeypatch.setattr(app, "read_hub", hub)
+    _first_tenant(monkeypatch, "tenant")
     instant = datetime(2026, 1, 1, tzinfo=UTC)
     app.apply_fixtures([fixture], "test", tmp_path, now=lambda: instant)
     with sqlite3.connect(data / "hub.db") as conn:
@@ -274,14 +305,12 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
         assert store is fake_store
         events.append(("batch", [row.table for row in batch.rows], batch.entries[0].key))
 
-    ports = app.Collaborators(
+    ports = _ports(
         lambda _name, _workspace: _env(tmp_path),
-        lambda _url: HubSnapshot("tenant", {"version": 3}, [], {}),
+        lambda _url, _tenant: HubSnapshot("tenant", {"version": 3}, [], {}),
         lambda _url, _tenant, _kinds: {},
         app.write_hub,
-        lambda _runtime: {},
-        app.acknowledge,
-        app.FixtureForge,
+        lambda _runtime, _first: {},
         open_write_store=open_store,
         write_batch=write_batch,
     )
@@ -292,6 +321,8 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
     events.clear()
     reads = app.ReadCollaborators(
         ports.resolve_environment,
+        ports.read_identity,
+        ports.list_tenants,
         ports.read_hub,
         ports.read_hub_ids,
         ports.read_ledger,
@@ -343,6 +374,7 @@ invitations: [{key: invite, email: user@example.com, role: guest, at: now}]
     monkeypatch.setattr(app, "create_seed_engine", factory)
     monkeypatch.setattr(app, "resolve_environment", resolve)
     monkeypatch.setattr(app, "read_hub", hub)
+    _first_tenant(monkeypatch, "tenant")
     app.check_fixtures([fixture], "test", tmp_path, now=lambda: datetime(2026, 1, 1, tzinfo=UTC))
     assert disposed == [True]
     with sqlite3.connect(db) as conn:
@@ -382,6 +414,7 @@ invitations: [{key: invite, email: user@example.com, role: guest, at: now}]
     monkeypatch.setattr(app, "create_seed_engine", factory)
     monkeypatch.setattr(app, "resolve_environment", resolve)
     monkeypatch.setattr(app, "read_hub", hub)
+    _first_tenant(monkeypatch, "tenant")
     operation = app.apply_fixtures if apply else app.check_fixtures
     with pytest.raises(ValueError):
         operation([fixture], "test", tmp_path)
@@ -401,6 +434,7 @@ def test_all_files_parsed_before_hub_read(tmp_path: Path, monkeypatch: pytest.Mo
         pytest.fail("hub contacted before parsing")
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
+    monkeypatch.setattr(app, "read_identity", no_read)
     monkeypatch.setattr(app, "read_hub", no_read)
     with pytest.raises(ValueError, match=r"b.yaml"):
         app.check_fixtures([tmp_path], "test", tmp_path)
@@ -419,6 +453,7 @@ def test_existing_unsafe_forge_refused(tmp_path: Path, monkeypatch: pytest.Monke
         return HubSnapshot("t", {"forges": [{"api_base": "http://example.com"}]}, [], {})
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
+    _first_tenant(monkeypatch)
     monkeypatch.setattr(app, "read_hub", read)
     with pytest.raises(ValueError, match="forge endpoint"):
         app.check_fixtures([path], "test", tmp_path)
@@ -437,7 +472,7 @@ def test_prefixed_plan_reads_ledger_once(tmp_path: Path, monkeypatch: pytest.Mon
     def hub(*_args: object) -> HubSnapshot:
         return HubSnapshot("first", {"version": 3}, [], {})
 
-    def ledger(*_args: object) -> dict[tuple[str, str, str], app.LedgerEntry]:
+    def ledger(*_args: object) -> app.Ledger:
         count.append(1)
         return {}
 
@@ -449,6 +484,7 @@ def test_prefixed_plan_reads_ledger_once(tmp_path: Path, monkeypatch: pytest.Mon
         return Forge()
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
+    _first_tenant(monkeypatch)
     monkeypatch.setattr(app, "read_hub", hub)
     monkeypatch.setattr(app, "read_ledger", ledger)
     monkeypatch.setattr(app, "FixtureForge", forge)
@@ -468,9 +504,11 @@ def test_check_accepts_read_only_ports_without_constructing_writers(
 
     reads = app.ReadCollaborators(
         lambda _name, _workspace: _env(tmp_path),
-        lambda _url: HubSnapshot("tenant", {"version": 3}, [], {}),
+        lambda _url: [TenantRecord("tenant", "")],
+        lambda _url: [],
+        lambda _url, _tenant: HubSnapshot("tenant", {"version": 3}, [], {}),
         lambda _url, _tenant, _kinds: {},
-        lambda _runtime: {},
+        lambda _runtime, _first: {},
         lambda _environment, _url: ReadOnlyForge(),
     )
 
@@ -490,8 +528,8 @@ def test_stale_ids_adopt_authoritative_record_and_missing_record_recreate(
     fixture.write_text(
         "fixture: 1\nkind: shell\nname: test\nprojects: [{slug: held, name: Held}, {slug: vanished, name: Vanished}]\n"
     )
-    app.acknowledge(tmp_path, "project", "held", "old", minted_id="old-id")
-    app.acknowledge(tmp_path, "project", "vanished", "old", minted_id="missing-id")
+    app.acknowledge(tmp_path, "first", "project", "held", "old", minted_id="old-id")
+    app.acknowledge(tmp_path, "first", "project", "vanished", "old", minted_id="missing-id")
     env = _env(tmp_path)
 
     def resolve(*_args: object) -> FixtureEnvironment:
@@ -504,6 +542,7 @@ def test_stale_ids_adopt_authoritative_record_and_missing_record_recreate(
         return {("project", "held"): "new-id"}
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
+    _first_tenant(monkeypatch)
     monkeypatch.setattr(app, "read_hub", hub)
     monkeypatch.setattr(app, "read_hub_ids", ids)
     before = (tmp_path / "fixtures" / "ledger.db").read_bytes()
@@ -532,6 +571,7 @@ def test_project_resolves_builtin_hub_from_environment_inventory(
         return {("source", "hub"): "hub"}
 
     monkeypatch.setattr(app, "resolve_environment", resolve)
+    _first_tenant(monkeypatch)
     monkeypatch.setattr(app, "read_hub", hub)
     monkeypatch.setattr(app, "read_hub_ids", ids)
     result = app.check_fixtures([fixture], "work", tmp_path)
@@ -554,15 +594,31 @@ def test_apply_with_injected_collaborators(tmp_path: Path) -> None:
         events.append((path, body))
         written = True
 
-    def ack(hub_runtime: Path, kind: str, key: str, created_at: str, store: str = "hub", *, minted_id: str) -> None:
-        events.append(("ack", (kind, key, created_at, store, minted_id)))
+    def ack(
+        hub_runtime: Path,
+        tenant_id: str,
+        kind: str,
+        key: str,
+        created_at: str,
+        store: str = "hub",
+        *,
+        minted_id: str,
+    ) -> None:
+        events.append(("ack", (tenant_id, kind, key, created_at, store, minted_id)))
+
+    def no_create(*_args: object) -> str:
+        pytest.fail("apply without --tenant created a tenant")
 
     ports = app.Collaborators(
         lambda _env, _workspace: _env_fixture,
-        lambda _url: HubSnapshot("tenant", {"version": 3}, [], {}),
+        lambda _url: [TenantRecord("tenant", "")],
+        lambda _url: [],
+        lambda _url, _tenant: HubSnapshot("tenant", {"version": 3}, [], {}),
         ids,
+        no_create,
         write,
-        lambda _runtime: {},
+        lambda _runtime, _first: {},
+        lambda _runtime, _first: None,
         ack,
         app.FixtureForge,
     )
@@ -573,6 +629,256 @@ def test_apply_with_injected_collaborators(tmp_path: Path) -> None:
     assert [(item.key, item.action) for item in plan.intentions] == [("p", "create")]
     assert events == [
         ("/api/config/apply", {"version": 3, "projects": [{"slug": "p", "name": "P"}]}),
-        ("ack", ("project", "p", instant.isoformat(), "hub", "project-id")),
+        ("ack", ("tenant", "project", "p", instant.isoformat(), "hub", "project-id")),
     ]
     assert not (tmp_path / "fixtures").exists()
+
+
+_INSTANT = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+class _Fleet:
+    """Recording ports over a hub whose ``tenants`` are open and whose ledger holds ``ledger``.
+
+    A config write mints ``<tenant>/<kind>/<key>`` for every record it carries.
+    """
+
+    def __init__(self, tmp_path: Path, tenants: list[TenantRecord], ledger: app.Ledger | None = None) -> None:
+        self.environment = _env(tmp_path)
+        self.tenants = tenants
+        self.ledger = ledger or {}
+        self.events: list[tuple[object, ...]] = []
+        self.minted: dict[str, dict[tuple[str, str], str]] = {}
+        self.refuse_name = False
+        self.failing_create: Exception | None = None
+        self.refuse_read_of: str | None = None
+        self.config: dict[str, object] = {"version": 3}
+
+    def read_identity(self, _url: str) -> list[TenantRecord]:
+        return self.tenants[:1]
+
+    def list_tenants(self, _url: str) -> list[TenantRecord]:
+        self.events.append(("list_tenants",))
+        return self.tenants
+
+    def read_hub(self, _url: str, tenant_id: str) -> HubSnapshot:
+        self.events.append(("read_hub", tenant_id))
+        if tenant_id == self.refuse_read_of:
+            raise HubRefusal("selected tenant lacks required permissions")
+        return HubSnapshot(tenant_id, self.config, [], {})
+
+    def read_hub_ids(self, _url: str, tenant_id: str, _kinds: set[str]) -> dict[tuple[str, str], str]:
+        self.events.append(("read_hub_ids", tenant_id))
+        return self.minted.get(tenant_id, {})
+
+    def create_tenant(self, _url: str, name: str) -> str:
+        self.events.append(("create_tenant", name))
+        if self.failing_create is not None:
+            raise self.failing_create
+        if self.refuse_name:
+            raise TenantNameRefused(f"hub refused tenant name {name}")
+        return "t_new"
+
+    def write_hub(self, _url: str, tenant_id: str, path: str, body: object) -> None:
+        self.events.append(("write_hub", tenant_id, path))
+        for record in cast(dict[str, list[dict[str, str]]], body).get("projects", []):
+            kind, key = "project", record["slug"]
+            self.minted.setdefault(tenant_id, {})[(kind, key)] = f"{tenant_id}/{kind}/{key}"
+
+    def read_ledger(self, _runtime: Path, first: str) -> app.Ledger:
+        self.events.append(("read_ledger", first))
+        return self.ledger
+
+    def migrate_ledger(self, _runtime: Path, first: str) -> None:
+        self.events.append(("migrate", first))
+
+    def acknowledge(
+        self,
+        hub_runtime: Path,
+        tenant_id: str,
+        kind: str,
+        key: str,
+        created_at: str,
+        store: str = "hub",
+        *,
+        minted_id: str,
+    ) -> None:
+        self.events.append(("ack", tenant_id, kind, key, store, minted_id))
+
+    def forge(self, *_args: object) -> app.Forge:
+        pytest.fail("unprefixed application reached the forge")
+
+    def collaborators(self) -> app.Collaborators:
+        return app.Collaborators(
+            lambda _env, _workspace: self.environment,
+            self.read_identity,
+            self.list_tenants,
+            self.read_hub,
+            self.read_hub_ids,
+            self.create_tenant,
+            self.write_hub,
+            self.read_ledger,
+            self.migrate_ledger,
+            self.acknowledge,
+            self.forge,
+        )
+
+    def reads(self) -> app.ReadCollaborators:
+        ports = self.collaborators()
+        return app.ReadCollaborators(
+            ports.resolve_environment,
+            ports.read_identity,
+            ports.list_tenants,
+            ports.read_hub,
+            ports.read_hub_ids,
+            ports.read_ledger,
+            ports.forge,
+        )
+
+
+_FIRST = TenantRecord("t_first", "default")
+
+
+def _project_fixture(tmp_path: Path) -> Path:
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("fixture: 1\nkind: shell\nname: test\nprojects: [{slug: p, name: P}]\n")
+    return fixture
+
+
+def test_check_of_absent_tenant_plans_its_creation_without_creating(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST])
+
+    plan = app.check_fixtures([_project_fixture(tmp_path)], "work", tmp_path, "", "fresh", collaborators=fleet.reads())
+
+    assert plan.intentions[0] == Intention("tenant", "fresh", "create")
+    assert [(item.kind, item.key, item.action) for item in plan.intentions[1:]] == [("project", "p", "create")]
+    assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_apply_creates_and_records_absent_tenant_before_planning_and_writing_into_it(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST])
+
+    plan = app.apply_fixtures(
+        [_project_fixture(tmp_path)],
+        "work",
+        tmp_path,
+        "",
+        "fresh",
+        now=lambda: _INSTANT,
+        collaborators=fleet.collaborators(),
+    )
+
+    assert plan.intentions[0] == Intention("tenant", "fresh", "create")
+    assert fleet.events == [
+        ("read_ledger", "t_first"),
+        ("list_tenants",),
+        ("create_tenant", "fresh"),
+        ("migrate", "t_first"),
+        ("ack", "", "tenant", "fresh", "hub", "t_new"),
+        ("read_hub", "t_new"),
+        ("read_hub_ids", "t_new"),
+        ("write_hub", "t_new", "/api/config/apply"),
+        ("read_hub_ids", "t_new"),
+        ("ack", "t_new", "project", "p", "hub", "t_new/project/p"),
+    ]
+
+
+def test_apply_into_adopted_tenant_scopes_every_tenant_call_and_ack(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST, TenantRecord("t_work", "work")])
+
+    plan = app.apply_fixtures(
+        [_project_fixture(tmp_path)],
+        "work",
+        tmp_path,
+        "",
+        "work",
+        now=lambda: _INSTANT,
+        collaborators=fleet.collaborators(),
+    )
+
+    assert plan.intentions[0] == Intention("tenant", "work", "adopt")
+    assert ("create_tenant", "work") not in fleet.events
+    tenant_calls = [event for event in fleet.events if event[0] in {"read_hub", "read_hub_ids", "write_hub"}]
+    assert tenant_calls and all(event[1] == "t_work" for event in tenant_calls)
+    assert [event[1:] for event in fleet.events if event[0] == "ack"] == [
+        ("", "tenant", "work", "hub", "t_work"),
+        ("t_work", "project", "p", "hub", "t_work/project/p"),
+    ]
+
+
+def test_refused_tenant_name_is_a_refusal_not_an_apply_failure(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST])
+    fleet.refuse_name = True
+
+    with pytest.raises(TenantNameRefused) as raised:
+        app.apply_fixtures(
+            [_project_fixture(tmp_path)], "work", tmp_path, "", "Bad Name", collaborators=fleet.collaborators()
+        )
+
+    assert not isinstance(raised.value, app.ApplyFailure)
+    assert fleet.events[-1] == ("create_tenant", "Bad Name")
+
+
+def _legacy_entry(kind: str, key: str, minted_id: str) -> app.LedgerEntry:
+    return app.LedgerEntry("t_first", kind, key, "hub", minted_id, None, "done", "old")
+
+
+def test_unchanged_apply_over_legacy_ledger_never_migrates(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST], {("t_first", "project", "p", "hub"): _legacy_entry("project", "p", "p_1")})
+    fleet.minted["t_first"] = {("project", "p"): "p_1"}
+    fleet.config = {"version": 3, "projects": [{"slug": "p", "name": "P"}]}
+
+    plan = app.apply_fixtures(
+        [_project_fixture(tmp_path)], "work", tmp_path, now=lambda: _INSTANT, collaborators=fleet.collaborators()
+    )
+
+    assert [(item.key, item.action) for item in plan.intentions] == [("p", "unchanged")]
+    assert not [event for event in fleet.events if event[0] in {"migrate", "ack", "write_hub"}]
+
+
+def test_first_acknowledgement_migrates_the_ledger_once_before_it(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST], {("t_first", "project", "old", "hub"): _legacy_entry("project", "old", "o")})
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("fixture: 1\nkind: shell\nname: test\nprojects: [{slug: p, name: P}, {slug: q, name: Q}]\n")
+
+    app.apply_fixtures([fixture], "work", tmp_path, now=lambda: _INSTANT, collaborators=fleet.collaborators())
+
+    writes = [event[0] for event in fleet.events if event[0] in {"migrate", "ack"}]
+    assert writes == ["migrate", "ack", "ack"]
+    assert ("migrate", "t_first") in fleet.events
+
+
+def test_refusal_from_the_absent_tenant_plan_leaves_nothing_created_or_recorded(tmp_path: Path) -> None:
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("fixture: 1\nkind: shell\nname: test\nprojects: [{slug: p, name: P, sources: [missing]}]\n")
+    fleet = _Fleet(tmp_path, [_FIRST])
+
+    with pytest.raises(ApplicationRefusal, match="unresolved source reference missing"):
+        app.apply_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators())
+
+    assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_failed_tenant_creation_is_an_apply_failure(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST])
+    fleet.failing_create = HubRefusal("hub request /api/admin/tenants failed (HTTP 500)")
+
+    with pytest.raises(app.ApplyFailure, match="HTTP 500"):
+        app.apply_fixtures(
+            [_project_fixture(tmp_path)], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators()
+        )
+
+    assert ("ack", "", "tenant", "fresh", "hub", "t_new") not in fleet.events
+
+
+def test_refusal_from_the_second_plan_after_creation_is_an_apply_failure(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST])
+    fleet.refuse_read_of = "t_new"
+
+    with pytest.raises(app.ApplyFailure, match="lacks required permissions"):
+        app.apply_fixtures(
+            [_project_fixture(tmp_path)], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators()
+        )
+
+    assert ("ack", "", "tenant", "fresh", "hub", "t_new") in fleet.events
+    assert not [event for event in fleet.events if event[0] == "write_hub"]

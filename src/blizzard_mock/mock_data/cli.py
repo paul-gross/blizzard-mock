@@ -1839,6 +1839,20 @@ def scenario_fleet(
     click.echo(f"stress extras: {'included' if stress else 'not included'}")
 
 
+def _fixture_tenant_option(*, creates: bool) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    lookup = "The tenant (by name) to {verb}: found through the fixture ledger, then by name, "
+    ending = "else created." if creates else "else planned as created, never created."
+    return click.option(
+        "--tenant",
+        "tenant",
+        default=None,
+        metavar="NAME",
+        help=lookup.format(verb="apply into" if creates else "plan against")
+        + ending
+        + " Default: the env's first tenant.",
+    )
+
+
 @cli.group()
 def fixture() -> None:
     """Check and apply file-based fixture documents."""
@@ -1858,9 +1872,10 @@ def fixture_schema() -> None:
 @click.option("--prefix", default="", help="Prefix fixture keys.")
 @click.option("--seed", type=int, default=1, help="Generator seed.")
 @click.option("--report", type=click.Choice(["text", "json"]), default="text")
-def fixture_apply(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str) -> None:
+@_fixture_tenant_option(creates=True)
+def fixture_apply(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str, tenant: str | None) -> None:
     """Apply fixture files to an environment."""
-    _fixture_run(paths, env, prefix, report, apply=True)
+    _fixture_run(paths, env, prefix, report, tenant, apply=True)
 
 
 @fixture.command("check")
@@ -1869,9 +1884,10 @@ def fixture_apply(paths: tuple[Path, ...], env: str, prefix: str, seed: int, rep
 @click.option("--prefix", default="", help="Prefix fixture keys.")
 @click.option("--seed", type=int, default=1, help="Generator seed.")
 @click.option("--report", type=click.Choice(["text", "json"]), default="text")
-def fixture_check(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str) -> None:
+@_fixture_tenant_option(creates=False)
+def fixture_check(paths: tuple[Path, ...], env: str, prefix: str, seed: int, report: str, tenant: str | None) -> None:
     """Plan fixture files against an environment without writing."""
-    _fixture_run(paths, env, prefix, report, apply=False)
+    _fixture_run(paths, env, prefix, report, tenant, apply=False)
 
 
 def _fixture_run(
@@ -1879,6 +1895,7 @@ def _fixture_run(
     env: str,
     prefix: str,
     report: str,
+    tenant: str | None,
     *,
     apply: bool,
     elapsed: Callable[[], float] = time.monotonic,
@@ -1896,7 +1913,7 @@ def _fixture_run(
     started = elapsed()
     try:
         workspace = workspace_root(Path.cwd())
-        plan = run_fixture_operation(apply_fixtures if apply else check_fixtures, paths, env, workspace, prefix)
+        plan = run_fixture_operation(apply_fixtures if apply else check_fixtures, paths, env, workspace, prefix, tenant)
     except FixtureExit as exc:
         if exc.code != 4:
             raise click.UsageError(str(exc)) from None

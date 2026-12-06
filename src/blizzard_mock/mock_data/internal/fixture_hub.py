@@ -6,13 +6,20 @@ from dataclasses import dataclass
 import httpx2 as httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from ..domain.fixture.tenant import TenantRecord
+
 
 class HubRefusal(ValueError):
     """The hub cannot supply an authorized planning snapshot."""
 
 
+class TenantNameRefused(HubRefusal):
+    """The hub refused a tenant name's shape; nothing was created."""
+
+
 class _Tenant(BaseModel):
     tenant_id: str
+    name: str = ""
     permissions: list[str]
 
 
@@ -46,6 +53,12 @@ class GraphSync:
     failed: tuple[str, ...]
 
 
+class _AdminTenant(BaseModel):
+    tenant_id: str
+    name: str
+    state: str
+
+
 class _Secret(BaseModel):
     name: str
     retired: bool
@@ -74,7 +87,7 @@ def read_hub_ids(
 ) -> dict[tuple[str, str], str]:
     """Read stored configuration identities by slug, scoped to the already selected tenant."""
     identities: dict[tuple[str, str], str] = {}
-    with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
+    with _client(base_url, transport) as client:
         for kind, (path, collection, id_field) in _ID_LISTS.items():
             if kind not in kinds:
                 continue
@@ -96,22 +109,65 @@ def read_hub_ids(
     return identities
 
 
-def read_hub(base_url: str, *, transport: httpx.BaseTransport | None = None) -> HubSnapshot:
-    """Read an authorized snapshot from an environment-validated hub URL.
+def _client(base_url: str, transport: httpx.BaseTransport | None) -> httpx.Client:
+    return httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport)
+
+
+def _identity(client: httpx.Client) -> _Identity:
+    try:
+        identity = _Identity.model_validate(_get(client, "/api/me"), strict=True)
+    except ValidationError:
+        raise HubRefusal("invalid hub identity response") from None
+    if not identity.hub_admin or not identity.tenants:
+        raise HubRefusal("hub administrator and first tenant are required")
+    return identity
+
+
+def read_identity(base_url: str, *, transport: httpx.BaseTransport | None = None) -> list[TenantRecord]:
+    """The operator's tenants, the env's first tenant at their head; a hub-level read, sent with no tenant."""
+    with _client(base_url, transport) as client:
+        return [TenantRecord(tenant.tenant_id, tenant.name) for tenant in _identity(client).tenants]
+
+
+def list_open_tenants(base_url: str, *, transport: httpx.BaseTransport | None = None) -> list[TenantRecord]:
+    """Every open tenant, in creation order; a hub-level read, sent with no tenant."""
+    with _client(base_url, transport) as client:
+        data = _get(client, "/api/admin/tenants")
+    try:
+        tenants = TypeAdapter(list[_AdminTenant]).validate_python(data, strict=True)
+    except ValidationError:
+        raise HubRefusal("invalid hub tenant inventory") from None
+    return [TenantRecord(tenant.tenant_id, tenant.name) for tenant in tenants if tenant.state == "open"]
+
+
+def create_tenant(base_url: str, name: str, *, transport: httpx.BaseTransport | None = None) -> str:
+    """Create a tenant named ``name`` and answer its id; :class:`TenantNameRefused` when the hub refuses the name."""
+    path = "/api/admin/tenants"
+    try:
+        with _client(base_url, transport) as client:
+            response = client.post(path, json={"name": name})
+        if response.status_code == 422:
+            raise TenantNameRefused(f"hub refused tenant name {name}")
+        if not 200 <= response.status_code < 300:
+            raise HubRefusal(f"hub request {path} failed (HTTP {response.status_code})")
+        created = _AdminTenant.model_validate(response.json(), strict=True)
+    except (httpx.HTTPError, ValueError) as exc:
+        if isinstance(exc, HubRefusal):
+            raise
+        raise HubRefusal(f"hub request {path} failed") from None
+    return created.tenant_id
+
+
+def read_hub(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport | None = None) -> HubSnapshot:
+    """Read an authorized snapshot of ``tenant_id`` from an environment-validated hub URL.
 
     Secret metadata is reduced to names and retirement state; no response body is included in errors.
     """
-    with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
-        identity_data = _get(client, "/api/me")
-        try:
-            identity = _Identity.model_validate(identity_data, strict=True)
-        except ValidationError:
-            raise HubRefusal("invalid hub identity response") from None
-        if not identity.hub_admin or not identity.tenants:
-            raise HubRefusal("hub administrator and first tenant are required")
-        tenant = identity.tenants[0]
-        if not tenant.tenant_id or not {"config:edit", "graph:edit", "chunk:control"} <= set(tenant.permissions):
-            raise HubRefusal("first tenant lacks required permissions")
+    with _client(base_url, transport) as client:
+        identity = _identity(client)
+        tenant = next((tenant for tenant in identity.tenants if tenant.tenant_id == tenant_id), None)
+        if tenant is None or not {"config:edit", "graph:edit", "chunk:control"} <= set(tenant.permissions):
+            raise HubRefusal("selected tenant lacks required permissions")
         headers = {"X-Blizzard-Tenant": tenant.tenant_id}
         config = _get(client, "/api/config/export", headers=headers, params={"version": "3"})
         inventory = _get(client, "/api/credentials", headers=headers, params={"include_retired": "true"})

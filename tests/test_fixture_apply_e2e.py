@@ -488,3 +488,83 @@ def test_retry_after_partial_write_or_lost_secret_ack(
         report(command(target, "apply", document))
         assert not any(method == "POST" for method, _, _ in requests)
         assert export(target, tenant) == state
+
+
+def tenants_named(target: FixtureApplyEnvironment, name: str) -> list[str]:
+    return [t["tenant_id"] for t in get(target, "/api/admin/tenants") if t["name"] == name and t["state"] == "open"]
+
+
+def ledger_rows(target: FixtureApplyEnvironment) -> list[tuple[object, ...]]:
+    with sqlite3.connect(Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db") as db:
+        return sorted(db.execute("SELECT * FROM fixture_keys").fetchall())
+
+
+def test_named_tenant_is_created_applied_ingested_and_found_again(target: FixtureApplyEnvironment) -> None:
+    document = shell(target)
+    first = get(target, "/api/me")["tenants"][0]["tenant_id"]
+    first_before = export(target, first)
+    tenants_before = get(target, "/api/admin/tenants")
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+
+    prospective = report(command(target, "check", document, "--tenant", "fresh"))
+    assert prospective["created"]["tenant"] == 1
+    assert get(target, "/api/admin/tenants") == tenants_before
+    assert not ledger.exists()
+
+    applied = report(command(target, "apply", document, "--tenant", "fresh"))
+    assert (applied["created"], applied["unchanged"]) == (prospective["created"], prospective["unchanged"])
+    [fresh] = tenants_named(target, "fresh")
+    state = export(target, fresh)
+    assert [f["slug"] for f in state["forges"]] == ["mock"]
+    assert [c["slug"] for c in state["credentials"]] == ["mock-forge"]
+    assert {s["slug"] for s in state["work_sources"]} == {"toy-api", "toy-web"}
+    assert {r["slug"] for r in state["repositories"]} == {"toy-api", "toy-web"}
+    project = next(p for p in state["projects"] if p["slug"] == "default")
+    assert set(project["sources"]) == {"toy-api", "toy-web"}
+    assert project["landing_order"][0] == "toy-api"
+    assert export(target, first) == first_before
+
+    issue = httpx.post(
+        target.env["BZ_FORGE_URL"] + "/repos/blizzard/toy-api/issues",
+        json={"title": "fresh work", "body": "ingested into the named tenant"},
+        trust_env=False,
+    )
+    assert issue.status_code == 201, issue.text
+    chunk = httpx.post(
+        target.env["BZ_HUB_URL"] + "/api/chunks",
+        headers={"X-Blizzard-Tenant": fresh},
+        json={"tokens": [f"toy-api#{issue.json()['number']}"]},
+        trust_env=False,
+    )
+    assert chunk.status_code == 201, chunk.text
+    assert chunk.json()["project_slug"] == "default"
+    assert chunk.json()["project_id"] == next(
+        p["project_id"] for p in get(target, "/api/projects", fresh)["projects"] if p["slug"] == "default"
+    )
+
+    rows = ledger_rows(target)
+    after = export(target, fresh)
+    again = report(command(target, "apply", document, "--tenant", "fresh"))
+    assert not any(again["created"].values())
+    assert again["unchanged"]["tenant"] == 1
+    assert tenants_named(target, "fresh") == [fresh]
+    assert ledger_rows(target) == rows
+    assert export(target, fresh) == after
+
+
+def test_two_tenants_apply_side_by_side_and_each_rerun_is_unchanged(target: FixtureApplyEnvironment) -> None:
+    document = shell(target)
+    first = get(target, "/api/me")["tenants"][0]["tenant_id"]
+    report(command(target, "apply", document, "--tenant", "fresh"))
+    [fresh] = tenants_named(target, "fresh")
+
+    report(command(target, "apply", document))
+    assert {row[0] for row in ledger_rows(target) if row[1] == "project"} == {first, fresh}
+    exports = {tenant: export(target, tenant) for tenant in (first, fresh)}
+    rows = ledger_rows(target)
+    for options in ((), ("--tenant", "fresh")):
+        rerun = report(command(target, "apply", document, *options))
+        assert not any(rerun["created"].values()), options
+        assert ledger_rows(target) == rows
+        assert {tenant: export(target, tenant) for tenant in (first, fresh)} == exports
+    assert tenants_named(target, "fresh") == [fresh]

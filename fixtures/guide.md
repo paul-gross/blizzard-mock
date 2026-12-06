@@ -19,8 +19,16 @@ Run these from the mock checkout in the workspace, or use paths to your own fixt
 files. Both commands accept one or more files or directories; directories supply
 their immediate `*.yaml` files. `--env` is required: targets and `${NAME}` values
 come from `winter env --resolve` for that environment, not ambient database or
-`BZ_*` variables. The target must pass the local environment safety checks. The
-first tenant selected by the hub is used; there is no `--tenant` option.
+`BZ_*` variables. The target must pass the local environment safety checks.
+
+Without `--tenant`, both commands target the env's first tenant. `--tenant <name>`
+targets a tenant by name. It is found through the fixture ledger's record of an
+earlier apply, then by name among the hub's open tenants, and is created when
+neither finds it. A name that more than one open tenant holds, with no ledger
+record, is refused with their ids. `apply` creates a missing tenant before any
+other write and records it in the ledger, so a rerun finds the same tenant.
+`check` never creates one: it plans against what a new tenant holds and counts
+the tenant as a prospective create.
 
 `--prefix` rewrites declared keys and their references, allowing separate prefixed
 shells. `--seed` accepts an integer (default `1`); it has no effect on shell

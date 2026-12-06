@@ -57,7 +57,8 @@ rows land in and its lookups read; omitted, the store's only tenant. A store tha
 holds several tenants and is given none is refused with the list of its tenants,
 and so is a `--tenant` the store does not hold, or one named against a store with
 no `tenants` table (a runner store, or a hub from before tenancy). For
-`scenario fleet` it applies to the hub half only.
+`scenario fleet` it applies to the hub half only. The `fixture` verbs' own
+`--tenant` takes a tenant's name, not its id; the fixture guide owns it.
 
 There is no `--project` option. A row whose table requires a `project_id` lands in the
 resolved tenant's only project, read from the store's `projects` table; a tenant that holds

@@ -28,7 +28,7 @@ from blizzard_mock.mock_data.domain.seeding import hub_reset_boundary
 from .fixture_application import FixtureExit, apply_fixtures, run_fixture_operation
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge
-from .fixture_hub import GraphSync, read_hub, sync_graphs
+from .fixture_hub import GraphSync, read_hub, read_identity, sync_graphs
 from .fixture_ledger import delete_ledger
 from .reflected_store import ReflectedStore, create_seed_engine, hub_global_tables, is_runner_registered
 from .runtime_config import RuntimeConfigError, resolve_db_url, resolve_runner_id
@@ -239,10 +239,15 @@ def _is_registered(environment: FixtureEnvironment, runner_id: str) -> bool:
         engine.dispose()
 
 
+def _read_first_tenant(hub_url: str) -> object:
+    """Read the hub as its first tenant, the tenant a reset restores."""
+    return read_hub(hub_url, read_identity(hub_url)[0].tenant_id)
+
+
 def _collaborators() -> Collaborators:
     return Collaborators(
         resolve_environment=resolve_environment,
-        read_hub=read_hub,
+        read_hub=_read_first_tenant,
         probe_forge=_probe_forge,
         probe_runner=_probe_runner,
         reset_hub_store=_reset_hub_store,
