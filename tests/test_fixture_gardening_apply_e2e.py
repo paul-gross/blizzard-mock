@@ -106,9 +106,7 @@ def test_named_tenant_graph_preflight_requires_separate_creation(target: Fixture
             assert get(target, "/api/admin/tenants") == tenant_before
             assert not ledger.exists()
 
-    response = httpx.post(
-        target.env["BZ_HUB_URL"] + "/api/admin/tenants", json={"name": "new-garden"}, trust_env=False
-    )
+    response = httpx.post(target.env["BZ_HUB_URL"] + "/api/admin/tenants", json={"name": "new-garden"}, trust_env=False)
     response.raise_for_status()
     tenant = response.json()["tenant_id"]
     assert any(graph["name"] == "garden-routine" for graph in get(target, "/api/graphs", tenant))

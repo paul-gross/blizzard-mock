@@ -858,9 +858,7 @@ def test_check_of_absent_tenant_plans_its_creation_without_creating(tmp_path: Pa
         "kind: gardening\nroutines: [{slug: audit, project: default, graph_name: default, default_scope_slug: src}]\n",
     ],
 )
-def test_absent_tenant_graph_preflight_refuses_without_writes(
-    tmp_path: Path, operation: str, content: str
-) -> None:
+def test_absent_tenant_graph_preflight_refuses_without_writes(tmp_path: Path, operation: str, content: str) -> None:
     fixture = tmp_path / "graph.yaml"
     fixture.write_text(f"fixture: 1\nname: test\n{content}")
     fleet = _Fleet(tmp_path, [_FIRST])
@@ -882,7 +880,9 @@ def test_existing_tenant_uses_its_own_graph_inventory(tmp_path: Path) -> None:
         calls.append(tenant)
         return {"default": ""}
 
-    app.check_fixtures([fixture], "work", tmp_path, "", "work", collaborators=replace(fleet.reads(), read_graphs=graphs))
+    app.check_fixtures(
+        [fixture], "work", tmp_path, "", "work", collaborators=replace(fleet.reads(), read_graphs=graphs)
+    )
     assert calls == ["t_work"]
 
 
