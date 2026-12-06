@@ -1172,11 +1172,11 @@ def test_backlog_is_planned_beside_a_shell_resolving_its_references_in_the_same_
     assert not (tmp_path / "fixtures").exists()
 
 
-def test_an_unregistered_kind_is_still_refused_before_any_read(tmp_path: Path) -> None:
+def test_a_later_slices_field_is_still_refused_before_any_read(tmp_path: Path) -> None:
     fixture = tmp_path / "activity.yaml"
-    fixture.write_text("fixture: 1\nkind: activity\nname: g\n")
+    fixture.write_text("fixture: 1\nkind: activity\nname: g\nevents: [{kind: needs-human, at: now}]\n")
     fleet = _Fleet(tmp_path, [_FIRST])
-    with pytest.raises(ApplicationRefusal, match="kind activity is not yet applied"):
+    with pytest.raises(ApplicationRefusal, match=r"activity.yaml:\d+: events is not yet applied"):
         app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
     assert fleet.events == []
 
@@ -1231,9 +1231,14 @@ def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_ins
     def open_store(environment: FixtureEnvironment, tenant: str) -> app.ReadStoreAccess:
         return app.ReadStoreAccess(cast(Any, Reader()), lambda: None)
 
+    def hub_ids(url: str, tenant: str, kinds: set[str]) -> dict[tuple[str, str], str]:
+        assert kinds == {"project", "source", "urgency"}
+        return {("source", "gh"): "ws", ("urgency", "standard"): "ug"}
+
     collaborators = SimpleNamespace(
         read_graph_structures=structures,
         open_store=open_store,
+        read_hub_ids=hub_ids,
     )
     base = StoreInputs("t", created, {}, {}, {("project", "default"): "pj"})
 
@@ -1250,6 +1255,7 @@ def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_ins
     assert inputs.hub_item_chunks == {"kept": "ch_kept", "fresh": "ch_fresh"}
     assert inputs.graphs == {"gated": structure}
     assert asked == [frozenset({"gated"})]
+    assert inputs.hub_ids == {("project", "default"): "pj", ("source", "gh"): "ws", ("urgency", "standard"): "ug"}
     assert inputs.project_created == {"pj": created}
     assert inputs.source_links == {("pj", "ws"): linked}
     assert [read[:2] for read in reads] == [("projects", "project_id"), ("project_source_link_facts", "project_id")]

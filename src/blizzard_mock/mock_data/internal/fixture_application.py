@@ -19,6 +19,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from blizzard_mock.clock import SystemClock
 
 from ..domain.facts import FactRow
+from ..domain.fixture.activity import ActivityHandler, ActivityRecords
+from ..domain.fixture.activity.snapshot import DEFAULT_GRAPH
 from ..domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -61,6 +63,7 @@ from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant
 from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
+from .fixture_activity import StoreActivityReader
 from .fixture_backlog_writer import Record, write_forge_items, write_hub_items
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
@@ -88,7 +91,12 @@ from .fixture_persistence import write_fixture_batch
 from .fixture_runners import StoreRunnersReader
 from .reflected_store import ReflectedStore, create_seed_engine
 
-_STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (ShellRecords(), GardenRecords(), RunnersRecords())
+_STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (
+    ShellRecords(),
+    GardenRecords(),
+    RunnersRecords(),
+    ActivityRecords(),
+)
 _STORE_KINDS = frozenset(kind for contributor in _STORE_CONTRIBUTORS for kind in contributor.kinds)
 
 
@@ -375,6 +383,29 @@ class _Reader:
             store=self.open_store,
             projects=self.project_ids,
             cutoff=self.offline_cutoff,
+        )
+
+    def activity(self) -> StoreActivityReader:
+        def config() -> Mapping[str, object]:
+            return self.read_hub().config
+
+        def forge() -> ReadForge:
+            return self.collaborators.forge(self.environment, self.environment.forge_url)
+
+        def source_ids() -> Mapping[str, str]:
+            assert self.tenant_id is not None
+            found = self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, {"source"})
+            return {key: value for (kind, key), value in found.items() if kind == "source"}
+
+        return StoreActivityReader(
+            instant=self.instant,
+            tenant=lambda: self.tenant_id,
+            ledger=lambda: self.ledger,
+            store=self.open_store,
+            config=config,
+            graphs=self.graph_structures,
+            sources=source_ids,
+            forge=forge,
         )
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
@@ -761,6 +792,7 @@ def _handlers(
     handlers: dict[str, KindHandler] = {
         "shell": ShellHandler(reader),
         "runners": RunnersHandler(reader.runners()),
+        "activity": ActivityHandler(reader.activity(), seed),
         "graphs": GraphHandler(reader, inventory_unknown=reader.tenant_id is None),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
         "gardening": GardeningHandler(_GardenReader(reader), seed, graph_inventory_unknown=reader.tenant_id is None),
@@ -1024,6 +1056,9 @@ def _graph_names(documents: Sequence[Document], prefix: str) -> frozenset[str]:
             if fixture.defaults is not None and fixture.defaults.graph is not None:
                 names.add(fixture.defaults.graph)
             names.update(chunk.graph for chunk in fixture.chunks if chunk.graph is not None)
+            declared = fixture.defaults is not None and fixture.defaults.graph is not None
+            if any(chunk.graph is None for chunk in fixture.chunks) and not declared:
+                names.add(DEFAULT_GRAPH)
     return frozenset(names)
 
 
@@ -1078,6 +1113,9 @@ def _store_inputs(
                     links[key] = at
         finally:
             access.close()
+    if names:
+        ids = collaborators.read_hub_ids(loaded.environment.hub_url, tenant, {"project", "source", "urgency"})
+        base = replace(base, hub_ids={**base.hub_ids, **ids})
     return replace(
         base,
         issue_ids=issue_ids,

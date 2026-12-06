@@ -49,11 +49,13 @@ def compose_decision(
     imposed_by_runner_id: str | None = None,
     resolved_choice: str | None = None,
     resolved_by: str | None = None,
+    project_id: str | None = None,
 ) -> DecisionSeed:
     """Compose one decision, optionally already resolved.
 
     ``choices`` must be non-empty with unique names; ``resolved_choice`` must name
-    one of them, and ``resolved_choice``/``resolved_by`` come together or not at all.
+    one of them, and ``resolved_choice``/``resolved_by`` come together or not at all. ``project_id`` is written only
+    when given, for a store whose composer names the project.
     """
     if not choices:
         raise DecisionCompositionError("a decision needs at least one --choice")
@@ -79,6 +81,7 @@ def compose_decision(
                 "choices": json.dumps([{"name": c.name, "description": c.description} for c in choices]),
                 "submitted_at": now,
                 "imposed_by_runner_id": imposed_by_runner_id,
+                **({} if project_id is None else {"project_id": project_id}),
             },
         )
     ]
