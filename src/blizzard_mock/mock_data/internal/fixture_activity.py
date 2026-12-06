@@ -6,6 +6,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Protocol, cast
 
+from ..domain.fixture.activity.held import FACT_TABLES, HeldChunk, held_chunk
 from ..domain.fixture.activity.snapshot import ActivitySnapshot, HeldRunner
 from ..domain.fixture.backlog import ForgeItem, SeedResult
 from ..domain.fixture.graph_structure import GraphStructure
@@ -107,7 +108,73 @@ class StoreActivityReader:
             people=people,
             issues={entry.key: str(entry.minted_id) for entry in forge_held},
             hub_items=frozenset(entry.key for entry in held if entry.kind == "hub_item"),
+            hub_item_chunks={
+                entry.key: entry.minted_id
+                for entry in held
+                if entry.kind == "hub_item" and entry.state == "done" and entry.minted_id
+            },
         )
+
+    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
+        tenant = self._tenant()
+        if tenant is None or not chunk_ids:
+            return {}
+        store = self._store()
+        chunks = {
+            str(row["chunk_id"]): row
+            for row in store.query_keyed(
+                "chunks", "chunk_id", set(chunk_ids), {"chunk_id", "graph_id", "project_id", "urgency_id"}
+            )
+        }
+        if not chunks:
+            return {}
+        keys = set(chunks)
+        columns: dict[str, set[str]] = {
+            "chunk_promoted": {"chunk_id", "promoted_at"},
+            "chunk_demoted": {"chunk_id", "demoted_at"},
+            "chunk_stopped": {"chunk_id", "stopped_at"},
+            "chunk_completed": {"chunk_id", "completed_at"},
+            "transitions": {"chunk_id", "to_node_id", "recorded_at", "epoch"},
+            "chunk_restarts": {"chunk_id", "to_node_id", "recorded_at", "epoch"},
+            "escalations": {"chunk_id", "recorded_at"},
+            "lease_facts": {"chunk_id", "epoch", "runner_id", "minted_at"},
+            "requeues": {"chunk_id", "requeued_at"},
+            "questions": {"chunk_id", "question_id"},
+            "decisions": {"chunk_id", "decision_id"},
+            "chunk_pause_facts": {"chunk_id", "paused", "set_at"},
+            "route_created": {"chunk_id", "runner_id", "seq"},
+            "route_released": {"chunk_id", "seq"},
+        }
+        rows: dict[str, dict[str, list[Mapping[str, object]]]] = {key: {} for key in keys}
+        for table in sorted({*FACT_TABLES, *columns}):
+            required = columns.get(table, {"chunk_id"})
+            for row in store.query_keyed(table, "chunk_id", keys, required):
+                rows[str(row["chunk_id"])].setdefault(table, []).append(row)
+        questions = {str(row["question_id"]) for found in rows.values() for row in found.get("questions", ())}
+        decisions = {str(row["decision_id"]) for found in rows.values() for row in found.get("decisions", ())}
+        answered = frozenset(
+            str(row["question_id"])
+            for row in (
+                store.query_keyed("question_answers", "question_id", questions, {"question_id"}) if questions else ()
+            )
+        )
+        resolved = frozenset(
+            str(row["decision_id"])
+            for row in (
+                store.query_keyed("decision_resolutions", "decision_id", decisions, {"decision_id"})
+                if decisions
+                else ()
+            )
+        )
+        runner_keys = {
+            entry.minted_id: entry.key
+            for entry in self._ledger().values()
+            if entry.store == "hub" and entry.tenant_id == tenant and entry.kind == "runner" and entry.minted_id
+        }
+        return {
+            key: held_chunk(chunks[key], rows[key], runner_keys=runner_keys, answered=answered, resolved=resolved)
+            for key in keys
+        }
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
         """Probe every given issue in one forge request: sent as open, a differing state answers with the held one."""

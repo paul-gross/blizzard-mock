@@ -7,11 +7,14 @@ from typing import Protocol
 
 from ..graph_structure import GraphStructure
 from ..persistence import LedgerEntry
+from .held import HeldChunk
 
 #: The graph a chunk is minted on when neither it nor its fixture's defaults name one.
 DEFAULT_GRAPH = "default-delivery"
 #: The project and urgency a chunk takes when neither it nor its fixture's defaults name one.
 DEFAULT_PROJECT = "default"
+#: The work source every hub item belongs to.
+HUB_SOURCE = "hub"
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,8 @@ class ActivitySnapshot:
     people: Mapping[str, str] = field(default_factory=dict[str, str])
     issues: Mapping[str, str] = field(default_factory=dict[str, str])
     hub_items: frozenset[str] = frozenset()
+    #: The chunk the hub minted for each hub item an earlier apply posted, by the item's key.
+    hub_item_chunks: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 class ActivityReader(Protocol):
@@ -54,6 +59,10 @@ class ActivityReader(Protocol):
 
     def snapshot(self, graphs: frozenset[str]) -> ActivitySnapshot:
         """The tenant's records, with the structure of each named effective graph."""
+        ...
+
+    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
+        """What each of the given chunks the store holds says of itself, one read per fact table and batch."""
         ...
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:

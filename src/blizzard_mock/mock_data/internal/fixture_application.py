@@ -1099,9 +1099,16 @@ def _store_inputs(
     project_ids = {identity for (kind, _), identity in base.hub_ids.items() if kind == "project"}
     created: dict[str, datetime] = {}
     links: dict[tuple[str, str], datetime] = {}
+    hub_refs: dict[str, str] = {}
     if names and project_ids:
         access = collaborators.open_store(loaded.environment, tenant)
         try:
+            items = {chunk: key for key, chunk in hub_item_chunks.items()}
+            for row in access.reader.query_keyed(
+                "chunk_work_refs", "chunk_id", set(items), {"chunk_id", "source", "ref"}
+            ):
+                if row["source"] == "hub":
+                    hub_refs[items[str(row["chunk_id"])]] = str(row["ref"])
             for row in access.reader.query_keyed("projects", "project_id", project_ids, {"created_at"}):
                 created[str(row["project_id"])] = _instant(row["created_at"])
             for row in access.reader.query_keyed(
@@ -1120,6 +1127,7 @@ def _store_inputs(
         base,
         issue_ids=issue_ids,
         hub_item_chunks=hub_item_chunks,
+        hub_item_refs=hub_refs,
         graphs=graphs,
         project_created=created,
         source_links=links,

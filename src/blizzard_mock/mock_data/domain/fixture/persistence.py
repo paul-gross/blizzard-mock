@@ -45,9 +45,9 @@ class StoreInputs:
 
     What the write phase learned, for the kinds that name other kinds' records: ``issue_ids`` maps an issue key to its
     ledger id ``<owner>/<repo>#<number>``, ``hub_item_chunks`` a hub item key to the chunk the hub minted for it,
-    ``graphs`` a graph name to its effective structure, ``project_created`` a project id to its creation instant, and
-    ``source_links`` a (project id, work source id) to the earliest instant the link was set. All are read after
-    ``config apply``."""
+    ``hub_item_refs`` a hub item key to its ref in the ``hub`` work source, ``graphs`` a graph name to its effective
+    structure, ``project_created`` a project id to its creation instant, and ``source_links`` a (project id, work
+    source id) to the earliest instant the link was set. All are read after ``config apply``."""
 
     tenant: str
     instant: datetime
@@ -56,6 +56,7 @@ class StoreInputs:
     hub_ids: Mapping[tuple[str, str], str]
     issue_ids: Mapping[str, str] = field(default_factory=dict[str, str])
     hub_item_chunks: Mapping[str, str] = field(default_factory=dict[str, str])
+    hub_item_refs: Mapping[str, str] = field(default_factory=dict[str, str])
     graphs: Mapping[str, GraphStructure] = field(default_factory=dict[str, GraphStructure])
     project_created: Mapping[str, datetime] = field(default_factory=dict[str, datetime])
     source_links: Mapping[tuple[str, str], datetime] = field(default_factory=dict[tuple[str, str], datetime])

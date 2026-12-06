@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
-from ..application import ApplicationPlan, ApplicationRefusal, DeclarationView, Document, Intention
+from ..application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
 from ..fillers.text import generate_text
 from ..graph_structure import GraphStructure, structure_of_definition
 from ..models import (
@@ -31,7 +31,8 @@ from ..models import (
     WorkSource,
 )
 from . import delivery, self_runner, usage_events
-from .snapshot import DEFAULT_GRAPH, DEFAULT_PROJECT, ActivityReader, ActivitySnapshot, HeldRunner
+from .held import HeldChunk, derive_status
+from .snapshot import DEFAULT_GRAPH, DEFAULT_PROJECT, HUB_SOURCE, ActivityReader, ActivitySnapshot, HeldRunner
 from .timeline import (
     HUB,
     Timeline,
@@ -236,7 +237,20 @@ class ActivityHandler:
         snapshot = world.snapshot
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
         self._check_work(resolved, world)
-        return ApplicationPlan(tuple(self._intention(item, snapshot) for item in resolved), ())
+        held = self._held(resolved, snapshot)
+        intentions: list[Intention] = []
+        differences: list[Difference] = []
+        for item in resolved:
+            intention, found = self._intention(item, world, held)
+            intentions.append(intention)
+            differences.extend(found)
+        return ApplicationPlan(tuple(intentions), tuple(differences))
+
+    def _held(self, resolved: Sequence["_Resolved"], snapshot: ActivitySnapshot) -> Mapping[str, HeldChunk]:
+        """What the store holds of each declared chunk the env already has: its ledger row's chunk, or the chunk the
+        hub minted for the hub item it names."""
+        ids = {chunk_id for item in resolved if (chunk_id := _held_id(item, snapshot)) is not None}
+        return self._reader.held(ids) if ids else {}
 
     def _resolve(self, entry: _Entry, world: _World, prefix: str) -> "_Resolved":
         chunk, snapshot = entry.chunk, world.snapshot
@@ -361,7 +375,9 @@ class ActivityHandler:
             if isinstance(hub_item, HubItem) or (declared is None and key in snapshot.hub_items):
                 if len(names) > 1:
                     raise entry.refuse(path, f"hub item {key} is named beside other work")
-                raise entry.refuse(path, "a chunk adopting a hub item is not yet applied")
+                self._check_hub_item(entry, world, hub_item if isinstance(hub_item, HubItem) else None)
+                refs.append(WorkRef("hub_item", key, HUB_SOURCE))
+                continue
             held = snapshot.issues.get(key)
             if isinstance(declared, Issue):
                 repo = world.repository(declared.repo)
@@ -383,6 +399,30 @@ class ActivityHandler:
                 )
             refs.append(WorkRef("issue", key, linked[0], repo, held, state))
         return tuple(refs)
+
+    def _check_hub_item(self, entry: _Entry, world: _World, item: HubItem | None) -> None:
+        """Refuse a chunk whose graph, project, or urgency differs from what the hub minted for its hub item."""
+        graph = _graph_of(entry)
+        if graph != DEFAULT_GRAPH:
+            raise entry.refuse(
+                ("graph",) if entry.chunk.graph else (),
+                f"the hub mints a hub item's chunk on graph {DEFAULT_GRAPH}, not {graph}",
+            )
+        if item is None:
+            return
+        project = _project(entry)
+        if item.project != project:
+            raise entry.refuse(
+                ("project",) if entry.chunk.project else (),
+                f"the hub mints this hub item's chunk in project {item.project}, not {project}",
+            )
+        minted = item.urgency or world.snapshot.default_urgency
+        urgency = entry.chunk.urgency or entry.defaults_urgency or world.snapshot.default_urgency
+        if minted != urgency:
+            raise entry.refuse(
+                ("urgency",) if entry.chunk.urgency else (),
+                f"the hub mints this hub item's chunk at urgency {minted}, not {urgency}",
+            )
 
     def _check_work(self, resolved: Sequence["_Resolved"], world: _World) -> None:
         holders: dict[str, str] = {}
@@ -406,6 +446,8 @@ class ActivityHandler:
             if item.entry.chunk.status not in FINISHED:
                 continue
             for index, ref in enumerate(item.work):
+                if ref.kind == "hub_item":
+                    continue
                 state = states.get(ref.key, ref.state)
                 if state != "closed":
                     raise item.entry.refuse(
@@ -430,27 +472,82 @@ class ActivityHandler:
                         ("work", index), f"issue {item.work[index].key} is held by live chunk {chunk_id}"
                     )
 
-    def _intention(self, item: "_Resolved", snapshot: ActivitySnapshot) -> Intention:
-        chunk = item.entry.chunk
-        action = _action(item, snapshot)
+    def _intention(
+        self, item: "_Resolved", world: _World, held: Mapping[str, HeldChunk]
+    ) -> tuple[Intention, list[Difference]]:
+        chunk, snapshot = item.entry.chunk, world.snapshot
         ledger = snapshot.chunks.get(chunk.key)
-        if action == "held":
-            raise item.entry.refuse((), f"chunk {chunk.key} is already held; comparing a held chunk is not yet applied")
-        reserved = ledger.minted_id if ledger is not None and ledger.state == "pending" else None
-        context: dict[str, object] = {"record": chunk, "id": reserved}
-        if action == "create":
-            context.update(
-                project=item.project,
-                urgency=item.urgency,
-                graph=item.graph,
-                work=item.work,
-                usernames=item.usernames,
-                contents=item.contents,
-                after=tuple(chunk.after),
-            )
-        elif ledger is not None:
-            context["id"] = ledger.minted_id
+        hub = next((ref for ref in item.work if ref.kind == "hub_item"), None)
+        chunk_id = _held_id(item, snapshot)
+        state = held.get(chunk_id) if chunk_id is not None else None
+        if hub is None:
+            action = _action(item, snapshot)
+            if action == "create":
+                return self._write(
+                    item, "create", ledger.minted_id if ledger and ledger.state == "pending" else None
+                ), []
+            assert ledger is not None
+            if action == "adopt":
+                return Intention("chunk", chunk.key, "adopt", context={"record": chunk, "id": ledger.minted_id}), []
+            if state is None:
+                raise item.entry.refuse(
+                    (), f"chunk {chunk.key} is recorded as {ledger.minted_id} but the store lost it"
+                )
+            return self._compare(item, world, state, "unchanged")
+        if chunk_id is not None and state is None:
+            raise item.entry.refuse(("work", 0), f"the chunk {chunk_id} the hub minted for hub item {hub.key} is gone")
+        if state is None or (not state.touched and not (ledger is not None and ledger.state == "done")):
+            reserved = ledger.minted_id if ledger is not None and ledger.state == "pending" else chunk_id
+            return self._write(item, "adopt-write", reserved, hub.key), []
+        return self._compare(
+            item, world, state, "unchanged" if ledger is not None and ledger.state == "done" else "adopt"
+        )
+
+    def _write(self, item: "_Resolved", action: str, reserved: str | None, hub_item: str | None = None) -> Intention:
+        chunk = item.entry.chunk
+        context: dict[str, object] = {
+            "record": chunk,
+            "id": reserved,
+            "project": item.project,
+            "urgency": item.urgency,
+            "graph": item.graph,
+            "work": item.work,
+            "usernames": item.usernames,
+            "contents": item.contents,
+            "after": tuple(chunk.after),
+        }
+        if hub_item is not None:
+            context["hub_item"] = hub_item
         return Intention("chunk", chunk.key, action, context=context)
+
+    def _compare(
+        self, item: "_Resolved", world: _World, state: HeldChunk, matches: str
+    ) -> tuple[Intention, list[Difference]]:
+        """Compare a held chunk on its declared fields: its status as its facts derive it, its current node, and its
+        runner. ``matches`` is the action when nothing differs."""
+        chunk = item.entry.chunk
+        structure = world.structure(item.graph)
+        node_names: dict[str, str] = {}
+        hub_nodes: set[str] = set()
+        entry: str | None = None
+        if structure is not None and structure.graph_id == state.graph_id:
+            node_names = {node.node_id: node.name for node in structure.nodes}
+            hub_nodes = {node.node_id for node in structure.nodes if node.executor == "hub"}
+            entry = structure.entry_node_id
+        differences: list[Difference] = []
+        status = derive_status(state, hub_node=state.node_id in hub_nodes)
+        if status != chunk.status:
+            differences.append(Difference("chunk", chunk.key, "status", status, chunk.status))
+        if chunk.node is not None and node_names:
+            current = node_names.get(state.node_id or entry or "", state.node_id)
+            if current != chunk.node:
+                differences.append(Difference("chunk", chunk.key, "node", current, chunk.node))
+        if chunk.runner is not None and state.runner != chunk.runner:
+            differences.append(Difference("chunk", chunk.key, "runner", state.runner, chunk.runner))
+        context: dict[str, object] = {"record": chunk, "id": state.chunk_id}
+        if differences:
+            return Intention("chunk", chunk.key, "unreconciled", context=context), differences
+        return Intention("chunk", chunk.key, matches, context=context), []
 
 
 @dataclass(frozen=True)
@@ -472,6 +569,16 @@ def _action(item: _Resolved, snapshot: ActivitySnapshot) -> str:
     if ledger is None or ledger.minted_id is None or ledger.minted_id not in snapshot.held:
         return "create"
     return "held" if ledger.state == "done" else "adopt"
+
+
+def _held_id(item: _Resolved, snapshot: ActivitySnapshot) -> str | None:
+    """The id of the chunk the env may already hold for this declaration: the one its ledger row names, else the one
+    the hub minted for the hub item it adopts."""
+    ledger = snapshot.chunks.get(item.entry.chunk.key)
+    if ledger is not None and ledger.minted_id is not None and ledger.minted_id in snapshot.held:
+        return ledger.minted_id
+    hub = next((ref for ref in item.work if ref.kind == "hub_item"), None)
+    return None if hub is None else snapshot.hub_item_chunks.get(hub.key)
 
 
 def _graph_of(entry: _Entry) -> str:

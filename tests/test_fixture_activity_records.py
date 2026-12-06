@@ -289,3 +289,61 @@ CHUNKS_MIXED = """\
   - {key: d, work: [i4], status: paused, paused: {at: -1h, by: dana}}
   - {key: e, work: [i5], status: waiting_on_human, node: build, runner: box, questions: [{text: Q, at: -10m}]}
 """
+
+
+def test_a_stopped_chunk_a_runner_claimed_holds_a_route_the_stop_released() -> None:
+    rows = compose(
+        "  - {key: a, work: [i1], status: stopped, node: build, runner: box, stopped: {at: -1h, by: dana}}\n"
+    )
+    [route] = table(rows, "route_created")
+    [released] = table(rows, "route_released")
+    assert route["runner_id"] == "rn_box"
+    assert (released["released_at"], released["cause"], released["seq"]) == (NOW - HOUR, "stop", 3)
+    assert table(rows, "route_token_minted")
+
+
+def _adopted(chunk: str, **changes: Any) -> tuple[list[FactRow], list[LedgerEntry]]:
+    from tests.test_fixture_activity import (
+        BACKLOG_HUB_ITEM,
+        ActivityHandler,
+        Reader,
+        document,
+        plan_with_backlog,
+        world,
+    )
+
+    handlers: Any = {
+        "activity": ActivityHandler(
+            Reader(world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"})))
+        )
+    }
+    documents = [
+        document(BACKLOG_HUB_ITEM, "backlog.yaml"),
+        document(fixture(chunk, "defaults: {graph: default-delivery}\n")),
+    ]
+    intentions = plan_with_backlog(documents, handlers).intentions
+    state = inputs(
+        graphs={"default-delivery": GRAPH},
+        hub_item_chunks={"hi": "ch_hub"},
+        hub_item_refs={"hi": "12"},
+        token_hashes={("chunk", "a"): "hash_a"},
+        **changes,
+    )
+    batch = ActivityRecords().compose(intentions, {}, state)
+    return list(batch.rows), list(batch.entries)
+
+
+def test_a_hub_items_chunk_gets_its_state_but_not_a_second_chunk_or_work_ref() -> None:
+    rows, entries = _adopted("  - {key: a, work: [hi], status: running, node: build, runner: box}\n")
+    assert not table(rows, "chunks") and not table(rows, "chunk_work_refs")
+    assert {row.values["chunk_id"] for row in rows if "chunk_id" in row.values} == {"ch_hub"}
+    assert [row["runner_id"] for row in table(rows, "route_created")] == ["rn_box"]
+    assert entries == [LedgerEntry("t", "chunk", "a", "hub", "ch_hub", None, "pending", NOW.isoformat())]
+
+
+def test_a_done_hub_items_chunk_leaves_a_pending_close_intent_and_no_closure() -> None:
+    rows, _ = _adopted("  - {key: a, work: [hi], status: done}\n")
+    assert not table(rows, "work_item_closures")
+    [intent] = table(rows, "close_intents")
+    assert (intent["chunk_id"], intent["source"], intent["ref"], intent["retired_at"]) == ("ch_hub", "hub", "12", None)
+    assert table(rows, "delivery_landed")

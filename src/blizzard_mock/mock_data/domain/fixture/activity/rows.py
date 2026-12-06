@@ -21,6 +21,7 @@ from ...hub.question_seed import compose_question
 from ...ids import ARTIFACT_PREFIX, DEPENDENCY_PREFIX, TRANSITION_PREFIX
 from ..graph_structure import GraphStructure
 from ..models import Chunk, Done, NeedsHuman, Paused, Stopped, WaitingOnHuman
+from .snapshot import HUB_SOURCE
 from .timeline import (
     HUB,
     TERMINAL,
@@ -36,6 +37,7 @@ from .timeline import (
 #: Who a seeded chunk's pending dependency and declaration are recorded as made by.
 OPERATOR = "operator"
 _ROUTE_PREFIX = "route"
+
 #: Statuses whose claimed chunk holds a live route.
 CLAIMED = ("running", "waiting_on_human", "needs_human")
 
@@ -58,6 +60,8 @@ class Placement:
     #: The instants the chunk's mint is held against: its project's creation and its first source's link.
     project_created: datetime | None
     source_linked: datetime | None
+    #: Whether the chunk is one the hub minted for a hub item, so its ``chunks`` and work-ref rows already exist.
+    adopted: bool = False
 
 
 def derived_id(prefix: str, chunk_id: str, label: str, at: datetime) -> str:
@@ -168,6 +172,8 @@ def _route_rows(placement: Placement, chunk: Chunk, timeline: Timeline, workspac
         return _route(placement, runner_id, workspace, current.entered, None, None)
     if isinstance(chunk, Done) and current is not None and timeline.ended is not None:
         return _route(placement, runner_id, workspace, current.entered, timeline.ended, "hub-step")
+    if isinstance(chunk, Stopped) and current is not None:
+        return _route(placement, runner_id, workspace, current.entered, timeline.resolve(chunk.stopped.at), "stop")
     return []
 
 
@@ -217,25 +223,27 @@ def compose_chunk_rows(
     workspace: str,
 ) -> list[FactRow]:
     """Every row of one chunk the apply creates."""
-    anchor, minted = mint_anchor(chunk, anchor, placement)
+    anchor, minted = (anchor, None) if placement.adopted else mint_anchor(chunk, anchor, placement)
     timeline = build_timeline(claimed_shape(chunk, placement.graph), placement.graph, anchor, minted)
     chunk_id, at = placement.chunk_id, timeline.minted
-    rows = [
-        FactRow(
-            "chunks",
-            {
-                "chunk_id": chunk_id,
-                "graph_id": placement.graph.graph_id,
-                "minted_at": at,
-                "project_id": placement.project_id,
-                "urgency_id": placement.urgency_id,
-            },
+    rows: list[FactRow] = []
+    if not placement.adopted:
+        rows.append(
+            FactRow(
+                "chunks",
+                {
+                    "chunk_id": chunk_id,
+                    "graph_id": placement.graph.graph_id,
+                    "minted_at": at,
+                    "project_id": placement.project_id,
+                    "urgency_id": placement.urgency_id,
+                },
+            )
         )
-    ]
-    rows += [
-        FactRow("chunk_work_refs", {"chunk_id": chunk_id, "source": source, "ref": ref})
-        for source, ref in placement.refs
-    ]
+        rows += [
+            FactRow("chunk_work_refs", {"chunk_id": chunk_id, "source": source, "ref": ref})
+            for source, ref in placement.refs
+        ]
     rows += [
         FactRow(
             "chunk_dependencies",
@@ -326,21 +334,22 @@ def _status_rows(chunk: Chunk, placement: Placement, timeline: Timeline, usernam
         rows += _waiting_rows(chunk, placement, current, usernames, timeline)
     elif isinstance(chunk, Done) and timeline.ended is not None:
         rows.append(FactRow("delivery_landed", {"chunk_id": chunk_id, "landed_at": timeline.ended}))
-        rows += [
-            FactRow(
-                "work_item_closures",
-                {
-                    "chunk_id": chunk_id,
-                    "source": source,
-                    "ref": ref,
-                    "outcome": "closed",
-                    "reason": None,
-                    "recorded_at": timeline.ended,
-                },
-            )
-            for source, ref in placement.refs
-        ]
+        rows += [_close(chunk_id, source, ref, timeline.ended) for source, ref in placement.refs]
     return rows
+
+
+def _close(chunk_id: str, source: str, ref: str, at: datetime) -> FactRow:
+    """A forge issue's closure outcome, written directly; a hub item gets a pending intent, which the hub's close drain
+    takes up to close the item and record the closure itself."""
+    if source == HUB_SOURCE:
+        return FactRow(
+            "close_intents",
+            {"chunk_id": chunk_id, "source": source, "ref": ref, "enqueued_at": at, "retired_at": None},
+        )
+    return FactRow(
+        "work_item_closures",
+        {"chunk_id": chunk_id, "source": source, "ref": ref, "outcome": "closed", "reason": None, "recorded_at": at},
+    )
 
 
 def _waiting_rows(

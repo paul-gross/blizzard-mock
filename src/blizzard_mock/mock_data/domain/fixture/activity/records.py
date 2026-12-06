@@ -13,13 +13,16 @@ from .handler import WorkRef
 from .rows import Placement, compose_chunk_rows
 
 KIND = "chunk"
+#: The actions that record a chunk; ``create`` and ``adopt-write`` also write its rows.
+_WRITES = frozenset({"create", "adopt", "adopt-write"})
+_ROWS = frozenset({"create", "adopt-write"})
 
 
 def _work(
     intentions: Sequence[Intention], tenant: str, ledger: Mapping[tuple[str, str, str, str], LedgerEntry]
 ) -> Iterator[tuple[Intention, LedgerEntry | None]]:
     for item in intentions:
-        if item.kind != KIND or item.action not in {"create", "adopt"}:
+        if item.kind != KIND or item.action not in _WRITES:
             continue
         previous = ledger.get((tenant, KIND, item.key, "hub"))
         if previous is not None and previous.state == "done":
@@ -50,9 +53,9 @@ class ActivityRecords:
     ) -> tuple[EntropyNeed, ...]:
         needs: list[EntropyNeed] = []
         for item, _ in _work(intentions, tenant, ledger):
-            if item.action != "create":
+            if item.action not in _ROWS:
                 continue
-            prefix = "" if item.context.get("id") else CHUNK_PREFIX
+            prefix = "" if item.context.get("id") or item.action == "adopt-write" else CHUNK_PREFIX
             token = _record(item).runner is not None
             if prefix or token:
                 needs.append(EntropyNeed(KIND, item.key, prefix, token))
@@ -66,7 +69,7 @@ class ActivityRecords:
     ) -> StoreBatch:
         timestamp = inputs.instant.isoformat()
         work = list(_work(intentions, inputs.tenant, ledger))
-        ids = {item.key: str(item.context.get("id") or inputs.identities[(KIND, item.key)]) for item, _ in work}
+        ids = {item.key: self._id(item, inputs) for item, _ in work}
         rows: list[FactRow] = []
         entries: list[LedgerEntry] = []
         for item, previous in work:
@@ -82,11 +85,21 @@ class ActivityRecords:
                     previous.created_at if previous else timestamp,
                 )
             )
-            if item.action != "create":
+            if item.action not in _ROWS:
                 continue
             anchor = datetime.fromisoformat(previous.created_at) if previous else inputs.instant
             rows += self._rows(item, ids, ledger, inputs, anchor)
         return StoreBatch(rows, entries)
+
+    @staticmethod
+    def _id(item: Intention, inputs: StoreInputs) -> str:
+        """The chunk's id: the one reserved or held, the hub's for the hub item it adopts, else the one minted."""
+        found = item.context.get("id")
+        if not found and "hub_item" in item.context:
+            found = inputs.hub_item_chunks.get(str(item.context["hub_item"]))
+            if not found:
+                raise ValueError(f"the hub minted no chunk for hub item {item.context['hub_item']}")
+        return str(found or inputs.identities[(KIND, item.key)])
 
     def _rows(
         self,
@@ -103,7 +116,8 @@ class ActivityRecords:
         if structure is None:
             raise ValueError(f"the hub holds no graph {graph}")
         project_id = _hub_id(inputs, "project", project)
-        sources = [(_hub_id(inputs, "source", ref.source), ref) for ref in cast(Sequence[WorkRef], context["work"])]
+        work = cast(Sequence[WorkRef], context["work"])
+        sources = [(_source_id(inputs, ref), ref) for ref in work]
         refs = [(source, _number(inputs, ref)) for source, ref in sources]
 
         def runner_id(key: str | None) -> str | None:
@@ -133,6 +147,7 @@ class ActivityRecords:
             token_hash=inputs.token_hashes.get((KIND, item.key)),
             project_created=inputs.project_created.get(project_id),
             source_linked=inputs.source_links.get((project_id, sources[0][0])) if sources else None,
+            adopted=item.action == "adopt-write",
         )
         return compose_chunk_rows(
             chunk,
@@ -151,7 +166,16 @@ def _hub_id(inputs: StoreInputs, kind: str, key: str) -> str:
     return found
 
 
+def _source_id(inputs: StoreInputs, ref: WorkRef) -> str:
+    return ref.source if ref.kind == "hub_item" else _hub_id(inputs, "source", ref.source)
+
+
 def _number(inputs: StoreInputs, ref: WorkRef) -> str:
+    if ref.kind == "hub_item":
+        found = inputs.hub_item_refs.get(ref.key)
+        if found is None:
+            raise ValueError(f"no ref for hub item {ref.key}")
+        return found
     ledger_id = inputs.issue_ids.get(ref.key)
     if ledger_id is None:
         raise ValueError(f"no forge number for issue {ref.key}")

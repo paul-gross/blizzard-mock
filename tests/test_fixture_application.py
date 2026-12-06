@@ -1191,6 +1191,11 @@ def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_ins
             self, table: str, column: str, keys: Collection[str], required: set[str]
         ) -> list[Mapping[str, object]]:
             reads.append((table, column, set(keys)))
+            if table == "chunk_work_refs":
+                return [
+                    {"chunk_id": "ch_fresh", "source": "hub", "ref": "7"},
+                    {"chunk_id": "ch_kept", "source": "gh", "ref": "1"},
+                ]
             if table == "projects":
                 return [{"project_id": "pj", "created_at": created}]
             return [
@@ -1253,9 +1258,14 @@ def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_ins
 
     assert inputs.issue_ids == {"old": "o/r#4", "new": "o/r#6"}
     assert inputs.hub_item_chunks == {"kept": "ch_kept", "fresh": "ch_fresh"}
+    assert inputs.hub_item_refs == {"fresh": "7"}
     assert inputs.graphs == {"gated": structure}
     assert asked == [frozenset({"gated"})]
     assert inputs.hub_ids == {("project", "default"): "pj", ("source", "gh"): "ws", ("urgency", "standard"): "ug"}
     assert inputs.project_created == {"pj": created}
     assert inputs.source_links == {("pj", "ws"): linked}
-    assert [read[:2] for read in reads] == [("projects", "project_id"), ("project_source_link_facts", "project_id")]
+    assert [read[:2] for read in reads] == [
+        ("chunk_work_refs", "chunk_id"),
+        ("projects", "project_id"),
+        ("project_source_link_facts", "project_id"),
+    ]

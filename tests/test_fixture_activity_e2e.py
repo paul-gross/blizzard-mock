@@ -8,10 +8,15 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx2 as httpx
 import pytest
 
-from tests.support.fixture_apply_environment import FixtureApplyEnvironment, provisioned_target
-from tests.test_fixture_apply_e2e import MOCK, command, get, person, report
+from tests.support.fixture_apply_environment import (
+    FixtureApplyEnvironment,
+    persistence_failure_driver,
+    provisioned_target,
+)
+from tests.test_fixture_apply_e2e import MOCK, command, get, observed_apply, person, report
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
 
@@ -126,7 +131,7 @@ EXPECTED = {
 }
 
 
-def test_activity_reads_back_in_each_status_and_a_second_apply_is_refused_until_held_chunks_compare(
+def test_activity_reads_back_in_each_status_and_a_second_apply_writes_nothing(
     target: FixtureApplyEnvironment,
 ) -> None:
     directory = world(target)
@@ -145,8 +150,31 @@ def test_activity_reads_back_in_each_status_and_a_second_apply_is_refused_until_
     assert chunks(target, tenant)["toy-api#2"]["status"] == "ready"
     held = invariants(target)
     assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
-    again = command(target, "apply", directory, "--tenant", TENANT)
-    assert again.returncode == 2 and "comparing a held chunk is not yet applied" in again.stderr, again.stderr
+    writes = target.scratch / "observed-writes.log"
+    writes.write_text("")
+    again = report(observed_apply(target, directory, writes, "--tenant", TENANT))
+    assert not any(again["created"].values()) and again["unreconciled"] == [], again
+    assert writes.read_text() == ""
+    detail = get(target, f"/api/chunks/{found['toy-api#8']['chunk_id']}", tenant)
+    assert (detail["status"], detail["route"], [h["to_node_name"] for h in detail["history"]]) == (
+        "done",
+        None,
+        ["signoff", "deliver", None],
+    )
+    assert found["toy-api#8"]["runner_name"] is None
+    stopped = get(target, f"/api/chunks/{found['toy-api#7']['chunk_id']}", tenant)
+    assert (stopped["status"], stopped["terminal"], stopped["route"]) == ("stopped", True, None)
+    item = get(target, f"/api/chunks/{found['toy-api#3']['chunk_id']}/work-items", tenant)["items"][0]
+    assert (item["title"], item["body"]) == ("Work 3", "Body of 3.")
+    unreconciled = ACTIVITY.replace("{key: nr, work: [w1], status: not_ready}", "{key: nr, work: [w1], status: ready}")
+    (directory / "activity.yaml").write_text(unreconciled)
+    writes.write_text("")
+    differing = report(observed_apply(target, directory, writes, "--tenant", TENANT), 3)
+    assert [(d["kind"], d["key"], d["field"], d["env"], d["fixture"]) for d in differing["unreconciled"]] == [
+        ("chunk", "nr", "status", "not_ready", "ready")
+    ]
+    assert writes.read_text() == ""
+    assert chunks(target, tenant)["toy-api#1"]["status"] == "not_ready"
 
 
 def test_a_refusal_is_made_at_its_line_before_any_write(target: FixtureApplyEnvironment) -> None:
@@ -162,3 +190,158 @@ def test_a_refusal_is_made_at_its_line_before_any_write(target: FixtureApplyEnvi
     (directory / "activity.yaml").write_text(later)
     unapplied = command(target, "apply", directory, "--tenant", TENANT)
     assert unapplied.returncode == 2 and "runner self is not yet applied" in unapplied.stderr, unapplied.stderr
+
+
+HUB_BACKLOG = """\
+fixture: 1
+kind: backlog
+name: hub
+hub_items:
+  - {key: hi-ready, project: default, source: hub, title: 'Hub ready', body: 'A hub item.'}
+  - {key: hi-done, project: default, source: hub, title: 'Hub done', body: 'Another hub item.'}
+"""
+
+HUB_ACTIVITY = """\
+fixture: 1
+kind: activity
+name: hub
+defaults: {graph: default-delivery}
+chunks:
+  - {key: hub-ready, work: [hi-ready], status: ready}
+  - {key: hub-done, work: [hi-done], status: done, runner: box}
+"""
+
+
+def hub_world(target: FixtureApplyEnvironment) -> Path:
+    directory = world(target)
+    (directory / "activity.yaml").unlink()
+    (directory / "hub-backlog.yaml").write_text(HUB_BACKLOG)
+    (directory / "hub.yaml").write_text(HUB_ACTIVITY)
+    return directory
+
+
+def tenant_of(target: FixtureApplyEnvironment) -> str:
+    return next(row["tenant_id"] for row in get(target, "/api/admin/tenants") if row["name"] == TENANT)
+
+
+def hub_chunks(target: FixtureApplyEnvironment, tenant: str) -> dict[str, dict[str, Any]]:
+    rows = get(target, "/api/chunks", tenant)["chunks"]
+    return {row["work_refs"][0]["label"]: row for row in rows if row["work_refs"][0]["label"].startswith("hub")}
+
+
+def settled(target: FixtureApplyEnvironment, tenant: str) -> list[tuple[str, str]]:
+    """Each hub item chunk's status and, for the done one, how its item reads once the hub has drained its close."""
+    found = hub_chunks(target, tenant)
+    assert len(found) == 2, found
+    done = next(row for row in found.values() if row["status"] == "done")
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        item = get(target, f"/api/work-sources/hub/items/{done['work_refs'][0]['ref']}", tenant)
+        if item["closed_at"] is not None:
+            return sorted((row["status"], item["closure"] if row is done else "-") for row in found.values())
+        time.sleep(1)
+    raise AssertionError("the hub never closed the done chunk's item")
+
+
+def test_a_chunk_adopts_its_hub_items_chunk_and_the_hub_closes_a_done_ones_item(
+    target: FixtureApplyEnvironment,
+) -> None:
+    directory = hub_world(target)
+    applied = report(command(target, "apply", directory, "--tenant", TENANT))
+    assert applied["created"]["chunk"] == 2
+    assert applied["created"]["hub_item"] == 2
+    tenant = tenant_of(target)
+    assert settled(target, tenant) == [("done", "delivered"), ("ready", "-")]
+    held = invariants(target)
+    assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
+    writes = target.scratch / "observed-writes.log"
+    writes.write_text("")
+    again = report(observed_apply(target, directory, writes, "--tenant", TENANT))
+    assert not any(again["created"].values()) and again["unreconciled"] == []
+    assert writes.read_text() == ""
+    assert len(hub_chunks(target, tenant)) == 2
+
+
+@pytest.mark.parametrize("boundary", ["after_pending", "after_store_commit"])
+def test_an_apply_stopped_around_the_store_commit_finishes_a_hub_items_chunk_on_rerun(
+    target: FixtureApplyEnvironment, boundary: str
+) -> None:
+    directory = hub_world(target)
+    failed = subprocess.run(
+        [
+            str(MOCK / ".venv/bin/python"),
+            "-c",
+            persistence_failure_driver(boundary),
+            "fixture",
+            "apply",
+            str(directory),
+            "--env",
+            "work",
+            "--report",
+            "json",
+            "--tenant",
+            TENANT,
+        ],
+        cwd=target.layout.workspace,
+        env=target.env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert failed.returncode == 4, (failed.stdout, failed.stderr)
+    tenant = tenant_of(target)
+    assert len(hub_chunks(target, tenant)) == 2
+    finished = report(command(target, "apply", directory, "--tenant", TENANT))
+    assert finished["unreconciled"] == []
+    assert settled(target, tenant) == [("done", "delivered"), ("ready", "-")]
+    assert len(hub_chunks(target, tenant)) == 2
+    held = invariants(target)
+    assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
+
+
+def test_a_hub_items_chunk_a_person_moved_first_is_unreconciled_and_left_alone(
+    target: FixtureApplyEnvironment,
+) -> None:
+    directory = hub_world(target)
+    (directory / "hub.yaml").rename(target.scratch / "hub.yaml")
+    report(command(target, "apply", directory, "--tenant", TENANT))
+    tenant = tenant_of(target)
+    minted = hub_chunks(target, tenant)
+    assert {row["status"] for row in minted.values()} == {"not_ready"}
+    moved = max(minted.values(), key=lambda row: int(row["work_refs"][0]["ref"]))
+    response = httpx.post(
+        target.env["BZ_HUB_URL"] + f"/api/chunks/{moved['chunk_id']}/promote",
+        headers={"X-Blizzard-Tenant": tenant},
+        trust_env=False,
+    )
+    assert response.status_code == 202, response.text
+    (target.scratch / "hub.yaml").rename(directory / "hub.yaml")
+    differing = report(command(target, "apply", directory, "--tenant", TENANT), 3)
+    assert [(d["key"], d["field"], d["env"], d["fixture"]) for d in differing["unreconciled"]] == [
+        ("hub-done", "status", "ready", "done"),
+        ("hub-done", "runner", None, "box"),
+    ]
+    now = {row["chunk_id"]: row["status"] for row in hub_chunks(target, tenant).values()}
+    assert now[moved["chunk_id"]] == "ready"
+    assert sorted(now.values()) == ["ready", "ready"]
+
+
+def test_earlier_applies_resolve_and_two_prefixes_give_two_worlds(target: FixtureApplyEnvironment) -> None:
+    directory = world(target)
+    held = directory.parent / "held"
+    held.mkdir()
+    (directory / "activity.yaml").rename(held / "activity.yaml")
+    report(command(target, "apply", directory, "--tenant", TENANT))
+    later = report(command(target, "apply", held, "--tenant", TENANT))
+    assert later["created"]["chunk"] == 9
+    tenant = tenant_of(target)
+    assert len(chunks(target, tenant)) == 9
+    (held / "activity.yaml").rename(directory / "activity.yaml")
+    for prefix in ("p1-", "p2-"):
+        copy = report(command(target, "apply", directory, "--tenant", TENANT, "--prefix", prefix))
+        assert copy["created"]["chunk"] == 9 and copy["unreconciled"] == []
+    assert len(get(target, "/api/chunks", tenant)["chunks"]) == 27
+    again = report(command(target, "apply", directory, "--tenant", TENANT, "--prefix", "p1-"))
+    assert not any(again["created"].values())
+    held_ok = invariants(target)
+    assert (held_ok.returncode, held_ok.stdout.strip()) == (0, "invariants hold"), held_ok.stdout + held_ok.stderr

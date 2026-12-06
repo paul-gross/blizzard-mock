@@ -3,11 +3,12 @@ slices' fields refused as not yet applied before any read."""
 
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler, ActivitySnapshot, HeldRunner
+from blizzard_mock.mock_data.domain.fixture.activity.held import HeldChunk
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -56,10 +57,16 @@ class Reader:
         self.probed: list[Mapping[str, str]] = []
         self.states: Mapping[str, str] | None = None
         self.holders: Mapping[tuple[str, str], str] = {}
+        self.chunks: Mapping[str, HeldChunk] = {}
+        self.asked: list[Collection[str]] = []
 
     def snapshot(self, graphs: frozenset[str]) -> ActivitySnapshot:
         self.calls += 1
         return self.value
+
+    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
+        self.asked.append(set(chunk_ids))
+        return {key: value for key, value in self.chunks.items() if key in chunk_ids}
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
         self.probed.append(dict(issues))
@@ -341,23 +348,41 @@ def test_an_issue_two_live_chunks_hold_is_refused_in_the_apply_and_in_the_env() 
     refusal(fixture("  - {key: c, work: [i1], status: ready}\n"), "held by live chunk ch_other", reader)
 
 
-def test_hub_items_are_refused_beside_other_work_and_as_not_yet_adopted() -> None:
-    backlog = (
-        "fixture: 1\nkind: backlog\nname: b\nhub_items: [{key: hi, project: default, source: hub, title: T, body: B}]\n"
-    )
+BACKLOG_HUB_ITEM = (
+    "fixture: 1\nkind: backlog\nname: b\nhub_items: [{key: hi, project: default, source: hub, title: T, body: B}]\n"
+)
+
+
+def test_a_hub_item_is_refused_beside_other_work_and_adopted_alone_on_the_hubs_graph() -> None:
     documents = [
-        document(backlog, "backlog.yaml"),
+        document(BACKLOG_HUB_ITEM, "backlog.yaml"),
         document(fixture("  - {key: c, work: [hi, i1], status: ready}\n")),
     ]
-    handlers: Any = {"activity": ActivityHandler(Reader(world()))}
+    handlers: Any = {
+        "activity": ActivityHandler(
+            Reader(world(graphs={"default-delivery": structure(), "review-gated": structure()}))
+        )
+    }
     with pytest.raises(ApplicationRefusal, match="hub item hi is named beside other work"):
-        _plan_with_backlog(documents, handlers)
-    sole = [documents[0], document(fixture("  - {key: c, work: [hi], status: ready}\n"))]
-    with pytest.raises(ApplicationRefusal, match="adopting a hub item is not yet applied"):
-        _plan_with_backlog(sole, handlers)
+        plan_with_backlog(documents, handlers)
+    sole = [
+        documents[0],
+        document(fixture("  - {key: c, work: [hi], status: not_ready}\n", "defaults: {graph: default-delivery}\n")),
+    ]
+    [item] = plan_with_backlog(sole, handlers).intentions
+    assert (item.action, item.context["hub_item"]) == ("adopt-write", "hi")
+    elsewhere = [documents[0], document(fixture("  - {key: c, work: [hi], status: not_ready}\n"))]
+    with pytest.raises(
+        ApplicationRefusal, match="mints a hub item's chunk on graph default-delivery, not review-gated"
+    ):
+        plan_with_backlog(elsewhere, handlers)
+    other = "defaults: {graph: default-delivery, project: other}\n"
+    wrong = [documents[0], document(fixture("  - {key: c, work: [hi], status: not_ready}\n", other))]
+    with pytest.raises(ApplicationRefusal, match="in project default, not other"):
+        plan_with_backlog(wrong, handlers)
 
 
-def _plan_with_backlog(documents: list[Document], handlers: Any) -> ApplicationPlan:
+def plan_with_backlog(documents: list[Document], handlers: Any) -> ApplicationPlan:
     from blizzard_mock.mock_data.domain.fixture.application import DeclarationView
 
     groups = validate_application(documents[1:], handlers)
@@ -390,3 +415,138 @@ def test_a_graph_definition_reads_as_its_nodes_choices_and_edges() -> None:
         ("signoff/rework", "build"),
     ]
     assert structure_of_definition({"name": "broken"}) is None
+
+
+def held(**changes: Any) -> HeldChunk:
+    """A ready chunk at the entry node, as the hub would leave one."""
+    defaults: dict[str, Any] = {
+        "chunk_id": "ch_1",
+        "graph_id": structure().graph_id,
+        "project_id": "pj",
+        "urgency_id": "ug",
+        "promoted": True,
+        "stopped": False,
+        "completed": False,
+        "paused": False,
+        "escalated": False,
+        "asking": False,
+        "gated": False,
+        "live_route": False,
+        "node_id": None,
+        "runner": None,
+        "touched": True,
+    }
+    return HeldChunk(**{**defaults, **changes})
+
+
+def comparing(
+    chunk: str, state: HeldChunk, *, ledger: Literal["pending", "done"] = "done", **changes: Any
+) -> ApplicationPlan:
+    entry = LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, ledger, NOW.isoformat())
+    reader = Reader(world(chunks={"c": entry}, held=frozenset({"ch_1"}), **changes))
+    reader.chunks = {"ch_1": state}
+    return plan(fixture(chunk), reader)
+
+
+READY = "  - {key: c, work: [i1], status: ready}\n"
+
+
+def test_a_held_chunk_that_reads_as_declared_is_unchanged_and_one_that_reads_otherwise_is_unreconciled() -> None:
+    result = comparing(READY, held())
+    assert [(item.action, item.key) for item in result.intentions] == [("unchanged", "c")]
+    assert result.differences == ()
+    moved = comparing(READY, held(paused=True))
+    assert [item.action for item in moved.intentions] == ["unreconciled"]
+    [difference] = moved.differences
+    assert (difference.key, difference.field, difference.env, difference.fixture) == ("c", "status", "paused", "ready")
+
+
+def test_a_held_chunk_is_compared_on_status_as_the_hub_derives_it_in_its_precedence() -> None:
+    asked = comparing("  - {key: c, work: [i1], status: ready}\n", held(asking=True, paused=True))
+    assert asked.differences[0].env == "waiting_on_human"
+    hubbed = comparing(READY, held(node_id="deliver"))
+    assert hubbed.differences[0].env == "delivering"
+    done = comparing(READY, held(node_id="done", stopped=True))
+    assert done.differences[0].env == "stopped"
+    ended = comparing(READY, held(node_id="done"))
+    assert ended.differences[0].env == "done"
+    resting = comparing(READY, held(promoted=False))
+    assert resting.differences[0].env == "not_ready"
+    running = comparing(READY, held(live_route=True))
+    assert running.differences[0].env == "running"
+
+
+def test_a_held_chunk_is_compared_on_its_declared_node_and_runner() -> None:
+    running = "  - {key: c, work: [i1], status: running, node: build, runner: box}\n"
+    assert comparing(running, held(live_route=True, runner="box")).intentions[0].action == "unchanged"
+    other = comparing(running, held(live_route=True, node_id="signoff", runner="away"))
+    assert [(d.field, d.env, d.fixture) for d in other.differences] == [
+        ("node", "signoff", "build"),
+        ("runner", "away", "box"),
+    ]
+
+
+def test_a_held_chunk_not_declared_with_a_runner_is_not_compared_on_it() -> None:
+    assert comparing(READY, held(runner="box")).intentions[0].action == "unchanged"
+
+
+def test_only_the_ids_of_declared_chunks_the_env_holds_are_read() -> None:
+    entry = LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, "done", NOW.isoformat())
+    other = LedgerEntry("t", "chunk", "z", "hub", "ch_9", None, "done", NOW.isoformat())
+    reader = Reader(world(chunks={"c": entry, "z": other}, held=frozenset({"ch_1", "ch_9"})))
+    reader.chunks = {"ch_1": held()}
+    plan(fixture(READY), reader)
+    assert reader.asked == [{"ch_1"}]
+
+
+def _adopting(
+    state: HeldChunk | None, *, ledger: Literal["pending", "done"] | None, status: str = "not_ready"
+) -> ApplicationPlan:
+    """A chunk adopting hub item ``hi``, whose chunk the hub minted as ``ch_1``."""
+    chunks = (
+        {} if ledger is None else {"c": LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, ledger, NOW.isoformat())}
+    )
+    reader = Reader(
+        world(
+            graphs={"default-delivery": structure()},
+            chunks=chunks,
+            held=frozenset({"ch_1"}) if ledger else frozenset(),
+            hub_items=frozenset({"hi"}),
+            hub_item_chunks={"hi": "ch_1"} if state is not None else {},
+        )
+    )
+    reader.chunks = {} if state is None else {"ch_1": state}
+    text = fixture(f"  - {{key: c, work: [hi], status: {status}}}\n", "defaults: {graph: default-delivery}\n")
+    return plan(text, reader)
+
+
+def test_a_hub_items_chunk_still_as_the_hub_minted_it_gets_its_declared_state_written() -> None:
+    unposted = _adopting(None, ledger=None)
+    assert [(i.action, i.context["id"]) for i in unposted.intentions] == [("adopt-write", None)]
+    minted = _adopting(held(promoted=False, touched=False), ledger=None)
+    assert [(i.action, i.context["id"]) for i in minted.intentions] == [("adopt-write", "ch_1")]
+    reserved = _adopting(held(promoted=False, touched=False), ledger="pending")
+    assert [(i.action, i.context["id"]) for i in reserved.intentions] == [("adopt-write", "ch_1")]
+
+
+def test_a_hub_items_chunk_that_already_matches_is_recorded_and_any_other_is_unreconciled() -> None:
+    matching = _adopting(held(promoted=False), ledger="pending")
+    assert [i.action for i in matching.intentions] == ["adopt"] and matching.differences == ()
+    moved = _adopting(held(), ledger="pending")
+    assert [i.action for i in moved.intentions] == ["unreconciled"]
+    assert [d.field for d in moved.differences] == ["status"]
+    untracked = _adopting(held(paused=True), ledger=None)
+    assert [i.action for i in untracked.intentions] == ["unreconciled"]
+    done = _adopting(held(promoted=False), ledger="done")
+    assert [i.action for i in done.intentions] == ["unchanged"]
+
+
+def test_a_hub_items_chunk_the_store_no_longer_holds_is_refused() -> None:
+    state = None
+    entry = LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, "done", NOW.isoformat())
+    reader = Reader(
+        world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"}), hub_item_chunks={"hi": "ch_1"})
+    )
+    del state, entry
+    with pytest.raises(ApplicationRefusal, match="ch_1 the hub minted for hub item hi is gone"):
+        plan(fixture("  - {key: c, work: [hi], status: not_ready}\n", "defaults: {graph: default-delivery}\n"), reader)
