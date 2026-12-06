@@ -12,6 +12,7 @@ from blizzard_mock.mock_data.internal.fixture_hub import (
     create_tenant,
     list_open_tenants,
     post_hub_item,
+    read_graph_structures,
     read_graphs,
     read_hub,
     read_identity,
@@ -308,3 +309,63 @@ def test_create_tenant_refused_name_is_distinct_refusal() -> None:
 
     with pytest.raises(TenantNameRefused, match="Bad Name"):
         create_tenant("http://localhost:1234", "Bad Name", transport=httpx.MockTransport(handle))
+
+
+def test_graph_structure_reads_the_nodes_choices_and_edges_of_each_named_effective_graph() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-blizzard-tenant"] == "first"
+        if request.url.path == "/api/graphs":
+            return httpx.Response(
+                200,
+                json=[
+                    {"name": "gated", "graph_id": "g_old", "effective": False},
+                    {"name": "gated", "graph_id": "g_new", "effective": True},
+                    {"name": "other", "graph_id": "g_other", "effective": True},
+                ],
+            )
+        assert request.url.path == "/api/graphs/g_new"
+        return httpx.Response(
+            200,
+            json={
+                "entry_node_id": "n1",
+                "nodes": [
+                    {
+                        "node_id": "n1",
+                        "name": "build",
+                        "executor": "runner",
+                        "judged_by": "graph",
+                        "choices": [{"choice_id": "c1", "name": "done"}],
+                    },
+                    {"node_id": "n2", "name": "signoff", "executor": "hub", "judged_by": "human"},
+                ],
+                "edges": [{"from_node_id": "n1", "choice_id": "c1", "to_node_name": "signoff"}],
+            },
+        )
+
+    transport = HTTPObserver(httpx.MockTransport(handle))
+    found = read_graph_structures("http://localhost:1234", "first", {"gated", "missing"}, transport=transport)
+
+    assert transport.requests == [("GET", "/api/graphs"), ("GET", "/api/graphs/g_new")]
+    graph = found["gated"]
+    assert set(found) == {"gated"}
+    assert (graph.graph_id, graph.entry_node_id) == ("g_new", "n1")
+    assert [(node.node_id, node.name, node.executor, node.judged_by) for node in graph.nodes] == [
+        ("n1", "build", "runner", "graph"),
+        ("n2", "signoff", "hub", "human"),
+    ]
+    build = graph.node("build")
+    assert build is not None
+    assert build.choices == (("done", "c1"),)
+    assert [(edge.from_node_id, edge.choice_id, edge.to_node_name) for edge in graph.edges_from("n1")] == [
+        ("n1", "c1", "signoff")
+    ]
+
+
+def test_graph_structure_refuses_a_node_without_an_id() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/graphs":
+            return httpx.Response(200, json=[{"name": "gated", "graph_id": "g", "effective": True}])
+        return httpx.Response(200, json={"entry_node_id": "n1", "nodes": [{"name": "build"}], "edges": []})
+
+    with pytest.raises(HubRefusal):
+        read_graph_structures("http://localhost:1234", "first", {"gated"}, transport=httpx.MockTransport(handle))

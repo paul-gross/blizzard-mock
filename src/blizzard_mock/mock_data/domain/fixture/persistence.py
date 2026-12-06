@@ -1,13 +1,14 @@
 """Fixture store batches and their persistence ports."""
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol
 
 from ..facts import FactRow
 from .application import Intention
+from .graph_structure import GraphStructure
 
 
 @dataclass(frozen=True)
@@ -40,13 +41,24 @@ class EntropyNeed(NamedTuple):
 @dataclass(frozen=True)
 class StoreInputs:
     """A contributor's composing inputs: tenant, apply instant, the answers to its entropy needs (``identities``,
-    ``token_hashes``), and ``hub_ids``, the hub's ids as read after config apply."""
+    ``token_hashes``), and ``hub_ids``, the hub's ids as read after config apply.
+
+    What the write phase learned, for the kinds that name other kinds' records: ``issue_ids`` maps an issue key to its
+    ledger id ``<owner>/<repo>#<number>``, ``hub_item_chunks`` a hub item key to the chunk the hub minted for it,
+    ``graphs`` a graph name to its effective structure, ``project_created`` a project id to its creation instant, and
+    ``source_links`` a (project id, work source id) to the earliest instant the link was set. All are read after
+    ``config apply``."""
 
     tenant: str
     instant: datetime
     identities: Mapping[tuple[str, str], str]
     token_hashes: Mapping[tuple[str, str], str]
     hub_ids: Mapping[tuple[str, str], str]
+    issue_ids: Mapping[str, str] = field(default_factory=dict[str, str])
+    hub_item_chunks: Mapping[str, str] = field(default_factory=dict[str, str])
+    graphs: Mapping[str, GraphStructure] = field(default_factory=dict[str, GraphStructure])
+    project_created: Mapping[str, datetime] = field(default_factory=dict[str, datetime])
+    source_links: Mapping[tuple[str, str], datetime] = field(default_factory=dict[tuple[str, str], datetime])
 
 
 class StoreContributor(Protocol):
@@ -72,6 +84,12 @@ class StoreContributor(Protocol):
 
 class ReadFixtureStore(Protocol):
     def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]: ...
+
+    def query_keyed(
+        self, table: str, column: str, keys: Collection[str], required: set[str]
+    ) -> list[Mapping[str, object]]:
+        """The tenant's rows of ``table`` whose ``column`` is one of ``keys``, one query per batch of keys."""
+        ...
 
     def query_latest_memberships(self) -> list[Mapping[str, object]]: ...
 

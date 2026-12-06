@@ -133,7 +133,7 @@ def test_first_apply_checks_and_writes_each_batch_once_and_a_rerun_only_checks(
         assert len(thread) == 60
     assert {label["name"] for label in client.get(f"/repos/{REPO}/labels").json()} >= {"bug", "triage"}
     assert _forge_rows(tmp_path) == [
-        *(("", "issue", f"issue-{n}", "forge", str(numbers[f"Issue {n}"]), "done") for n in range(3)),
+        *(("", "issue", f"issue-{n}", "forge", f"{REPO}#{numbers[f'Issue {n}']}", "done") for n in range(3)),
         ("", "label", f"{REPO}/bug", "forge", f"{REPO}/bug", "done"),
         ("", "label", f"{REPO}/triage", "forge", f"{REPO}/triage", "done"),
     ]
@@ -172,7 +172,7 @@ def test_an_apply_stopped_after_any_write_finishes_on_rerun_with_whole_threads(
         thread = client.get(f"/repos/{REPO}/issues/{issue['number']}/comments", params={"per_page": 100}).json()
         assert len(thread) == 60
     assert [row[4] for row in _forge_rows(tmp_path) if row[1] == "issue"] == [
-        str(next(issue["number"] for issue in issues if issue["title"] == f"Issue {n}")) for n in range(3)
+        f"{REPO}#{next(issue['number'] for issue in issues if issue['title'] == f'Issue {n}')}" for n in range(3)
     ]
 
 

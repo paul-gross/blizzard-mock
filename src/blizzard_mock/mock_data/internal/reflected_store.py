@@ -12,7 +12,7 @@ from __future__ import annotations
 import importlib
 import random
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from itertools import groupby
 from typing import Any, cast
 
@@ -498,6 +498,29 @@ class ReflectedStore:
             statements[name] = stmt
         with self._engine.connect() as conn:
             return {name: [dict(row) for row in conn.execute(stmt).mappings()] for name, stmt in statements.items()}
+
+    def query_keyed(
+        self, table: str, column: str, keys: Collection[str], required: set[str]
+    ) -> list[Mapping[str, object]]:
+        """Read the tenant's rows of ``table`` whose ``column`` is among ``keys``, one query per parameter batch."""
+        meta = self._reflect()
+        reflected = meta.tables.get(table)
+        if reflected is None:
+            raise SchemaDriftError(f"schema drift: table {table!r} does not exist in the live store — see {GUIDE}")
+        missing = {column, *required} - set(reflected.c.keys())
+        if missing:
+            raise SchemaDriftError(f"schema drift: table {table!r} has no column(s) {sorted(missing)} — see {GUIDE}")
+        tenant_id = self._tenant_for(meta, [table])
+        unique = sorted(set(keys))
+        size = _BATCH_PARAMETER_LIMIT - 1
+        rows: list[Mapping[str, object]] = []
+        with self._engine.connect() as conn:
+            for start in range(0, len(unique), size):
+                stmt = select(reflected).where(reflected.c[column].in_(unique[start : start + size]))
+                if tenant_id is not None and TENANT_COLUMN in reflected.c:
+                    stmt = stmt.where(reflected.c[TENANT_COLUMN] == tenant_id)
+                rows.extend(dict(row) for row in conn.execute(stmt).mappings())
+        return rows
 
     def query_latest_memberships(self) -> list[Mapping[str, object]]:
         """Read only the latest membership fact per user in one tenant."""

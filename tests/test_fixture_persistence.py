@@ -76,6 +76,42 @@ def test_prepared_store_reuses_reflection_and_reads_latest_memberships(tmp_path:
     engine.dispose()
 
 
+def test_keyed_read_takes_one_query_per_key_batch_and_stays_in_its_tenant(tmp_path: Path) -> None:
+    engine = create_seed_engine(f"sqlite:///{tmp_path / 'store.db'}")
+    meta = MetaData()
+    Table("tenants", meta, Column("tenant_id", String, primary_key=True), Column("name", String, nullable=False))
+    leases = Table(
+        "leases",
+        meta,
+        Column("id", Integer, primary_key=True),
+        Column("tenant_id", String, nullable=False),
+        Column("chunk_id", String, nullable=False),
+    )
+    meta.create_all(engine)
+    count = 2000
+    with engine.begin() as conn:
+        conn.execute(
+            meta.tables["tenants"].insert(), [{"tenant_id": "a", "name": "A"}, {"tenant_id": "b", "name": "B"}]
+        )
+        conn.execute(
+            leases.insert(),
+            [{"id": n, "tenant_id": "a", "chunk_id": f"c{n}"} for n in range(count)]
+            + [{"id": count, "tenant_id": "b", "chunk_id": "c0"}],
+        )
+    store = ReflectedStore(engine, tenant="a").prepare()
+    with SQLObserver(engine) as observed:
+        rows = store.query_keyed("leases", "chunk_id", [f"c{n}" for n in range(count)] + ["c0"], set())
+        none = store.query_keyed("leases", "chunk_id", [], set())
+    reads = [sql for sql in observed.statements if "FROM leases" in sql]
+    assert len(rows) == count
+    assert {row["tenant_id"] for row in rows} == {"a"}
+    assert none == []
+    assert len(reads) == 3
+    with pytest.raises(SchemaDriftError):
+        store.query_keyed("leases", "chunk_id", ["c1"], {"absent"})
+    engine.dispose()
+
+
 def test_batch_counter_reservation_rolls_back_and_advances_once(tmp_path: Path) -> None:
     engine = create_seed_engine(f"sqlite:///{tmp_path / 'runner.db'}")
     meta = MetaData()

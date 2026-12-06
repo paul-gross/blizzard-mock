@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol, cast
 
 from ..domain.fixture.application import Intention
-from ..domain.fixture.backlog import FORGE_KINDS, ForgeItem, SeedResult
+from ..domain.fixture.backlog import FORGE_KINDS, ForgeItem, SeedResult, issue_ledger_id
 from .fixture_ledger import ENV_GLOBAL
 
 
@@ -80,5 +80,6 @@ def write_forge_items(intentions: Sequence[Intention], forge: Callable[[], SeedF
                 result = written.get(item.key)
                 if result is None or result.number is None:
                     raise ValueError(f"forge returned no number for issue {item.key}")
-                minted = str(result.number)
+                repo = str(cast(tuple[ForgeItem, ...], item.context["items"])[0]["repo"])
+                minted = issue_ledger_id(repo, result.number)
             record(ENV_GLOBAL, item.kind, item.key, store="forge", minted_id=minted)

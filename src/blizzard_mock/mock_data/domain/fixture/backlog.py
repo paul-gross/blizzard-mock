@@ -217,6 +217,11 @@ def expand_issue(
     return (item, *comments)
 
 
+def issue_ledger_id(repo: str, number: object) -> str:
+    """An issue's ledger id, ``<owner>/<repo>#<number>``: the forge's numbers are per repository."""
+    return f"{repo}#{number}"
+
+
 def _group_key(group: Group) -> str:
     head = group[0]
     if head["op"] == "label":
@@ -414,7 +419,7 @@ class BacklogHandler:
                         declared = len(group) - 1 if name == "comments" else head.get(name)
                         differences.append(Difference(kind, key, name, held, declared))
                     continue
-                minted = key if kind == "label" else str(result.number)
+                minted = key if kind == "label" else issue_ledger_id(str(head["repo"]), result.number)
                 entry = snapshot.ledger.get((kind, key))
                 recorded = entry is not None and entry.state == "done" and entry.minted_id == minted
                 action = "unchanged" if recorded else "adopt"

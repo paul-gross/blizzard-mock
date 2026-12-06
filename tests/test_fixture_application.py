@@ -1,10 +1,11 @@
 """Composition checks use only fenced read ports and parse the whole input."""
 
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -12,13 +13,17 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
-from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Intention
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Document, Intention
 from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
+from blizzard_mock.mock_data.domain.fixture.graph_structure import GraphStructure
+from blizzard_mock.mock_data.domain.fixture.persistence import StoreInputs
 from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
 from blizzard_mock.mock_data.internal.fixture_forge import ForgeRepository
 from blizzard_mock.mock_data.internal.fixture_hub import HubRefusal, HubSnapshot, TenantNameRefused
+from blizzard_mock.mock_data.internal.fixture_ledger import LedgerEntry
+from blizzard_mock.mock_data.internal.fixture_loader import parse_fixture
 
 
 def _env(tmp_path: Path) -> FixtureEnvironment:
@@ -111,6 +116,11 @@ def test_garden_preflight_resolves_adopted_person_for_held_closure(tmp_path: Pat
                 ],
             }
             return {key: data[key] for key in columns}
+
+        def query_keyed(
+            self, table: str, column: str, keys: Collection[str], required: set[str]
+        ) -> list[Mapping[str, object]]:
+            return []
 
         def query_latest_memberships(self) -> list[Mapping[str, object]]:
             return [{"user_id": "user-1", "role": "admin", "set_at": instant, "set_by": "operator"}]
@@ -366,6 +376,11 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
 
         def has_column(self, table: str, column: str) -> bool:
             return True
+
+        def query_keyed(
+            self, table: str, column: str, keys: Collection[str], required: set[str]
+        ) -> list[Mapping[str, object]]:
+            return []
 
         def query_latest_memberships(self) -> list[Mapping[str, object]]:
             return []
@@ -1075,6 +1090,11 @@ class _EmptyStore:
     def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
         return {name: [] for name in columns}
 
+    def query_keyed(
+        self, table: str, column: str, keys: Collection[str], required: set[str]
+    ) -> list[Mapping[str, object]]:
+        return []
+
     def query_latest_memberships(self) -> list[Mapping[str, object]]:
         return []
 
@@ -1159,3 +1179,77 @@ def test_an_unregistered_kind_is_still_refused_before_any_read(tmp_path: Path) -
     with pytest.raises(ApplicationRefusal, match="kind activity is not yet applied"):
         app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
     assert fleet.events == []
+
+
+def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_instants() -> None:
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    linked = datetime(2026, 1, 2, tzinfo=UTC)
+    reads: list[tuple[str, str, set[str]]] = []
+
+    class Reader:
+        def query_keyed(
+            self, table: str, column: str, keys: Collection[str], required: set[str]
+        ) -> list[Mapping[str, object]]:
+            reads.append((table, column, set(keys)))
+            if table == "projects":
+                return [{"project_id": "pj", "created_at": created}]
+            return [
+                {"project_id": "pj", "work_source_id": "ws", "linked": True, "set_at": linked.isoformat()},
+                {"project_id": "pj", "work_source_id": "ws", "linked": True, "set_at": "2026-01-03T00:00:00+00:00"},
+                {"project_id": "pj", "work_source_id": "ws", "linked": False, "set_at": "2025-01-01T00:00:00+00:00"},
+            ]
+
+    structure = GraphStructure("g1", "gated", "n1", (), ())
+    asked: list[frozenset[str]] = []
+
+    def structures(url: str, tenant: str, names: frozenset[str]) -> dict[str, GraphStructure]:
+        asked.append(names)
+        return {"gated": structure}
+
+    def entry(kind: str, key: str, store: str, tenant: str, minted: str) -> LedgerEntry:
+        return LedgerEntry(tenant, kind, key, store, minted, None, "done", created.isoformat())
+
+    ledger = {
+        ("", "issue", "old", "forge"): entry("issue", "old", "forge", "", "o/r#4"),
+        ("", "issue", "bare", "forge"): entry("issue", "bare", "forge", "", "5"),
+        ("t", "hub_item", "kept", "hub"): entry("hub_item", "kept", "hub", "t", "ch_kept"),
+        ("x", "hub_item", "foreign", "hub"): entry("hub_item", "foreign", "hub", "x", "ch_foreign"),
+    }
+    documents = [
+        Document(
+            "a.yaml",
+            parse_fixture(
+                "fixture: 1\nkind: activity\nname: a\ndefaults: {graph: gated}\n"
+                "chunks: [{key: c, work: [old], status: ready}]\n",
+                "a.yaml",
+                {},
+            ),
+        )
+    ]
+    loaded = SimpleNamespace(ledger=ledger, documents=documents, environment=SimpleNamespace(hub_url="http://hub"))
+
+    def open_store(environment: FixtureEnvironment, tenant: str) -> app.ReadStoreAccess:
+        return app.ReadStoreAccess(cast(Any, Reader()), lambda: None)
+
+    collaborators = SimpleNamespace(
+        read_graph_structures=structures,
+        open_store=open_store,
+    )
+    base = StoreInputs("t", created, {}, {}, {("project", "default"): "pj"})
+
+    inputs = app._store_inputs(  # pyright: ignore[reportPrivateUsage]
+        base,
+        cast(Any, loaded),
+        "t",
+        "p-",
+        {("issue", "new"): "o/r#6", ("hub_item", "fresh"): "ch_fresh"},
+        cast(Any, collaborators),
+    )
+
+    assert inputs.issue_ids == {"old": "o/r#4", "new": "o/r#6"}
+    assert inputs.hub_item_chunks == {"kept": "ch_kept", "fresh": "ch_fresh"}
+    assert inputs.graphs == {"gated": structure}
+    assert asked == [frozenset({"gated"})]
+    assert inputs.project_created == {"pj": created}
+    assert inputs.source_links == {("pj", "ws"): linked}
+    assert [read[:2] for read in reads] == [("projects", "project_id"), ("project_source_link_facts", "project_id")]

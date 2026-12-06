@@ -189,7 +189,7 @@ def test_held_items_adopt_unless_recorded_and_differences_name_the_field() -> No
         ("checkout-500", "unreconciled"),
         ("closed-one", "adopt"),
     ]
-    assert result.intentions[3].context == {"batch": 0, "minted_id": "8"}
+    assert result.intentions[3].context == {"batch": 0, "minted_id": "blizzard/toy-api#8"}
     assert result.differences == (
         Difference("issue", "checkout-500", "title", "Other", "Checkout fails"),
         Difference("issue", "checkout-500", "comments", 5, 3),
@@ -198,9 +198,19 @@ def test_held_items_adopt_unless_recorded_and_differences_name_the_field() -> No
 
 def test_recorded_issue_whose_number_moved_is_adopted_again() -> None:
     held = {"closed-one": SeedResult("closed-one", False, 9)}
-    ledger = {("issue", "closed-one"): done("issue", "closed-one", "8")}
+    ledger = {("issue", "closed-one"): done("issue", "closed-one", "blizzard/toy-api#8")}
     result = plan([document(BACKLOG)], Reader(snapshot(ledger), held))
     assert next(item.action for item in result.intentions if item.key == "closed-one") == "adopt"
+
+
+def test_bare_number_issue_row_is_rewritten_once_to_the_repository_qualified_id() -> None:
+    held = {"closed-one": SeedResult("closed-one", False, 8)}
+    old = plan([document(BACKLOG)], Reader(snapshot({("issue", "closed-one"): done("issue", "closed-one", "8")}), held))
+    new_ledger = {("issue", "closed-one"): done("issue", "closed-one", "blizzard/toy-api#8")}
+    new = plan([document(BACKLOG)], Reader(snapshot(new_ledger), held))
+
+    assert next(item for item in old.intentions if item.key == "closed-one").action == "adopt"
+    assert next(item for item in new.intentions if item.key == "closed-one").action == "unchanged"
 
 
 @pytest.mark.parametrize(
