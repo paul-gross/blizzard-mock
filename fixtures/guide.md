@@ -3,7 +3,8 @@
 Fixture documents are YAML data in this checkout, not commands. The library under
 [`env/`](env/) and [`starter/`](starter/) and the [JSON Schema](schema.json) are
 checkout-relative assets; they are not installed as wheel data. Application supports
-shell configuration, people and invitations, not whole-world seeding.
+shell configuration, people and invitations, and backlogs (labels, issues with their
+threads, and hub work items), not whole-world seeding.
 
 ## Check and apply
 
@@ -57,6 +58,36 @@ Shell `invitations` declare `key`, `email`, `role`, `at`, and optionally `expire
 a token hash; the token is never issued. Their keys identify them across retries.
 Prefixing rewrites person keys, usernames and email local parts, and invitation
 keys and email local parts.
+
+## Backlog
+
+A `backlog` fixture applies `labels`, `issues` and `hub_items`. Labels and issues
+go to the mock forge, each issue with its whole comment thread, written or
+generated. A backlog's repository must already exist, from a shell fixture or an
+earlier apply: an issue's `repo` is a repository key of this apply or the env's
+configuration, and an unknown one is refused. An issue's `author`, and each comment's
+author and generated-thread author, is a person key of this apply or an earlier one,
+and the person's username is the forge author; an unknown one is refused. A label
+on an issue must be declared for its repository in this apply or recorded by an
+earlier apply, or the apply is refused at the issue's line before any write.
+
+The forge takes items in batches of at most a fixed number of items, labels first.
+An issue never splits from its comments, so an issue whose own thread exceeds the
+cap travels alone in one request. `check` sends each batch once to read what the
+forge holds; a first `apply` then sends each batch again with only the absent items,
+and a rerun that finds every key sends only the checks. An issue the forge holds with
+a different title, body, labels, author, state or comment count is unreconciled,
+naming the field, and is not written. `--prefix` gives each prefixed apply its own
+copy of every issue, under distinct numbers.
+
+Each `hub_items` entry is posted to the hub's work-source route, one request per
+item, into the declared project. Apply commits the item's ledger row as pending,
+with the next ref the hub will issue, before the POST, and marks it done with the
+minted chunk afterwards. After an interruption, a rerun adopts the work item with
+equal title and body in that project at or after the recorded ref, instead of
+posting again. When more than one work item qualifies, the apply is refused with
+exit status `2`, naming each candidate ref. A held item whose title, body, priority,
+urgency or project differs is unreconciled.
 
 For store records, apply commits chosen identities to the ledger as pending before
 the store batch, commits the batch, then marks those identities done. After an
