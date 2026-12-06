@@ -1126,7 +1126,7 @@ def report_host(
         name=body.name,
         url=body.url,
         redirect_uris=body.redirect_uris,
-        workspaces=[(w.workspace_id, w.env_capacity) for w in body.workspaces],
+        workspaces=[(w.workspace_id, w.env_capacity, w.claim_limit) for w in body.workspaces],
         subscriptions=[DeclaredSubscription(slug=d.slug, name=d.name, provider=d.provider) for d in body.subscriptions],
     )
 

@@ -1745,7 +1745,7 @@ class MockHubService:
 
     @staticmethod
     def _workspace_unreported(host: HostRow, binding: RunnerBinding) -> bool:
-        return binding.workspace_id not in {workspace_id for workspace_id, _ in host.workspaces}
+        return binding.workspace_id not in {workspace_id for workspace_id, _, _ in host.workspaces}
 
     @staticmethod
     def _subscription_unrostered(host: HostRow, subscription: str | None) -> bool:
@@ -1949,7 +1949,7 @@ class MockHubService:
         name: str | None,
         url: str | None,
         redirect_uris: Sequence[str],
-        workspaces: Sequence[tuple[str, int | None]],
+        workspaces: Sequence[tuple[str, int | None, int]],
         subscriptions: Sequence[DeclaredSubscription],
     ) -> HostRecordResponse:
         """Record the calling host's report, replacing what it reported whole, and answer its record. A blank name,

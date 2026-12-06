@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from blizzard_mock.clock import FixedClock
+from blizzard_mock.mock_hub.api.deps import HostWorkspaceBody
 from blizzard_mock.mock_hub.app import create_app
 from blizzard_mock.mock_hub.domain.service import TENANT_HEADER
 from tests.fleet_client import FleetClient
@@ -21,6 +22,12 @@ _REPORT: dict[str, Any] = {
     "workspaces": [{"workspace_id": "w1", "env_capacity": 2}],
     "subscriptions": [{"slug": "claude-max", "name": "Claude Max", "provider": "anthropic"}],
 }
+
+
+def test_workspace_report_reads_old_and_new_claim_limits() -> None:
+    assert HostWorkspaceBody(workspace_id="old").claim_limit == 1
+    assert HostWorkspaceBody(workspace_id="empty", claim_limit=0).claim_limit == 0
+    assert HostWorkspaceBody(workspace_id="multi", claim_limit=3).claim_limit == 3
 
 
 @pytest.fixture

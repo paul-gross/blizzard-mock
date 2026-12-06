@@ -4547,6 +4547,11 @@
     "Workspace": {
       "additionalProperties": false,
       "properties": {
+        "claim_limit": {
+          "default": 1,
+          "title": "Claim Limit",
+          "type": "integer"
+        },
         "env_capacity": {
           "title": "Env Capacity",
           "type": "integer"
