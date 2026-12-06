@@ -1391,21 +1391,25 @@ def test_lever_delay_transcripts_is_scoped_to_its_own_route(client: TestClient) 
     ``/events`` (and everything else) stays fast."""
     import time
 
+    delay_ms = 1000
     chunk_id = _seed(client)
     _claim_and_fence(client, chunk_id)
     # Global, not chunk-scoped (matching `unreachable_transcripts` above): the transcripts
     # route's path carries no `chunks/{id}` segment at all (`chunk_id` lives in each
     # record's own JSON body), so a per-chunk-scoped lever could never match it.
-    client.post("/_levers/delay_transcripts", json={"payload": {"ms": 200}})
+    client.post("/_levers/delay_transcripts", json={"payload": {"ms": delay_ms}})
 
     started = time.monotonic()
     slow = client.post("/api/fleet/transcripts", json={"runner_id": "r1", "records": []})
-    assert time.monotonic() - started >= 0.18
+    assert time.monotonic() - started >= delay_ms / 1000 * 0.9
     assert slow.status_code == 200  # delayed, not failed
 
     started = time.monotonic()
     fast = client.post("/api/fleet/events", json={"runner_id": "r1", "facts": []})
-    assert time.monotonic() - started < 0.1
+    # Bounded by half the delay, not an absolute figure: the delay is wide enough that
+    # a loaded runner's scheduling jitter cannot reach the bound, yet a sleep leaking onto
+    # this route would still exceed it.
+    assert time.monotonic() - started < delay_ms / 1000 / 2
     assert fast.status_code == 200
 
 
