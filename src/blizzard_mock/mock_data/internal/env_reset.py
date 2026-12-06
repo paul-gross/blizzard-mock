@@ -232,7 +232,11 @@ def _read_runner_id(runner_runtime: Path) -> str | None:
 
 
 def _is_registered(environment: FixtureEnvironment, runner_id: str) -> bool:
-    return is_runner_registered(create_seed_engine(_hub_store_url(environment)), runner_id)
+    engine = create_seed_engine(_hub_store_url(environment))
+    try:
+        return is_runner_registered(engine, runner_id)
+    finally:
+        engine.dispose()
 
 
 def _collaborators() -> Collaborators:
