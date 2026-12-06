@@ -1,7 +1,19 @@
+import json
+
 import httpx2 as httpx
 import pytest
 
-from blizzard_mock.mock_data.internal.fixture_hub import GraphSync, HubRefusal, read_hub, sync_graphs
+from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
+from blizzard_mock.mock_data.internal.fixture_hub import (
+    GraphSync,
+    HubRefusal,
+    TenantNameRefused,
+    create_tenant,
+    list_open_tenants,
+    read_hub,
+    read_identity,
+    sync_graphs,
+)
 
 
 def _identity() -> dict[str, object]:
@@ -9,8 +21,9 @@ def _identity() -> dict[str, object]:
         "hub_admin": True,
         "permissions": [],
         "tenants": [
-            {"tenant_id": "first", "permissions": ["config:edit", "graph:edit", "chunk:control"]},
-            {"tenant_id": "second", "permissions": []},
+            {"tenant_id": "first", "name": "one", "permissions": ["config:edit", "graph:edit", "chunk:control"]},
+            {"tenant_id": "second", "name": "two", "permissions": []},
+            {"tenant_id": "third", "name": "three", "permissions": ["config:edit", "graph:edit", "chunk:control"]},
         ],
     }
 
@@ -28,7 +41,7 @@ def test_reads_ordered_tenant_and_actual_inventory() -> None:
         }
         return httpx.Response(200, json=responses[request.url.path])
 
-    result = read_hub("http://localhost:1234", transport=httpx.MockTransport(handle))
+    result = read_hub("http://localhost:1234", "first", transport=httpx.MockTransport(handle))
     assert result.tenant_id == "first"
     assert result.credentials == [{"slug": "stored"}]
     assert result.secrets == {"token": False}
@@ -60,7 +73,7 @@ def test_refuses_identity_before_scoped_reads(identity: dict[str, object]) -> No
         return httpx.Response(200, json=identity)
 
     with pytest.raises(HubRefusal):
-        read_hub("http://localhost:1234", transport=httpx.MockTransport(handle))
+        read_hub("http://localhost:1234", "first", transport=httpx.MockTransport(handle))
     assert paths == ["/api/me"]
 
 
@@ -72,7 +85,7 @@ def test_redirect_is_not_followed() -> None:
         return httpx.Response(302, headers={"location": "http://elsewhere/unsafe"})
 
     with pytest.raises(HubRefusal, match="HTTP 302"):
-        read_hub("http://localhost:1234", transport=httpx.MockTransport(handle))
+        read_hub("http://localhost:1234", "first", transport=httpx.MockTransport(handle))
     assert paths == ["/api/me"]
 
 
@@ -135,3 +148,93 @@ def test_sync_graphs_posts_untenanted_and_names_each_failed_graph() -> None:
 def test_sync_graphs_refuses_a_failed_or_malformed_reply(response: httpx.Response) -> None:
     with pytest.raises(HubRefusal):
         sync_graphs("http://localhost:1234", transport=httpx.MockTransport(lambda _request: response))
+
+
+def _scoped(identity: dict[str, object]) -> tuple[list[httpx.Request], httpx.MockTransport]:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        responses: dict[str, object] = {
+            "/api/me": identity,
+            "/api/config/export": {"version": 3},
+            "/api/credentials": {"credentials": []},
+            "/api/secrets": [],
+        }
+        return httpx.Response(200, json=responses[request.url.path])
+
+    return requests, httpx.MockTransport(handle)
+
+
+def test_reads_selected_tenant_rather_than_first() -> None:
+    requests, transport = _scoped(_identity())
+
+    result = read_hub("http://localhost:1234", "third", transport=transport)
+
+    assert result.tenant_id == "third"
+    assert [r.url.path for r in requests] == ["/api/me", "/api/config/export", "/api/credentials", "/api/secrets"]
+    assert "x-blizzard-tenant" not in requests[0].headers
+    assert all(r.headers["x-blizzard-tenant"] == "third" for r in requests[1:])
+
+
+@pytest.mark.parametrize("tenant_id", ["second", "absent"])
+def test_refuses_selected_tenant_unlisted_or_without_permissions(tenant_id: str) -> None:
+    requests, transport = _scoped(_identity())
+
+    with pytest.raises(HubRefusal, match="selected tenant"):
+        read_hub("http://localhost:1234", tenant_id, transport=transport)
+    assert [r.url.path for r in requests] == ["/api/me"]
+
+
+def test_read_identity_lists_tenants_in_order_without_tenant_header() -> None:
+    requests, transport = _scoped(_identity())
+
+    assert read_identity("http://localhost:1234", transport=transport) == [
+        TenantRecord("first", "one"),
+        TenantRecord("second", "two"),
+        TenantRecord("third", "three"),
+    ]
+    assert [r.url.path for r in requests] == ["/api/me"]
+    assert "x-blizzard-tenant" not in requests[0].headers
+
+
+def test_list_open_tenants_drops_closed_without_tenant_header() -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json=[
+                {"tenant_id": "t_1", "name": "one", "state": "open"},
+                {"tenant_id": "t_2", "name": "two", "state": "closed"},
+                {"tenant_id": "t_3", "name": "three", "state": "open"},
+            ],
+        )
+
+    tenants = list_open_tenants("http://localhost:1234", transport=httpx.MockTransport(handle))
+
+    assert tenants == [TenantRecord("t_1", "one"), TenantRecord("t_3", "three")]
+    assert [(r.method, r.url.path) for r in requests] == [("GET", "/api/admin/tenants")]
+    assert "x-blizzard-tenant" not in requests[0].headers
+
+
+def test_create_tenant_posts_name_without_tenant_header() -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201, json={"tenant_id": "t_new", "name": "fresh", "state": "open"})
+
+    assert create_tenant("http://localhost:1234", "fresh", transport=httpx.MockTransport(handle)) == "t_new"
+    assert [(r.method, r.url.path) for r in requests] == [("POST", "/api/admin/tenants")]
+    assert json.loads(requests[0].content) == {"name": "fresh"}
+    assert "x-blizzard-tenant" not in requests[0].headers
+
+
+def test_create_tenant_refused_name_is_distinct_refusal() -> None:
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": "bad name"})
+
+    with pytest.raises(TenantNameRefused, match="Bad Name"):
+        create_tenant("http://localhost:1234", "Bad Name", transport=httpx.MockTransport(handle))

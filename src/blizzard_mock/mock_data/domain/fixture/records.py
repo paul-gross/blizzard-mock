@@ -11,13 +11,14 @@ from .time import resolve_invitation_time
 
 def _work(
     intentions: Sequence[Intention],
-    ledger: Mapping[tuple[str, str, str], LedgerEntry],
+    tenant: str,
+    ledger: Mapping[tuple[str, str, str, str], LedgerEntry],
 ) -> Iterator[tuple[Intention, LedgerEntry | None]]:
     for item in intentions:
         repair = item.kind == "person" and item.action == "unchanged" and item.context.get("membership_missing")
         if (item.kind not in {"person", "invitation"} or item.action in {"unchanged", "unreconciled"}) and not repair:
             continue
-        previous = ledger.get((item.kind, item.key, "hub"))
+        previous = ledger.get((tenant, item.kind, item.key, "hub"))
         if item.action == "create" and previous is not None and previous.state == "done":
             previous = None
         yield item, previous
@@ -25,10 +26,11 @@ def _work(
 
 def entropy_requests(
     intentions: Sequence[Intention],
-    ledger: Mapping[tuple[str, str, str], LedgerEntry],
+    tenant: str,
+    ledger: Mapping[tuple[str, str, str, str], LedgerEntry],
 ) -> tuple[tuple[str, str, str, bool], ...]:
     requests: list[tuple[str, str, str, bool]] = []
-    for item, previous in _work(intentions, ledger):
+    for item, previous in _work(intentions, tenant, ledger):
         needs_id = not item.context.get("id") and not (previous and previous.minted_id)
         if needs_id or (item.kind == "invitation" and item.action == "create"):
             requests.append(
@@ -44,7 +46,7 @@ def entropy_requests(
 
 def compose_store_batch(
     intentions: Sequence[Intention],
-    ledger: Mapping[tuple[str, str, str], LedgerEntry],
+    ledger: Mapping[tuple[str, str, str, str], LedgerEntry],
     tenant: str,
     instant: datetime,
     identities: Mapping[tuple[str, str], str],
@@ -53,12 +55,19 @@ def compose_store_batch(
     timestamp = instant.isoformat()
     rows: list[FactRow] = []
     entries: list[LedgerEntry] = []
-    for item, previous in _work(intentions, ledger):
+    for item, previous in _work(intentions, tenant, ledger):
         identity = str(
             item.context.get("id") or (previous.minted_id if previous else "") or identities[(item.kind, item.key)]
         )
         entry = LedgerEntry(
-            item.kind, item.key, "hub", identity, None, "pending", previous.created_at if previous else timestamp
+            tenant,
+            item.kind,
+            item.key,
+            "hub",
+            identity,
+            None,
+            "pending",
+            previous.created_at if previous else timestamp,
         )
         entries.append(entry)
         if item.kind == "person":

@@ -67,10 +67,10 @@ def _restore_presence(original: object, rewritten: object) -> None:
             _restore_presence(before, after)
 
 
-def plan_application(
+def validate_application(
     documents: Sequence[Document], handlers: Mapping[str, KindHandler], prefix: str = ""
-) -> ApplicationPlan:
-    """Validate all kinds before invoking any handler; handlers have read-only ports."""
+) -> dict[str, list[Document]]:
+    """Refuse an unsupported kind or an invalid document without reading anything; the prefixed documents by kind."""
     ordered = sorted(documents, key=lambda document: KIND_ORDER.index(document.fixture.kind))
     for document in ordered:
         if document.fixture.kind not in handlers:
@@ -87,6 +87,14 @@ def plan_application(
         groups.setdefault(document.fixture.kind, []).append(document)
     for kind, group in groups.items():
         handlers[kind].validate(group)
+    return groups
+
+
+def plan_application(
+    documents: Sequence[Document], handlers: Mapping[str, KindHandler], prefix: str = ""
+) -> ApplicationPlan:
+    """Validate all kinds before invoking any handler; handlers have read-only ports."""
+    groups = validate_application(documents, handlers, prefix)
     plans = [handlers[kind].plan(group, prefix) for kind, group in groups.items()]
     return ApplicationPlan(
         tuple(intention for plan in plans for intention in plan.intentions),

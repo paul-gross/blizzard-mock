@@ -9,6 +9,7 @@ from click.testing import CliRunner
 
 from blizzard_mock.mock_data.cli import cli
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, Difference, Intention
+from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
 from blizzard_mock.mock_data.internal.fixture_hub import HubSnapshot
@@ -73,6 +74,10 @@ def test_report_excludes_conflicted_adoption_but_counts_distinct_forge(
     assert first_report["unreconciled"] == second_report["unreconciled"]
 
 
+def _identity(_url: str) -> list[TenantRecord]:
+    return [TenantRecord("t", "")]
+
+
 def test_malformed_ledger_is_safe_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "fixture.yaml"
     path.write_text("fixture: 1\nkind: shell\nname: test\n")
@@ -93,6 +98,7 @@ def test_malformed_ledger_is_safe_refusal(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(app, "workspace_root", workspace)
     monkeypatch.setattr(app, "resolve_environment", resolve)
+    monkeypatch.setattr(app, "read_identity", _identity)
     monkeypatch.setattr(app, "read_hub", read)
     result = CliRunner().invoke(cli, ["fixture", "check", str(path), "--env", "test"])
     assert result.exit_code == 2

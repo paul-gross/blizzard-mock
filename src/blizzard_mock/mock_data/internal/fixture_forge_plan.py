@@ -4,15 +4,18 @@ from collections.abc import Callable, Mapping
 
 from ..domain.fixture.application import ApplicationPlan, Intention
 from .fixture_forge import ForgeRepository
-from .fixture_ledger import LedgerEntry
+from .fixture_ledger import ENV_GLOBAL, LedgerEntry, LedgerKey
 
 
 def plan_forge_repositories(
     plan: ApplicationPlan,
     lookup: Callable[[str, str], ForgeRepository | None],
-    ledger: Mapping[tuple[str, str, str], LedgerEntry],
+    ledger: Mapping[LedgerKey, LedgerEntry],
 ) -> tuple[ApplicationPlan, tuple[tuple[Intention, bool, bool], ...]]:
-    """Plan forge effects independently of the corresponding hub intentions."""
+    """Plan forge effects independently of the corresponding hub intentions.
+
+    The mock forge is shared by every tenant, so its rows are read under no tenant.
+    """
     intentions: list[Intention] = []
     repositories: list[tuple[Intention, bool, bool]] = []
     blocked = {item.key for item in plan.intentions if item.kind == "repository" and item.action == "unreconciled"}
@@ -21,7 +24,7 @@ def plan_forge_repositories(
         if item.kind != "repository" or item.key in blocked:
             continue
         found = lookup(str(item.context["owner"]), str(item.context["repo"]))
-        entry = ledger.get(("repository", item.key, "forge"))
+        entry = ledger.get((ENV_GLOBAL, "repository", item.key, "forge"))
         acknowledged = (
             entry is not None and entry.state == "done" and found is not None and entry.minted_id == found.full_name
         )

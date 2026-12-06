@@ -10,6 +10,7 @@ from ..facts import FactRow
 
 @dataclass(frozen=True)
 class LedgerEntry:
+    tenant_id: str
     kind: str
     key: str
     store: str
@@ -40,7 +41,7 @@ class WriteFixtureStore(Protocol):
 
 
 class ReadFixtureLedger(Protocol):
-    def __call__(self, hub_runtime: Path) -> dict[tuple[str, str, str], LedgerEntry]: ...
+    def __call__(self, hub_runtime: Path, legacy_tenant: str) -> dict[tuple[str, str, str, str], LedgerEntry]: ...
 
 
 class WriteFixtureLedger(Protocol):

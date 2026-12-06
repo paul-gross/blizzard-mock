@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, cast
@@ -17,18 +17,36 @@ from sqlalchemy.exc import SQLAlchemyError
 from blizzard_mock.clock import SystemClock
 
 from ..domain.facts import FactRow
-from ..domain.fixture.application import ApplicationPlan, ApplicationRefusal, Document, Intention, plan_application
+from ..domain.fixture.application import (
+    ApplicationPlan,
+    ApplicationRefusal,
+    Document,
+    Intention,
+    plan_application,
+    validate_application,
+)
 from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
 from ..domain.fixture.records import compose_store_batch, entropy_requests
 from ..domain.fixture.shell import ShellHandler, ShellSnapshot
+from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant_snapshot, select_tenant
 from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
 from .fixture_forge_plan import plan_forge_repositories
-from .fixture_hub import HubRefusal, HubSnapshot, read_hub, read_hub_ids, write_hub
-from .fixture_ledger import LedgerEntry, acknowledge, read_ledger
+from .fixture_hub import (
+    HubRefusal,
+    HubSnapshot,
+    TenantNameRefused,
+    create_tenant,
+    list_open_tenants,
+    read_hub,
+    read_hub_ids,
+    read_identity,
+    write_hub,
+)
+from .fixture_ledger import ENV_GLOBAL, LedgerEntry, LedgerKey, acknowledge, migrate_ledger, read_ledger
 from .fixture_loader import FixtureRefusal, parse_fixture
 from .fixture_locations import fixture_locations
 from .fixture_persistence import write_fixture_batch
@@ -45,8 +63,19 @@ class Forge(ReadForge, Protocol):
 
 class Acknowledge(Protocol):
     def __call__(
-        self, hub_runtime: Path, kind: str, key: str, created_at: str, store: str = "hub", *, minted_id: str
+        self,
+        hub_runtime: Path,
+        tenant_id: str,
+        kind: str,
+        key: str,
+        created_at: str,
+        store: str = "hub",
+        *,
+        minted_id: str,
     ) -> None: ...
+
+
+Ledger = dict[LedgerKey, LedgerEntry]
 
 
 @dataclass(frozen=True)
@@ -124,9 +153,11 @@ def _open_write_store(environment: FixtureEnvironment, tenant: str) -> StoreAcce
 @dataclass(frozen=True)
 class ReadCollaborators:
     resolve_environment: Callable[[str, Path], FixtureEnvironment]
-    read_hub: Callable[[str], HubSnapshot]
+    read_identity: Callable[[str], list[TenantRecord]]
+    list_tenants: Callable[[str], list[TenantRecord]]
+    read_hub: Callable[[str, str], HubSnapshot]
     read_hub_ids: Callable[[str, str, set[str]], dict[tuple[str, str], str]]
-    read_ledger: Callable[[Path], dict[tuple[str, str, str], LedgerEntry]]
+    read_ledger: Callable[[Path, str], Ledger]
     forge: Callable[[FixtureEnvironment, str], ReadForge]
     open_store: Callable[[FixtureEnvironment, str], ReadStoreAccess] = _open_read_store
 
@@ -134,10 +165,14 @@ class ReadCollaborators:
 @dataclass(frozen=True)
 class Collaborators:
     resolve_environment: Callable[[str, Path], FixtureEnvironment]
-    read_hub: Callable[[str], HubSnapshot]
+    read_identity: Callable[[str], list[TenantRecord]]
+    list_tenants: Callable[[str], list[TenantRecord]]
+    read_hub: Callable[[str, str], HubSnapshot]
     read_hub_ids: Callable[[str, str, set[str]], dict[tuple[str, str], str]]
+    create_tenant: Callable[[str, str], str]
     write_hub: Callable[[str, str, str, object], None]
-    read_ledger: Callable[[Path], dict[tuple[str, str, str], LedgerEntry]]
+    read_ledger: Callable[[Path, str], Ledger]
+    migrate_ledger: Callable[[Path, str], None]
     acknowledge: Acknowledge
     forge: Callable[[FixtureEnvironment, str], Forge]
     after_pending: Callable[[], None] = lambda: None
@@ -148,16 +183,32 @@ class Collaborators:
 
 
 def _collaborators() -> Collaborators:
-    return Collaborators(resolve_environment, read_hub, read_hub_ids, write_hub, read_ledger, acknowledge, FixtureForge)
+    return Collaborators(
+        resolve_environment,
+        read_identity,
+        list_open_tenants,
+        read_hub,
+        read_hub_ids,
+        create_tenant,
+        write_hub,
+        read_ledger,
+        migrate_ledger,
+        acknowledge,
+        FixtureForge,
+    )
 
 
 def _read_collaborators() -> ReadCollaborators:
-    return ReadCollaborators(resolve_environment, read_hub, read_hub_ids, read_ledger, FixtureForge)
+    return ReadCollaborators(
+        resolve_environment, read_identity, list_open_tenants, read_hub, read_hub_ids, read_ledger, FixtureForge
+    )
 
 
 def _reads(collaborators: Collaborators) -> ReadCollaborators:
     return ReadCollaborators(
         collaborators.resolve_environment,
+        collaborators.read_identity,
+        collaborators.list_tenants,
         collaborators.read_hub,
         collaborators.read_hub_ids,
         collaborators.read_ledger,
@@ -202,41 +253,52 @@ def _documents(paths: Sequence[Path], environment: FixtureEnvironment) -> list[D
 
 
 class _Reader:
-    def __init__(self, environment: FixtureEnvironment, collaborators: ReadCollaborators, instant: datetime) -> None:
+    """Snapshots the selected tenant, or what an absent tenant would hold once created."""
+
+    def __init__(
+        self,
+        environment: FixtureEnvironment,
+        collaborators: ReadCollaborators,
+        tenant_id: str | None,
+        ledger: Ledger,
+        instant: datetime,
+    ) -> None:
         self.environment = environment
         self.collaborators = collaborators
-        self.hub: HubSnapshot | None = None
+        self.tenant_id = tenant_id
+        self.ledger = ledger
         self.identities: dict[tuple[str, str], str] = {}
-        self.ledger: dict[tuple[str, str, str], LedgerEntry] = {}
         self.store: ReadStoreAccess | None = None
         self.instant = instant
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
-        hub = self.collaborators.read_hub(self.environment.hub_url)
-        self.hub = hub
+        if self.tenant_id is None:
+            return absent_tenant_snapshot()
+        hub = self.collaborators.read_hub(self.environment.hub_url, self.tenant_id)
         for forge in cast(list[dict[str, object]], hub.config.get("forges", [])):
             for field in ("api_base", "web_base"):
                 value = forge.get(field)
                 if isinstance(value, str) and value:
                     self.environment.validate_forge_url(value)
-        ledger = self.collaborators.read_ledger(self.environment.hub_runtime)
-        self.ledger = ledger
         if keys:
             kinds = {kind for kind, _ in keys} - {"person", "invitation"}
             if "project" in kinds:
                 kinds.add("source")
             if kinds:
-                self.identities = self.collaborators.read_hub_ids(self.environment.hub_url, hub.tenant_id, kinds)
+                self.identities = self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, kinds)
         store_ids = {
             (entry.kind, entry.key): entry.minted_id
-            for entry in ledger.values()
-            if entry.store == "hub" and entry.minted_id and entry.kind in {"person", "invitation"}
+            for entry in self.ledger.values()
+            if entry.tenant_id == self.tenant_id
+            and entry.store == "hub"
+            and entry.minted_id
+            and entry.kind in {"person", "invitation"}
         }
         users: list[Mapping[str, object]] = []
         memberships: list[Mapping[str, object]] = []
         invitations: list[Mapping[str, object]] = []
         if any(kind in {"person", "invitation"} for kind, _ in keys):
-            self.store = self.collaborators.open_store(self.environment, hub.tenant_id)
+            self.store = self.collaborators.open_store(self.environment, self.tenant_id)
             store = self.store.reader
             columns: dict[str, set[str]] = {}
             if any(kind == "person" for kind, _ in keys):
@@ -252,7 +314,7 @@ class _Reader:
                     "created_at",
                     "expires_at",
                 }
-            elif any(entry.kind == "person" and entry.state == "pending" for entry in ledger.values()) and (
+            elif any(entry.kind == "person" and entry.state == "pending" for entry in self.ledger.values()) and (
                 store.has_column("invitations", "invitation_id")
             ):
                 columns["invitations"] = {"invitation_id", "tenant_id"}
@@ -276,7 +338,7 @@ class _Reader:
                         FactRow(
                             "membership_facts",
                             {
-                                "tenant_id": hub.tenant_id,
+                                "tenant_id": self.tenant_id,
                                 "user_id": "",
                                 "role": "",
                                 "set_at": placeholder,
@@ -291,7 +353,7 @@ class _Reader:
                         "invitations",
                         {
                             "invitation_id": "",
-                            "tenant_id": hub.tenant_id,
+                            "tenant_id": self.tenant_id,
                             "email": "",
                             "role": "",
                             "token_hash": "",
@@ -310,8 +372,9 @@ class _Reader:
             frozenset(name for name, retired in hub.secrets.items() if not retired),
             frozenset(
                 (entry.kind, entry.key)
-                for entry in ledger.values()
-                if entry.state == "done"
+                for entry in self.ledger.values()
+                if entry.tenant_id == self.tenant_id
+                and entry.state == "done"
                 and entry.store == "hub"
                 and (
                     self.identities.get((entry.kind, entry.key)) == entry.minted_id
@@ -325,38 +388,46 @@ class _Reader:
             tuple(memberships),
             tuple(invitations),
             store_ids,
-            {(entry.kind, entry.key): entry.created_at for entry in ledger.values() if entry.store == "hub"},
+            {
+                (entry.kind, entry.key): entry.created_at
+                for entry in self.ledger.values()
+                if entry.tenant_id == self.tenant_id and entry.store == "hub"
+            },
             {
                 (entry.kind, entry.key): entry.minted_id
-                for entry in ledger.values()
-                if entry.store == "hub" and entry.state == "pending" and entry.minted_id is not None
+                for entry in self.ledger.values()
+                if entry.tenant_id == self.tenant_id
+                and entry.store == "hub"
+                and entry.state == "pending"
+                and entry.minted_id is not None
             },
             self.instant,
         )
 
 
 @dataclass(frozen=True)
-class _Prepared:
+class _Loaded:
+    """The parsed input and the env state every plan of one run is built from."""
+
     environment: FixtureEnvironment
+    documents: list[Document]
+    first: TenantRecord
+    ledger: Ledger
+    selection: TenantSelection
+
+
+@dataclass(frozen=True)
+class _Prepared:
     plan: ApplicationPlan
-    tenant: str
     identities: dict[tuple[str, str], str]
     repositories: tuple[tuple[Intention, bool, bool], ...]
     store: ReadStoreAccess | None
     writer: WriteFixtureStore | None
-    ledger: dict[tuple[str, str, str], LedgerEntry]
 
 
-def _prepare(
-    paths: Sequence[Path],
-    env: str,
-    workspace: Path,
-    prefix: str,
-    collaborators: ReadCollaborators,
-    instant: datetime,
-    *,
-    open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] | None = None,
-) -> _Prepared:
+def _load(
+    paths: Sequence[Path], env: str, workspace: Path, prefix: str, tenant: str | None, collaborators: ReadCollaborators
+) -> _Loaded:
     environment = collaborators.resolve_environment(env, workspace)
     documents = _documents(paths, environment)
     for document in documents:
@@ -372,6 +443,29 @@ def _prepare(
                             raise ApplicationRefusal(
                                 f"{document.location(('forges', index, field))}: unsafe forge endpoint"
                             ) from None
+    validate_application(
+        documents, {"shell": ShellHandler(_Reader(environment, collaborators, None, {}, datetime.now(UTC)))}, prefix
+    )
+    first = collaborators.read_identity(environment.hub_url)[0]
+    ledger = collaborators.read_ledger(environment.hub_runtime, first.tenant_id)
+    recorded = {
+        entry.key: entry.minted_id
+        for entry in ledger.values()
+        if entry.kind == "tenant" and entry.state == "done" and entry.minted_id is not None
+    }
+    open_tenants = collaborators.list_tenants(environment.hub_url) if tenant is not None else []
+    return _Loaded(environment, documents, first, ledger, select_tenant(tenant, first, open_tenants, recorded))
+
+
+def _plan(
+    loaded: _Loaded,
+    tenant_id: str | None,
+    prefix: str,
+    collaborators: ReadCollaborators,
+    instant: datetime,
+    *,
+    open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] | None = None,
+) -> _Prepared:
     writers: list[WriteFixtureStore] = []
     if open_write_store is not None:
 
@@ -380,27 +474,18 @@ def _prepare(
             writers.append(access.writer)
             return ReadStoreAccess(access.reader, access.close)
 
-        from dataclasses import replace
-
         collaborators = replace(collaborators, open_store=open_for_apply)
-    reader = _Reader(environment, collaborators, instant)
+    reader = _Reader(loaded.environment, collaborators, tenant_id, loaded.ledger, instant)
     try:
-        plan = plan_application(documents, {"shell": ShellHandler(reader)}, prefix)
+        plan = plan_application(loaded.documents, {"shell": ShellHandler(reader)}, prefix)
         repositories: tuple[tuple[Intention, bool, bool], ...] = ()
         if prefix:
-            forge = collaborators.forge(environment, environment.forge_url)
-            plan, repositories = plan_forge_repositories(plan, forge.lookup, reader.ledger)
-        assert reader.hub is not None
-        return _Prepared(
-            environment,
-            plan,
-            reader.hub.tenant_id,
-            reader.identities,
-            tuple(repositories),
-            reader.store,
-            writers[0] if writers else None,
-            reader.ledger,
-        )
+            forge = collaborators.forge(loaded.environment, loaded.environment.forge_url)
+            plan, repositories = plan_forge_repositories(plan, forge.lookup, loaded.ledger)
+        tenant = loaded.selection.intention()
+        if tenant is not None:
+            plan = ApplicationPlan((tenant, *plan.intentions), plan.differences)
+        return _Prepared(plan, reader.identities, tuple(repositories), reader.store, writers[0] if writers else None)
     except BaseException:
         if reader.store is not None:
             reader.store.close()
@@ -412,13 +497,17 @@ def check_fixtures(
     env: str,
     workspace: Path,
     prefix: str = "",
+    tenant: str | None = None,
     *,
     collaborators: ReadCollaborators | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> ApplicationPlan:
-    """Parse the complete input and build a plan without any write capability."""
+    """Parse the complete input and build a plan without any write capability; an absent tenant is planned as
+    created, never created."""
+    reads = collaborators or _read_collaborators()
     try:
-        prepared = _prepare(paths, env, workspace, prefix, collaborators or _read_collaborators(), now())
+        loaded = _load(paths, env, workspace, prefix, tenant, reads)
+        prepared = _plan(loaded, loaded.selection.tenant_id, prefix, reads, now())
         try:
             return prepared.plan
         finally:
@@ -440,15 +529,20 @@ class FixtureExit(Exception):
         self.code = code
 
 
-FixtureOperation = Callable[[Sequence[Path], str, Path, str], ApplicationPlan]
+FixtureOperation = Callable[[Sequence[Path], str, Path, str, str | None], ApplicationPlan]
 
 
 def run_fixture_operation(
-    operation: FixtureOperation, paths: Sequence[Path], env: str, workspace: Path, prefix: str = ""
+    operation: FixtureOperation,
+    paths: Sequence[Path],
+    env: str,
+    workspace: Path,
+    prefix: str = "",
+    tenant: str | None = None,
 ) -> ApplicationPlan:
     """Run a check or an apply, mapping each failure it raises to :class:`FixtureExit`."""
     try:
-        return operation(paths, env, workspace, prefix)
+        return operation(paths, env, workspace, prefix, tenant)
     except ApplyFailure as exc:
         raise FixtureExit(4, str(exc)) from None
     except sqlite3.Error:
@@ -462,35 +556,93 @@ def apply_fixtures(
     env: str,
     workspace: Path,
     prefix: str = "",
+    tenant: str | None = None,
     *,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     collaborators: Collaborators | None = None,
 ) -> ApplicationPlan:
-    """Finish all read-only planning before sending any effects."""
+    """Finish all read-only planning before sending any effects.
+
+    An absent tenant is planned against what creating it would hold, so every refusal comes before its creation; once
+    created and recorded, it is planned again against the real tenant, and that plan is the one written.
+    """
     collaborators = collaborators or _collaborators()
+    reads = _reads(collaborators)
     instant = now()
     try:
-        prepared = _prepare(
-            paths,
-            env,
-            workspace,
+        loaded = _load(paths, env, workspace, prefix, tenant, reads)
+        prepared = _plan(
+            loaded,
+            loaded.selection.tenant_id,
             prefix,
-            _reads(collaborators),
+            reads,
             instant,
             open_write_store=collaborators.open_write_store,
         )
     except (SchemaDriftError, SQLAlchemyError) as exc:
         raise ApplicationRefusal(str(exc)) from None
+    environment, selection = loaded.environment, loaded.selection
+    timestamp = instant.isoformat()
+    migrated = False
+
+    def migrate() -> None:
+        nonlocal migrated
+        if not migrated:
+            collaborators.migrate_ledger(environment.hub_runtime, loaded.first.tenant_id)
+            migrated = True
+
+    def record(tenant_id: str, kind: str, key: str, store: str = "hub", *, minted_id: str) -> None:
+        migrate()
+        collaborators.acknowledge(environment.hub_runtime, tenant_id, kind, key, timestamp, store, minted_id=minted_id)
+
     try:
-        return _apply_prepared(prepared, collaborators, instant)
+        target = selection.tenant_id
+        if target is None:
+            assert selection.name is not None
+            try:
+                target = collaborators.create_tenant(environment.hub_url, selection.name)
+            except TenantNameRefused:
+                raise
+            except ValueError as exc:
+                raise ApplyFailure(str(exc)) from None
+        try:
+            if selection.name is not None and selection.action in {"create", "adopt"}:
+                record(ENV_GLOBAL, "tenant", selection.name, minted_id=target)
+            if selection.action == "create":
+                prepared = _plan(
+                    loaded, target, prefix, reads, instant, open_write_store=collaborators.open_write_store
+                )
+            _write(prepared, loaded, target, instant, record, migrate, collaborators)
+        except (
+            ValueError,
+            OSError,
+            sqlite3.Error,
+            SQLAlchemyError,
+            SchemaDriftError,
+            SeedIntegrityError,
+            RuntimeError,
+        ) as exc:
+            raise ApplyFailure(str(exc)) from None
+        return prepared.plan
     finally:
         if prepared.store is not None:
             prepared.store.close()
 
 
-def _apply_prepared(prepared: _Prepared, collaborators: Collaborators, instant: datetime) -> ApplicationPlan:
-    environment, plan, tenant = prepared.environment, prepared.plan, prepared.tenant
-    timestamp = instant.isoformat()
+class _Record(Protocol):
+    def __call__(self, tenant_id: str, kind: str, key: str, store: str = "hub", *, minted_id: str) -> None: ...
+
+
+def _write(
+    prepared: _Prepared,
+    loaded: _Loaded,
+    tenant: str,
+    instant: datetime,
+    record: _Record,
+    migrate: Callable[[], None],
+    collaborators: Collaborators,
+) -> None:
+    environment, plan = loaded.environment, prepared.plan
     sections = {
         "forge": "forges",
         "credential": "credentials",
@@ -501,98 +653,73 @@ def _apply_prepared(prepared: _Prepared, collaborators: Collaborators, instant: 
     }
     document: dict[str, object] = {"version": 3}
     config_items: list[Intention] = []
-    try:
-        requests = entropy_requests(plan.intentions, prepared.ledger)
-        identities = {
-            (kind, key): mint(prefix, SystemClock(), random.SystemRandom())
-            for kind, key, prefix, _ in requests
-            if prefix
-        }
-        token_hashes = {
-            (kind, key): hashlib.sha256(secrets.token_bytes(32)).hexdigest()
-            for kind, key, _, needs_token in requests
-            if needs_token
-        }
-        batch = compose_store_batch(
-            plan.intentions,
-            prepared.ledger,
-            tenant,
-            instant,
-            identities,
-            token_hashes,
+    requests = entropy_requests(plan.intentions, tenant, loaded.ledger)
+    identities = {
+        (kind, key): mint(prefix, SystemClock(), random.SystemRandom()) for kind, key, prefix, _ in requests if prefix
+    }
+    token_hashes = {
+        (kind, key): hashlib.sha256(secrets.token_bytes(32)).hexdigest()
+        for kind, key, _, needs_token in requests
+        if needs_token
+    }
+    batch = compose_store_batch(plan.intentions, loaded.ledger, tenant, instant, identities, token_hashes)
+    if batch.entries:
+        assert prepared.writer is not None
+        migrate()
+        collaborators.write_batch(
+            environment.hub_runtime,
+            prepared.writer,
+            batch,
+            after_pending=collaborators.after_pending,
+            after_store_commit=collaborators.after_store_commit,
         )
-        if batch.entries:
-            assert prepared.writer is not None
-            collaborators.write_batch(
-                environment.hub_runtime,
-                prepared.writer,
-                batch,
-                after_pending=collaborators.after_pending,
-                after_store_commit=collaborators.after_store_commit,
-            )
-        for item in plan.intentions:
-            if item.kind in {"person", "invitation"}:
-                continue
-            if item.kind == "forge_repository":
-                continue
-            if item.kind == "secret":
-                if item.action == "create":
-                    collaborators.write_hub(environment.hub_url, tenant, "/api/secrets", dict(item.value))
-                if item.action in {"create", "adopt"}:
-                    collaborators.acknowledge(
-                        environment.hub_runtime, item.kind, item.key, timestamp, minted_id=item.key
-                    )
-            elif item.action == "adopt":
-                identity = prepared.identities.get((item.kind, item.key))
-                if identity is None:
-                    raise HubRefusal(f"hub identity missing for {item.kind} {item.key}")
-                collaborators.acknowledge(environment.hub_runtime, item.kind, item.key, timestamp, minted_id=identity)
-            elif item.action in {"create", "adopt-default"} and item.kind in sections:
-                section = sections[item.kind]
-                value = dict(item.value)
-                if item.kind == "project" and item.action == "create" and "name" not in value:
-                    value["name"] = item.key
-                cast(list[object], document.setdefault(section, [])).append(value)
-                config_items.append(item)
-            elif item.action == "edit" and item.kind == "settings":
-                document["settings"] = dict(item.value)
-            elif item.action == "edit" and item.kind == "urgency_order":
-                document.update(item.value)
-        if len(document) > 1:
-            collaborators.write_hub(environment.hub_url, tenant, "/api/config/apply", document)
-            identities = collaborators.read_hub_ids(environment.hub_url, tenant, {item.kind for item in config_items})
-            for item in config_items:
-                identity = identities.get((item.kind, item.key))
-                if identity is None:
-                    raise HubRefusal(f"hub identity missing for {item.kind} {item.key}")
-                collaborators.acknowledge(environment.hub_runtime, item.kind, item.key, timestamp, minted_id=identity)
-        if prepared.repositories:
-            forge = collaborators.forge(environment, environment.forge_url)
-            for item, exists, acknowledged in prepared.repositories:
-                if not exists:
-                    forge.create(
-                        str(item.context["owner"]),
-                        str(item.context["repo"]),
-                        str(item.context["base_branch"]),
-                        at=instant,
-                    )
-                if not exists or not acknowledged:
-                    collaborators.acknowledge(
-                        environment.hub_runtime,
-                        "repository",
-                        item.key,
-                        timestamp,
-                        store="forge",
-                        minted_id=f"{item.context['owner']}/{item.context['repo']}",
-                    )
-    except (
-        ValueError,
-        OSError,
-        sqlite3.Error,
-        SQLAlchemyError,
-        SchemaDriftError,
-        SeedIntegrityError,
-        RuntimeError,
-    ) as exc:
-        raise ApplyFailure(str(exc)) from None
-    return plan
+    for item in plan.intentions:
+        if item.kind in {"forge_repository", "tenant", "person", "invitation"}:
+            continue
+        if item.kind == "secret":
+            if item.action == "create":
+                collaborators.write_hub(environment.hub_url, tenant, "/api/secrets", dict(item.value))
+            if item.action in {"create", "adopt"}:
+                record(tenant, item.kind, item.key, minted_id=item.key)
+        elif item.action == "adopt":
+            identity = prepared.identities.get((item.kind, item.key))
+            if identity is None:
+                raise HubRefusal(f"hub identity missing for {item.kind} {item.key}")
+            record(tenant, item.kind, item.key, minted_id=identity)
+        elif item.action in {"create", "adopt-default"} and item.kind in sections:
+            section = sections[item.kind]
+            value = dict(item.value)
+            if item.kind == "project" and item.action == "create" and "name" not in value:
+                value["name"] = item.key
+            cast(list[object], document.setdefault(section, [])).append(value)
+            config_items.append(item)
+        elif item.action == "edit" and item.kind == "settings":
+            document["settings"] = dict(item.value)
+        elif item.action == "edit" and item.kind == "urgency_order":
+            document.update(item.value)
+    if len(document) > 1:
+        collaborators.write_hub(environment.hub_url, tenant, "/api/config/apply", document)
+        hub_ids = collaborators.read_hub_ids(environment.hub_url, tenant, {item.kind for item in config_items})
+        for item in config_items:
+            identity = hub_ids.get((item.kind, item.key))
+            if identity is None:
+                raise HubRefusal(f"hub identity missing for {item.kind} {item.key}")
+            record(tenant, item.kind, item.key, minted_id=identity)
+    if prepared.repositories:
+        forge = collaborators.forge(environment, environment.forge_url)
+        for item, exists, acknowledged in prepared.repositories:
+            if not exists:
+                forge.create(
+                    str(item.context["owner"]),
+                    str(item.context["repo"]),
+                    str(item.context["base_branch"]),
+                    at=instant,
+                )
+            if not exists or not acknowledged:
+                record(
+                    ENV_GLOBAL,
+                    "repository",
+                    item.key,
+                    store="forge",
+                    minted_id=f"{item.context['owner']}/{item.context['repo']}",
+                )
