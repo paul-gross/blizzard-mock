@@ -883,7 +883,11 @@ def test_absent_tenant_missing_packaged_graph_refuses_after_creation(tmp_path: P
     fixture = tmp_path / "graph.yaml"
     fixture.write_text("fixture: 1\nkind: graphs\nname: test\npackaged: [missing]\n")
     fleet = _Fleet(tmp_path, [_FIRST])
-    ports = replace(fleet.collaborators(), read_graphs=lambda _url, _tenant, _names: {})
+
+    def no_graphs(_url: str, _tenant: str, _names: frozenset[str]) -> dict[str, str]:
+        return {}
+
+    ports = replace(fleet.collaborators(), read_graphs=no_graphs)
     with pytest.raises(app.FixtureExit, match="unresolved graph reference missing") as error:
         app.run_fixture_operation(
             lambda paths, env, workspace, prefix, tenant: app.apply_fixtures(
