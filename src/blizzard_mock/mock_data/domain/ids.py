@@ -8,6 +8,7 @@ reproduces byte-identical ids.
 from __future__ import annotations
 
 # Re-exported, so a seeder names one module for both the minting and the prefixes.
+from blizzard_mock.ids import HOST_PREFIX as HOST_PREFIX
 from blizzard_mock.ids import RUNNER_PREFIX as RUNNER_PREFIX
 from blizzard_mock.ids import mint as mint
 from blizzard_mock.ids import seeded_rng as seeded_rng

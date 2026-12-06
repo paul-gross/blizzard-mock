@@ -3,8 +3,8 @@
 Fixture documents are YAML data in this checkout, not commands. The library under
 [`env/`](env/) and [`starter/`](starter/) and the [JSON Schema](schema.json) are
 checkout-relative assets; they are not installed as wheel data. Application supports
-shell configuration, people and invitations, codebase history, backlogs, graphs, and gardening configuration
-and historical proposals, not whole-world seeding.
+shell configuration, people and invitations, runners-kind hosts and runners, codebase history, backlogs, graphs,
+and gardening configuration and historical proposals, not whole-world seeding.
 
 ## Check and apply
 
@@ -145,6 +145,23 @@ Prefixing rewrites declared garden identities and links, including person keys a
 graph references to declared non-packaged graphs. Packaged graphs stay shared
 across prefixed copies. References to held records not declared in the supplied
 documents remain unprefixed.
+
+## Runners
+
+The `runners` kind writes hosts and runners to the hub store with their presence,
+brakes, capabilities, gates, version, declining levers, subscription rosters,
+bindings, projects, and usage samples and misses as declared. A host or runner is
+identified by its ledger key, not its name, so two runners may share a name. An
+`online` record is last seen at the apply instant; an `offline` one at `last_seen`
+(default `-8h`), which must be older than the hub's `runner_offline_after_seconds`;
+a `never-connected` one has never registered. Every registered record carries the
+hash of a token that is never issued. References to hosts, projects, and people
+resolve against the same apply first, then the environment. A runner setting a
+field of the other placement (hosted or host-less), a subscription outside its
+holder's roster, a binding to an undeclared workspace, a too-recent offline
+`last_seen`, or an unresolved reference is refused at its line before writes. A
+held host or runner is compared on every declared field; a difference is
+unreconciled under its field path and nothing is written for that record.
 
 For store records, apply commits chosen identities to the ledger as pending before
 the store batch, commits the batch, then marks those identities done. After an

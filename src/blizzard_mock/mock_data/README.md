@@ -4,12 +4,12 @@
 
 A CLI tool for setting up test cases repeatably. Its create, reset, and scenario
 verbs operate on hub or runner data stores (sqlite or postgres); fixture application
-uses service APIs and direct store writes for people, invitations, and historical garden
+uses service APIs and direct store writes for people, invitations, runners-kind hosts and runners, and historical garden
 proposals and closures, forge batches for backlog labels and issues, and the hub route for backlog work items.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk
   parked on a question," not for rows.
-- File-based **fixtures** describe reusable shell, codebase, backlog, graph, and gardening state;
+- File-based **fixtures** describe reusable shell, runners, codebase, backlog, graph, and gardening state;
   the [fixture guide](../../../fixtures/guide.md) describes the supported subset.
 - **Reset** returns a store to a known-clean state, so every test run starts
   from the same ground.
@@ -30,7 +30,7 @@ own: `board`, `fleet`), and the `fixture` subgroup (`schema`, `check`, `apply`).
 
 **Fourteen `create` verbs plus `scenario board`/`scenario fleet` live.**
 `fixture schema` is offline; `fixture check` and `fixture apply` support shell,
-codebase history, backlogs, graphs, and gardening. The service tier seeds and cleans the real hub/runner stores.
+runners, codebase history, backlogs, graphs, and gardening. The service tier seeds and cleans the real hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is
 a `UsageError`; which store(s) serve a concept is `domain/store_targets.py`'s

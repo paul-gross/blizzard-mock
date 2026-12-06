@@ -15,7 +15,7 @@ from .fillers.text import generate_text
 from .fillers.thread import generate_thread
 from .models import BacklogFixture, Fixture, HubItem, Issue, ShellFixture
 from .persistence import LedgerEntry
-from .time import resolve_invitation_time
+from .time import resolve_fixture_instant
 
 #: The most seed items one forge request carries.
 BATCH_ITEMS = 100
@@ -150,7 +150,7 @@ class _Resolver:
 
     def at(self, document: Document, path: tuple[str | int, ...], value: str) -> datetime:
         try:
-            return resolve_invitation_time(value, self.snapshot.instant)
+            return resolve_fixture_instant(value, self.snapshot.instant)
         except ValueError:
             raise ApplicationRefusal(f"{document.location(path)}: invalid time {value!r}") from None
 

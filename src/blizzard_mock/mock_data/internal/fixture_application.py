@@ -39,13 +39,23 @@ from ..domain.fixture.backlog import (
     shell_references,
 )
 from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
+from ..domain.fixture.garden_records import GardenRecords
 from ..domain.fixture.gardening import GardeningHandler, GardeningSnapshot
 from ..domain.fixture.graphs import GraphHandler
 from ..domain.fixture.models import ShellFixture
-from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
+from ..domain.fixture.persistence import (
+    ReadFixtureStore,
+    StoreBatch,
+    StoreContributor,
+    StoreInputs,
+    WriteFixtureStore,
+)
 from ..domain.fixture.prefix import prefix_fixtures
 from ..domain.fixture.records import compose_store_batch, entropy_requests
+from ..domain.fixture.runner_records import RunnersRecords
+from ..domain.fixture.runners import RunnersHandler
 from ..domain.fixture.shell import ShellHandler, ShellSnapshot
+from ..domain.fixture.shell_records import ShellRecords
 from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant_snapshot, select_tenant
 from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
@@ -66,13 +76,18 @@ from .fixture_hub import (
     read_hub,
     read_hub_ids,
     read_identity,
+    read_offline_cutoff,
     write_hub,
 )
 from .fixture_ledger import ENV_GLOBAL, LedgerEntry, LedgerKey, acknowledge, migrate_ledger, read_ledger, record_entries
 from .fixture_loader import FixtureRefusal, parse_fixture
 from .fixture_locations import fixture_locations
 from .fixture_persistence import write_fixture_batch
+from .fixture_runners import StoreRunnersReader
 from .reflected_store import ReflectedStore, create_seed_engine
+
+_STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (ShellRecords(), GardenRecords(), RunnersRecords())
+_STORE_KINDS = frozenset(kind for contributor in _STORE_CONTRIBUTORS for kind in contributor.kinds)
 
 
 class ReadForge(HistoryForge, Protocol):
@@ -138,6 +153,9 @@ class _ReadStore:
     def query_latest_memberships(self) -> list[Mapping[str, object]]:
         return self._store.query_latest_memberships()
 
+    def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
+        return self._store.query_latest_facts(name, key, required)
+
     def has_column(self, table: str, column: str) -> bool:
         return self._store.has_column(table, column)
 
@@ -186,6 +204,7 @@ class ReadCollaborators:
     forge: Callable[[FixtureEnvironment, str], ReadForge]
     open_store: Callable[[FixtureEnvironment, str], ReadStoreAccess] = _open_read_store
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
+    read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
 
 
 @dataclass(frozen=True)
@@ -208,6 +227,7 @@ class Collaborators:
     write_batch: WriteBatch = write_fixture_batch
     post_hub_item: Callable[[str, str, str, Mapping[str, object]], MintedHubItem] = post_hub_item
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
+    read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
 
 
 def _collaborators() -> Collaborators:
@@ -243,6 +263,7 @@ def _reads(collaborators: Collaborators) -> ReadCollaborators:
         collaborators.forge,
         collaborators.open_store,
         collaborators.read_graphs,
+        collaborators.read_offline_cutoff,
     )
 
 
@@ -320,6 +341,26 @@ class _Reader:
             return {}
         return self.collaborators.read_graphs(self.environment.hub_url, self.tenant_id, names)
 
+    def project_ids(self) -> dict[str, str]:
+        """The tenant's project ids by slug, also kept for the store write's references."""
+        assert self.tenant_id is not None
+        found = self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, {"project"})
+        self.identities.update(found)
+        return {key: value for (kind, key), value in found.items() if kind == "project"}
+
+    def offline_cutoff(self) -> int:
+        return self.collaborators.read_offline_cutoff(self.environment.hub_url)
+
+    def runners(self) -> StoreRunnersReader:
+        return StoreRunnersReader(
+            instant=self.instant,
+            tenant=lambda: self.tenant_id,
+            ledger=lambda: self.ledger,
+            store=self.open_store,
+            projects=self.project_ids,
+            cutoff=self.offline_cutoff,
+        )
+
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
         if self.tenant_id is None:
             return absent_tenant_snapshot()
@@ -334,7 +375,7 @@ class _Reader:
             if "project" in kinds:
                 kinds.add("source")
             if kinds:
-                self.identities = self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, kinds)
+                self.identities.update(self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, kinds))
         store_ids = {
             (entry.kind, entry.key): entry.minted_id
             for entry in self.ledger.values()
@@ -703,6 +744,7 @@ def _handlers(
     }
     handlers: dict[str, KindHandler] = {
         "shell": ShellHandler(reader),
+        "runners": RunnersHandler(reader.runners()),
         "graphs": GraphHandler(reader, inventory_unknown=reader.tenant_id is None),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
         "gardening": GardeningHandler(_GardenReader(reader), seed, graph_inventory_unknown=reader.tenant_id is None),
@@ -973,29 +1015,25 @@ def _write(
     }
     document: dict[str, object] = {"version": 3}
     config_items: list[Intention] = []
-    shell_intentions = tuple(item for item in plan.intentions if item.kind in {"person", "invitation"})
-    requests = entropy_requests(shell_intentions, tenant, loaded.ledger)
-    identities = {
-        (kind, key): mint(prefix, SystemClock(), random.SystemRandom()) for kind, key, prefix, _ in requests if prefix
+    requests = entropy_requests(_STORE_CONTRIBUTORS, plan.intentions, tenant, loaded.ledger)
+    minted = {
+        (need.kind, need.key): mint(need.id_prefix, SystemClock(), random.SystemRandom())
+        for need in requests
+        if need.id_prefix
     }
     token_hashes = {
-        (kind, key): hashlib.sha256(secrets.token_bytes(32)).hexdigest()
-        for kind, key, _, needs_token in requests
-        if needs_token
+        (need.kind, need.key): hashlib.sha256(secrets.token_bytes(32)).hexdigest() for need in requests if need.token
     }
-    batch = compose_store_batch(shell_intentions, loaded.ledger, tenant, instant, identities, token_hashes)
+    hub_ids = dict(prepared.identities)
     for item in plan.intentions:
-        if item.kind in {
+        if item.kind in _STORE_KINDS or item.kind in {
             "forge_repository",
             "codebase",
             "tenant",
-            "person",
-            "invitation",
             "hub_item",
             "scope",
             "routine",
             "cadence",
-            "proposal",
             *FORGE_KINDS,
         }:
             continue
@@ -1022,9 +1060,10 @@ def _write(
             document.update(item.value)
     if len(document) > 1:
         collaborators.write_hub(environment.hub_url, tenant, "/api/config/apply", document)
-        hub_ids = collaborators.read_hub_ids(environment.hub_url, tenant, {item.kind for item in config_items})
+        read_ids = collaborators.read_hub_ids(environment.hub_url, tenant, {item.kind for item in config_items})
+        hub_ids.update(read_ids)
         for item in config_items:
-            identity = hub_ids.get((item.kind, item.key))
+            identity = read_ids.get((item.kind, item.key))
             if identity is None:
                 raise HubRefusal(f"hub identity missing for {item.kind} {item.key}")
             record(tenant, item.kind, item.key, minted_id=identity)
@@ -1134,27 +1173,26 @@ def _write(
     finally:
         for access in opened:
             access.close()
-    if batch.entries:
-        assert prepared.writer is not None
-        migrate()
-        collaborators.write_batch(
-            environment.hub_runtime,
-            prepared.writer,
-            batch,
-            after_pending=collaborators.after_pending,
-            after_store_commit=collaborators.after_store_commit,
-        )
 
     proposals = [item for item in plan.intentions if item.kind == "proposal"]
+    intentions = plan.intentions
     if proposals:
         project_ids = collaborators.read_hub_ids(environment.hub_url, tenant, {"project"})
         person_ids = {
             entry.key: entry.minted_id
-            for entry in (*loaded.ledger.values(), *batch.entries)
+            for entry in loaded.ledger.values()
             if entry.tenant_id == tenant and entry.kind == "person" and entry.store == "hub" and entry.minted_id
         }
+        for item in plan.intentions:
+            if item.kind == "person":
+                identity = item.context.get("id") or person_ids.get(item.key) or minted.get(("person", item.key))
+                if identity:
+                    person_ids[item.key] = str(identity)
         resolved: list[Intention] = []
-        for item in proposals:
+        for item in plan.intentions:
+            if item.kind != "proposal":
+                resolved.append(item)
+                continue
             context = dict(item.context)
             if item.action == "create":
                 project = str(context["project"])
@@ -1169,20 +1207,21 @@ def _write(
                         raise HubRefusal(f"hub identity missing for person {actor}")
                     context["closure_actor_id"] = actor_id
             resolved.append(replace(item, context=context))
-        requests = entropy_requests(resolved, tenant, loaded.ledger)
-        proposal_ids = {
-            (kind, key): mint(id_prefix, SystemClock(), random.SystemRandom())
-            for kind, key, id_prefix, _ in requests
-            if id_prefix
-        }
-        proposal_batch = compose_store_batch(resolved, loaded.ledger, tenant, instant, proposal_ids, {})
-        if proposal_batch.entries:
-            assert prepared.writer is not None
-            migrate()
-            collaborators.write_batch(
-                environment.hub_runtime,
-                prepared.writer,
-                proposal_batch,
-                after_pending=collaborators.after_pending,
-                after_store_commit=collaborators.after_store_commit,
-            )
+        intentions = tuple(resolved)
+    # Store writes follow config writes, so a row may name a record the same apply created.
+    batch = compose_store_batch(
+        _STORE_CONTRIBUTORS,
+        intentions,
+        loaded.ledger,
+        StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
+    )
+    if batch.entries:
+        assert prepared.writer is not None
+        migrate()
+        collaborators.write_batch(
+            environment.hub_runtime,
+            prepared.writer,
+            batch,
+            after_pending=collaborators.after_pending,
+            after_store_commit=collaborators.after_store_commit,
+        )

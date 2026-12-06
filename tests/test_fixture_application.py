@@ -115,6 +115,9 @@ def test_garden_preflight_resolves_adopted_person_for_held_closure(tmp_path: Pat
         def query_latest_memberships(self) -> list[Mapping[str, object]]:
             return [{"user_id": "user-1", "role": "admin", "set_at": instant, "set_by": "operator"}]
 
+        def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
+            return []
+
         def has_column(self, table: str, column: str) -> bool:
             return True
 
@@ -365,6 +368,9 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
             return True
 
         def query_latest_memberships(self) -> list[Mapping[str, object]]:
+            return []
+
+        def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
             return []
 
         def validate_fixture_rows(self, rows: object) -> None:
@@ -1063,6 +1069,9 @@ def test_refusal_from_the_second_plan_after_creation_is_an_apply_failure(tmp_pat
 
 
 class _EmptyStore:
+    def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
+        return []
+
     def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
         return {name: [] for name in columns}
 
@@ -1144,9 +1153,9 @@ def test_backlog_is_planned_beside_a_shell_resolving_its_references_in_the_same_
 
 
 def test_an_unregistered_kind_is_still_refused_before_any_read(tmp_path: Path) -> None:
-    fixture = tmp_path / "graphs.yaml"
-    fixture.write_text("fixture: 1\nkind: runners\nname: g\n")
+    fixture = tmp_path / "activity.yaml"
+    fixture.write_text("fixture: 1\nkind: activity\nname: g\n")
     fleet = _Fleet(tmp_path, [_FIRST])
-    with pytest.raises(ApplicationRefusal, match="kind runners is not yet applied"):
+    with pytest.raises(ApplicationRefusal, match="kind activity is not yet applied"):
         app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
     assert fleet.events == []

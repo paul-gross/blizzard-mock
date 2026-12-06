@@ -190,6 +190,34 @@ def read_graphs(
             raise HubRefusal("invalid hub graph inventory") from None
 
 
+class _SettingRow(BaseModel):
+    key: str
+    value: object
+
+
+class _Settings(BaseModel):
+    settings: list[_SettingRow]
+
+
+#: The hub-wide setting a host or runner reads offline after, in seconds since its last contact.
+OFFLINE_CUTOFF_KEY = "runner_offline_after_seconds"
+
+
+def read_offline_cutoff(base_url: str, *, transport: httpx.BaseTransport | None = None) -> int:
+    """The hub's effective offline cutoff, in seconds, as ``GET /api/admin/settings`` serves it."""
+    path = "/api/admin/settings"
+    with _client(base_url, transport) as client:
+        data = _get(client, path)
+    try:
+        settings = _Settings.model_validate(data)
+    except ValidationError:
+        raise HubRefusal(f"invalid hub response {path}") from None
+    value = next((row.value for row in settings.settings if row.key == OFFLINE_CUTOFF_KEY), None)
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise HubRefusal(f"hub serves no {OFFLINE_CUTOFF_KEY} setting")
+    return value
+
+
 def read_hub(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport | None = None) -> HubSnapshot:
     """Read an authorized snapshot of ``tenant_id`` from an environment-validated hub URL.
 

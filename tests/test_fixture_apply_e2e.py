@@ -622,3 +622,218 @@ def test_prefixed_shell_and_codebase_together_make_no_extra_commit(target: Fixtu
     assert forge_commits(target, "p-toy-api") == EXPECTED
     report(command(target, "apply", directory, "--prefix", "p-"))
     assert forge_commits(target, "p-toy-api") == EXPECTED
+
+
+RUNNERS = """\
+fixture: 1
+kind: runners
+name: fleet
+hosts:
+  - key: rack-a
+    name: rack-a
+    presence: online
+    workspaces: [{workspace_id: rack-a-ws, env_capacity: 4}]
+    subscriptions: [{slug: team-max, name: Team Max, provider: anthropic}]
+    usage_samples:
+      - {subscription: team-max, at: -10m, windows: [{window: 5h, utilization_pct: 42.0, resets_at: +3h}]}
+runners:
+  - key: box-1
+    name: box-1
+    host: rack-a
+    presence: online
+    capabilities: [{harness_id: claude_code, version: 2.4.1, default: true}]
+    subscription: team-max
+    bindings: [{project: default, workspace: rack-a-ws}]
+    agents: 2
+  - key: box-2
+    name: box-2
+    host: rack-a
+    presence: offline
+    last_seen: -8h
+    subscription: team-max
+    bindings: [{project: default, workspace: rack-a-ws}]
+    agents: 1
+  - {key: spare, name: spare, presence: never-connected}
+  - key: gpu
+    name: gpu
+    presence: online
+    fleet_paused: {at: -2h, by: dana}
+    subscriptions: []
+  - key: night
+    name: night
+    presence: online
+    local_paused: {at: -30m, reason: Spend ceiling reached}
+    subscriptions: [{slug: solo, name: Solo, provider: anthropic}]
+    projects: [default]
+    usage_misses: [{subscription: solo, at: -20m, reason: credential_lapsed}]
+  - key: old
+    name: old
+    presence: offline
+    last_seen: -30d
+    retired: {at: -21d, by: dana}
+"""
+
+
+def runners_document(target: FixtureApplyEnvironment, text: str = RUNNERS) -> Path:
+    directory = target.scratch / "world"
+    directory.mkdir(exist_ok=True)
+    (directory / "people.yaml").write_text(
+        "fixture: 1\nname: people\nkind: shell\npeople:\n" + person("dana", "dana", "dana@example.com") + "\n"
+    )
+    (directory / "runners.yaml").write_text(text)
+    return directory
+
+
+def runner_rows(target: FixtureApplyEnvironment) -> dict[str, list[tuple[Any, ...]]]:
+    database = Path(target.env["BZ_HUB_RUNTIME"]) / "data/hub.db"
+    tables = (
+        "hosts",
+        "runner_registrations",
+        "runner_pause_facts",
+        "runner_local_pause_facts",
+        "runner_lifecycle_facts",
+        "runner_external_usage",
+        "runner_external_usage_misses",
+        "host_external_usage",
+        "host_external_usage_misses",
+    )
+    with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
+        return {table: db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall() for table in tables}
+
+
+def ledger_bytes(target: FixtureApplyEnvironment) -> bytes | None:
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    return ledger.read_bytes() if ledger.exists() else None
+
+
+def listed_runners(target: FixtureApplyEnvironment) -> dict[str, dict[str, Any]]:
+    return {item["runner_name"]: item for item in get(target, "/api/runners?include_retired=true")["runners"]}
+
+
+def test_runners_read_back_through_the_runner_and_host_lists(target: FixtureApplyEnvironment) -> None:
+    applied = report(command(target, "apply", runners_document(target)))
+    assert applied["created"] == {"person": 1, "host": 1, "runner": 6}
+    assert applied["unreconciled"] == []
+    runners = listed_runners(target)
+    assert {name: item["connection"] for name, item in runners.items()} == {
+        "box-1": "online",
+        "box-2": "offline",
+        "spare": "never_connected",
+        "gpu": "online",
+        "night": "online",
+        "old": "offline",
+    }
+    assert {name for name, item in runners.items() if item["online"]} == {"box-1", "gpu", "night"}
+    assert {name for name, item in runners.items() if item["hub_paused"]} == {"gpu"}
+    assert runners["night"]["locally_paused"] is True
+    assert runners["night"]["locally_paused_reason"] == "Spend ceiling reached"
+    assert (runners["old"]["retired"], runners["old"]["retired_by"]) == (True, "dana")
+    assert runners["gpu"]["declared_subscriptions"] == []
+    assert runners["spare"]["declared_subscriptions"] is None
+    assert [item["slug"] for item in runners["night"]["declared_subscriptions"]] == ["solo"]
+    assert runners["spare"]["registered_at"] is None and runners["spare"]["last_seen_at"] is None
+    assert runners["box-1"]["registered_at"] == runners["box-1"]["last_seen_at"]
+    assert runners["box-1"]["subscription"] == "team-max"
+    assert runners["box-1"]["agents"] == 2
+    assert [item["slug"] for item in runners["night"]["projects"]] == ["default"]
+    hosts = get(target, "/api/hosts")["hosts"]
+    assert [(host["host_name"], host["connection"], host["enrolled"]) for host in hosts] == [("rack-a", "online", True)]
+    assert sorted(hosts[0]["runner_ids"]) == sorted(runners[name]["runner_id"] for name in ("box-1", "box-2"))
+    assert all(runners[name]["host_id"] == hosts[0]["host_id"] for name in ("box-1", "box-2"))
+
+    before, ledger = runner_rows(target), ledger_bytes(target)
+    again = report(command(target, "apply", runners_document(target)))
+    assert again["created"] == {}
+    assert again["unchanged"] == {"person": 1, "host": 1, "runner": 6}
+    assert again["unreconciled"] == []
+    assert runner_rows(target) == before
+    assert ledger_bytes(target) == ledger
+
+
+def test_runners_held_presence_or_brake_difference_is_unreconciled(target: FixtureApplyEnvironment) -> None:
+    report(command(target, "apply", runners_document(target)))
+    before, ledger = runner_rows(target), ledger_bytes(target)
+    listed = listed_runners(target)
+    for changed, field in (
+        (
+            RUNNERS.replace(
+                "{key: spare, name: spare, presence: never-connected}", "{key: spare, name: spare, presence: online}"
+            ),
+            "presence",
+        ),
+        (RUNNERS.replace("    agents: 2\n", "    agents: 2\n    fleet_paused: {at: -1h}\n"), "fleet_paused"),
+    ):
+        for verb in ("check", "apply"):
+            result = report(command(target, verb, runners_document(target, changed)), 3)
+            assert [(d["kind"], d["field"]) for d in result["unreconciled"]] == [("runner", field)]
+        assert runner_rows(target) == before
+        assert ledger_bytes(target) == ledger
+        assert listed_runners(target) == listed
+
+
+def raise_offline_cutoff(target: FixtureApplyEnvironment, seconds: int) -> None:
+    url = target.env["BZ_HUB_URL"] + "/api/admin/settings"
+    revision = httpx.get(url, trust_env=False).json()["revision"]
+    response = httpx.patch(
+        url,
+        json={"set": {"runner_offline_after_seconds": seconds}},
+        headers={"If-Match": str(revision)},
+        trust_env=False,
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    "original,refused",
+    [
+        ("", "    last_seen: -8h"),
+        ("    subscription: team-max\n    bindings", "    subscription: other-sub\n    bindings"),
+        ("    projects: [default]\n", "    projects: [default]\n    bindings: [{project: default, workspace: ws-x}]\n"),
+    ],
+    ids=["offline-younger-than-cutoff", "subscription-outside-host-roster", "hostless-bindings"],
+)
+def test_runners_step_three_refusals_write_nothing(
+    target: FixtureApplyEnvironment, original: str, refused: str
+) -> None:
+    if original:
+        text = RUNNERS.replace(original, refused, 1)
+        needle = next(line for line in refused.splitlines() if line not in original.splitlines())
+    else:
+        # Eight hours is younger than a ten-hour cutoff: the setting is read, not a constant.
+        raise_offline_cutoff(target, 36000)
+        text, needle = RUNNERS, refused
+    document = runners_document(target, text)
+    expected = (document / "runners.yaml").read_text().splitlines().index(needle) + 1
+    before, ledger = runner_rows(target), ledger_bytes(target)
+    with target.failing_hub("/never") as requests:
+        for verb in ("check", "apply"):
+            result = command(target, verb, document)
+            assert result.returncode == 2, (result.stdout, result.stderr)
+            assert f"runners.yaml:{expected}:" in result.stderr, result.stderr
+        assert not any(method != "GET" for method, _, _ in requests)
+    assert runner_rows(target) == before
+    assert ledger_bytes(target) == ledger
+
+
+def test_runners_resolve_a_same_apply_project_and_an_earlier_applys_person(target: FixtureApplyEnvironment) -> None:
+    report(command(target, "apply", people_document(target, person("dana", "dana", "dana@example.com"))))
+    directory = target.scratch / "later"
+    directory.mkdir()
+    (directory / "projects.yaml").write_text(
+        "fixture: 1\nname: projects\nkind: shell\nprojects: [{slug: billing, name: Billing}]\n"
+    )
+    text = RUNNERS.replace("    projects: [default]\n", "    projects: [default, billing]\n").replace(
+        "    bindings: [{project: default, workspace: rack-a-ws}]\n    agents: 2",
+        "    bindings: [{project: billing, workspace: rack-a-ws}]\n    agents: 2",
+    )
+    (directory / "runners.yaml").write_text(text)
+    applied = report(command(target, "apply", directory))
+    assert applied["created"] == {"project": 1, "host": 1, "runner": 6}
+    runners = listed_runners(target)
+    assert [item["slug"] for item in runners["night"]["projects"]] == ["default", "billing"]
+    assert [item["slug"] for item in runners["box-1"]["projects"]] == ["billing"]
+    assert (runners["old"]["retired_by"], runners["gpu"]["hub_paused"]) == ("dana", True)
+    before = runner_rows(target)
+    again = report(command(target, "apply", directory))
+    assert (again["created"], again["unreconciled"]) == ({}, [])
+    assert runner_rows(target) == before

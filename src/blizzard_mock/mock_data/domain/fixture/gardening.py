@@ -12,7 +12,7 @@ from .application import ApplicationPlan, ApplicationRefusal, DeclarationView, D
 from .fillers.text import generate_text
 from .models import GardeningFixture, Person
 from .models.configuration import Cadence, Routine
-from .time import resolve_invitation_time
+from .time import resolve_fixture_instant
 
 
 def _declared(model: BaseModel) -> dict[str, object]:
@@ -89,7 +89,7 @@ class GardeningReader(Protocol):
 
 def _time(value: str, anchor: datetime, location: str) -> datetime:
     try:
-        return resolve_invitation_time(value, anchor)
+        return resolve_fixture_instant(value, anchor)
     except ValueError as exc:
         raise ApplicationRefusal(f"{location}: {exc}") from None
 
