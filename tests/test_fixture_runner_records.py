@@ -61,11 +61,10 @@ def test_never_connected_has_no_connection_and_no_token() -> None:
     )
 
 
-def test_every_registered_host_and_runner_carries_a_token_hash() -> None:
+def test_every_registered_host_carries_a_token_hash() -> None:
     for presence in ("online", "offline"):
         host = compose_host(Host(key="h", name="h", presence=presence), "hs_1", "hash", NOW)[0]
         assert host.values["token_hash"] == "hash"
-        assert registration(compose(runner(presence=presence)))["token_hash"] == "hash"
 
 
 def test_rosters_projects_and_brakes_are_written_as_declared() -> None:

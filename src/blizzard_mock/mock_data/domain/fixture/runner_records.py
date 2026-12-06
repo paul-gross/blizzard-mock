@@ -1,17 +1,16 @@
 """The runners kind's store contribution: hosts and runners as the hub's own paths would leave their rows.
 
-Column encodings follow the hub store adapter (``runner_registry_store.record_registration``,
-``host_registry_store.record_report``, and the ``*_external_usage*`` writers).
+Column encodings follow the hub store adapter under ``blizzard/src/blizzard/hub/store/internal/``
+(``runner_registry_store.py``, ``host_registry_store.py``, and the ``*_external_usage*`` writers).
 """
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import cast
 
 from ..facts import FactRow
 from ..hub.runner_pause_seed import compose_runner_pause
-from ..hub.runner_registration_seed import compose_runner_registration
 from ..hub.runner_subscription_seed import (
     compose_declared_roster,
     compose_subscription_miss,
@@ -21,15 +20,11 @@ from ..ids import HOST_PREFIX, RUNNER_PREFIX
 from .application import Intention
 from .models import Brake, Host, Runner, Subscription, UsageMiss, UsageSample
 from .persistence import EntropyNeed, LedgerEntry, StoreBatch, StoreInputs
-from .runners import BRAKES, DEFAULT_OFFLINE_LAST_SEEN, window_seconds
-from .time import resolve_invitation_time
+from .runners import BRAKES, DEFAULT_OFFLINE_LAST_SEEN, declining_entries, window_entries
+from .time import resolve_fixture_instant
 
 #: Who a seeded host or runner, and a brake that names no person, is recorded as set by.
 OPERATOR = "operator"
-
-
-def _at(value: str, anchor: datetime) -> datetime:
-    return resolve_invitation_time(value, anchor)
 
 
 def _seen(record: Host | Runner, anchor: datetime) -> datetime | None:
@@ -38,7 +33,7 @@ def _seen(record: Host | Runner, anchor: datetime) -> datetime | None:
         return None
     if record.presence == "online":
         return anchor.astimezone(UTC)
-    return _at(record.last_seen or DEFAULT_OFFLINE_LAST_SEEN, anchor)
+    return resolve_fixture_instant(record.last_seen or DEFAULT_OFFLINE_LAST_SEEN, anchor)
 
 
 def added_at(record: Host | Runner, anchor: datetime) -> datetime:
@@ -47,9 +42,9 @@ def added_at(record: Host | Runner, anchor: datetime) -> datetime:
     seen = _seen(record, anchor)
     if seen is not None:
         instants.append(seen)
-    instants += [_at(item.at, anchor) for item in [*record.usage_samples, *record.usage_misses]]
+    instants += [resolve_fixture_instant(item.at, anchor) for item in [*record.usage_samples, *record.usage_misses]]
     if isinstance(record, Runner):
-        instants += [_at(brake.at, anchor) for brake in _brakes(record)]
+        instants += [resolve_fixture_instant(brake.at, anchor) for brake in _brakes(record)]
     return min(instants)
 
 
@@ -60,16 +55,8 @@ def _brakes(runner: Runner) -> Iterator[Brake]:
             yield brake
 
 
-def _windows(sample: UsageSample, anchor: datetime) -> list[dict[str, object]]:
-    return [
-        {
-            "window": window.window,
-            "utilization_pct": window.utilization_pct,
-            "resets_at": _at(window.resets_at, anchor).isoformat(),
-            "window_seconds": window_seconds(window.window, window.window_seconds),
-        }
-        for window in sample.windows
-    ]
+def _instant(anchor: datetime) -> Callable[[str], str]:
+    return lambda value: resolve_fixture_instant(value, anchor).isoformat()
 
 
 def _names(subscriptions: Sequence[Subscription] | None) -> dict[str, str]:
@@ -87,18 +74,18 @@ def _usage_rows(
     names = _names(roster)
     rows: list[FactRow] = []
     for sample in samples:
-        at = _at(sample.at, anchor)
+        at = resolve_fixture_instant(sample.at, anchor)
         row = compose_subscription_sample(
             runner_id=identity,
             slug=sample.subscription,
             name=names[sample.subscription],
             sampled_at=at,
-            windows=_windows(sample, anchor),
+            windows=window_entries(sample, _instant(anchor)),
             fingerprint=sample.fingerprint,
         )
         rows.append(_owned(row, owner, identity))
     for miss in misses:
-        at = _at(miss.at, anchor)
+        at = resolve_fixture_instant(miss.at, anchor)
         row = compose_subscription_miss(
             runner_id=identity, slug=miss.subscription, name=names[miss.subscription], missed_at=at, reason=miss.reason
         )
@@ -160,17 +147,16 @@ def compose_runner(
         if runner.subscriptions is None
         else compose_declared_roster([(item.slug, item.name, item.provider) for item in runner.subscriptions])
     )
-    # A hosted runner serves its bindings' projects, as the hub derives them at registration; a host-less runner's
-    # declaration is always written, so the store never stamps the tenant's project in its place.
+    # tests/test_fixture_runner_records.py pins which projects each role serves.
     served = [binding.project for binding in runner.bindings] if hosted else runner.projects
-    base = compose_runner_registration(
-        runner_id=identity, name=runner.name, added_at=added_at(runner, anchor), workspace_id=None, subscriptions=roster
-    )
     registration = FactRow(
-        base.table,
+        "runner_registrations",
         {
-            **base.values,
+            "runner_id": identity,
+            "name": runner.name,
+            "added_at": added_at(runner, anchor),
             "added_by": OPERATOR,
+            "subscriptions": roster,
             "workspace_id": runner.key if registered else None,
             "registered_at": seen,
             "last_seen_at": seen,
@@ -202,19 +188,7 @@ def compose_runner(
             else None,
             "subscription": runner.subscription,
             "agents": runner.agents,
-            "declining": json.dumps(
-                [
-                    {
-                        "lever": item.lever,
-                        "detail": item.detail,
-                        "subscription": item.subscription,
-                        "until": None if item.until is None else _at(item.until, anchor).isoformat(),
-                    }
-                    for item in runner.declining
-                ]
-            )
-            if runner.declining
-            else None,
+            "declining": json.dumps(declining_entries(runner, _instant(anchor))) if runner.declining else None,
             "reported_version": runner.version,
             "version_refusal": runner.version_refused,
             "version_judged_at": seen,
@@ -226,7 +200,7 @@ def compose_runner(
             compose_runner_pause(
                 runner_id=identity,
                 local=False,
-                set_at=_at(runner.fleet_paused.at, anchor),
+                set_at=resolve_fixture_instant(runner.fleet_paused.at, anchor),
                 set_by=usernames.get("fleet_paused", OPERATOR),
             )
         )
@@ -236,7 +210,7 @@ def compose_runner(
                 runner_id=identity,
                 local=True,
                 reason=runner.local_paused.reason,
-                set_at=_at(runner.local_paused.at, anchor),
+                set_at=resolve_fixture_instant(runner.local_paused.at, anchor),
                 set_by=usernames.get("local_paused", OPERATOR),
             )
         )
@@ -247,7 +221,7 @@ def compose_runner(
                 {
                     "runner_id": identity,
                     "retired": True,
-                    "set_at": _at(runner.retired.at, anchor),
+                    "set_at": resolve_fixture_instant(runner.retired.at, anchor),
                     "set_by": usernames.get("retired", OPERATOR),
                 },
             )

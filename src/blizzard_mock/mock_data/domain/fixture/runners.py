@@ -1,15 +1,17 @@
 """Runners-kind reference, refusal, and reconciliation rules over a read-only target snapshot."""
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, cast
 
+from pydantic import BaseModel
+
 from .application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
 from .models import Brake, Host, Person, Runner, RunnersFixture, UsageMiss, UsageSample
 from .persistence import LedgerEntry
-from .time import parse_duration, resolve_invitation_time
+from .time import parse_duration, resolve_fixture_instant
 
 #: The ``last_seen`` an offline host or runner takes when it declares none.
 DEFAULT_OFFLINE_LAST_SEEN = "-8h"
@@ -25,12 +27,8 @@ Row = Mapping[str, object]
 
 @dataclass(frozen=True)
 class RunnersSnapshot:
-    """What the env holds for the runners kind, read once per apply.
-
-    ``ledger`` holds the hub ledger's host, runner, and person rows by ``(kind, key)``; the row lists are the tenant's
-    store rows, one read per table; ``projects`` maps the tenant's project slugs to ids and ``people`` a person key the
-    ledger records to its username.
-    """
+    """What the env holds for the runners kind: hub-ledger rows by ``(kind, key)``, the tenant's store rows with only
+    each key's newest pause, lifecycle, and host-lifecycle fact, project ids by slug, and usernames by person key."""
 
     instant: datetime
     cutoff: timedelta
@@ -40,6 +38,7 @@ class RunnersSnapshot:
     fleet_pauses: Sequence[Row] = ()
     local_pauses: Sequence[Row] = ()
     lifecycles: Sequence[Row] = ()
+    host_lifecycles: Sequence[Row] = ()
     runner_samples: Sequence[Row] = ()
     runner_misses: Sequence[Row] = ()
     host_samples: Sequence[Row] = ()
@@ -72,15 +71,30 @@ def presence_of(registered_at: object, last_seen_at: object, instant: datetime, 
     return "online" if instant - seen <= cutoff else "offline"
 
 
-def newest(rows: Sequence[Row], owner: str) -> dict[str, Row]:
-    """Each owner's newest fact, picked from one read by the greatest ``id``."""
-    picked: dict[str, Row] = {}
-    for row in rows:
-        key = str(row[owner])
-        held = picked.get(key)
-        if held is None or cast(int, row["id"]) > cast(int, held["id"]):
-            picked[key] = row
-    return picked
+def window_entries(sample: UsageSample, time: Callable[[str], str]) -> list[dict[str, object]]:
+    """A sample's windows as both the store row and the comparison encode them, each time through ``time``."""
+    return [
+        {
+            "window": window.window,
+            "utilization_pct": window.utilization_pct,
+            "resets_at": time(window.resets_at),
+            "window_seconds": window_seconds(window.window, window.window_seconds),
+        }
+        for window in sample.windows
+    ]
+
+
+def declining_entries(runner: Runner, time: Callable[[str], str]) -> list[dict[str, object]]:
+    """A runner's declining levers as both the store row and the comparison encode them."""
+    return [
+        {
+            "lever": item.lever,
+            "detail": item.detail,
+            "subscription": item.subscription,
+            "until": None if item.until is None else time(item.until),
+        }
+        for item in runner.declining
+    ]
 
 
 def _documents(documents: Sequence[Document]) -> Iterator[tuple[Document, RunnersFixture]]:
@@ -135,7 +149,7 @@ def _iso(value: datetime) -> str:
 
 
 def _fixture_time(value: str, anchor: datetime) -> str:
-    return value if is_relative(value) else _iso(resolve_invitation_time(value, anchor))
+    return value if is_relative(value) else _iso(resolve_fixture_instant(value, anchor))
 
 
 def _held_time(value: object) -> str | None:
@@ -166,15 +180,7 @@ def _sample_view(sample: UsageSample, anchor: datetime) -> dict[str, object]:
         "subscription": sample.subscription,
         "at": _fixture_time(sample.at, anchor),
         "fingerprint": sample.fingerprint,
-        "windows": [
-            {
-                "window": window.window,
-                "utilization_pct": window.utilization_pct,
-                "resets_at": _fixture_time(window.resets_at, anchor),
-                "window_seconds": window_seconds(window.window, window.window_seconds),
-            }
-            for window in sample.windows
-        ],
+        "windows": window_entries(sample, lambda value: _fixture_time(value, anchor)),
     }
 
 
@@ -234,16 +240,6 @@ def _json_list(value: object) -> list[object]:
     return cast(list[object], json.loads(str(value))) if value else []
 
 
-@dataclass(frozen=True)
-class _Held:
-    """A held host's or runner's store state, gathered from the snapshot's per-table reads."""
-
-    row: Row
-    samples: Sequence[Row] = ()
-    misses: Sequence[Row] = ()
-    brakes: Mapping[str, Row | None] = field(default_factory=dict[str, Row | None])
-
-
 def _compare(
     kind: str, key: str, declared: Mapping[str, object], held: Mapping[str, object], brakes: Sequence[str] = ()
 ) -> list[Difference]:
@@ -260,130 +256,274 @@ def _compare(
     return differences
 
 
-def _host_views(
-    host: Host, held: _Held, anchor: datetime, snapshot: RunnersSnapshot
-) -> tuple[dict[str, object], dict[str, object]]:
-    declared: dict[str, object] = {}
-    for name in host.model_fields_set - {"key"}:
-        if name == "last_seen" and host.last_seen is not None and is_relative(host.last_seen):
-            continue
-        declared[name] = _host_value(host, name, anchor)
-    row = held.row
-    env: dict[str, object] = {
-        "name": row["name"],
-        "presence": presence_of(row["registered_at"], row["last_seen_at"], snapshot.instant, snapshot.cutoff),
-        "last_seen": _held_time(row["last_seen_at"]),
-        "workspaces": _json_list(row["workspaces"]),
-        "subscriptions": _json_list(row["subscriptions"]),
-        "usage_samples": _held_samples(held.samples),
-        "usage_misses": _held_misses(held.misses),
-    }
-    return declared, env
-
-
-def _host_value(host: Host, name: str, anchor: datetime) -> object:
+def _declared_value(record: Host | Runner, name: str, anchor: datetime, usernames: Mapping[str, str]) -> object:
     if name == "last_seen":
-        return None if host.last_seen is None else _fixture_time(host.last_seen, anchor)
-    if name == "workspaces":
-        return [item.model_dump(mode="json") for item in host.workspaces]
-    if name == "subscriptions":
-        return [item.model_dump(mode="json") for item in host.subscriptions]
+        return None if record.last_seen is None else _fixture_time(record.last_seen, anchor)
     if name == "usage_samples":
-        return [_sample_view(item, anchor) for item in sorted(host.usage_samples, key=lambda s: s.subscription)]
+        return [_sample_view(item, anchor) for item in sorted(record.usage_samples, key=lambda s: s.subscription)]
     if name == "usage_misses":
         return [
             {"subscription": item.subscription, "at": _fixture_time(item.at, anchor), "reason": item.reason}
-            for item in sorted(host.usage_misses, key=lambda m: m.subscription)
+            for item in sorted(record.usage_misses, key=lambda m: m.subscription)
         ]
-    return getattr(host, name)
-
-
-def _runner_value(runner: Runner, name: str, anchor: datetime, usernames: Mapping[str, str]) -> object:
-    if name == "last_seen":
-        return None if runner.last_seen is None else _fixture_time(runner.last_seen, anchor)
+    value = getattr(record, name)
     if name in BRAKES:
-        return _brake_view(cast(Brake | None, getattr(runner, name)), anchor, usernames.get(name))
-    if name == "capabilities":
-        return [item.model_dump(mode="json") for item in runner.capabilities]
+        return _brake_view(cast(Brake | None, value), anchor, usernames.get(name))
     if name == "declining":
-        return [
-            {
-                "lever": item.lever,
-                "detail": item.detail,
-                "subscription": item.subscription,
-                "until": None if item.until is None else _fixture_time(item.until, anchor),
-            }
-            for item in runner.declining
-        ]
+        return declining_entries(cast(Runner, record), lambda item: _fixture_time(item, anchor))
     if name == "bindings":
-        return [{"project": item.project, "workspace": item.workspace} for item in runner.bindings]
-    if name == "subscriptions":
-        return None if runner.subscriptions is None else [item.model_dump(mode="json") for item in runner.subscriptions]
-    if name == "usage_samples":
-        return [_sample_view(item, anchor) for item in sorted(runner.usage_samples, key=lambda s: s.subscription)]
-    if name == "usage_misses":
-        return [
-            {"subscription": item.subscription, "at": _fixture_time(item.at, anchor), "reason": item.reason}
-            for item in sorted(runner.usage_misses, key=lambda m: m.subscription)
-        ]
-    return getattr(runner, name)
+        return [{"project": item.project, "workspace": item.workspace} for item in cast(Runner, record).bindings]
+    if name in ("workspaces", "capabilities") or (name == "subscriptions" and value is not None):
+        return [item.model_dump(mode="json") for item in cast(list[BaseModel], value)]
+    return cast(object, value)
 
 
-def _runner_views(
-    runner: Runner, held: _Held, anchor: datetime, snapshot: RunnersSnapshot, usernames: Mapping[str, str]
-) -> tuple[dict[str, object], dict[str, object]]:
+def _declared_view(record: Host | Runner, anchor: datetime, usernames: Mapping[str, str]) -> dict[str, object]:
+    """Every field the record declares, encoded as compared; a relative ``last_seen`` is presence's alone."""
     declared: dict[str, object] = {}
-    for name in runner.model_fields_set - {"key"}:
-        if name == "last_seen" and runner.last_seen is not None and is_relative(runner.last_seen):
+    for name in record.model_fields_set - {"key"}:
+        if name == "last_seen" and record.last_seen is not None and is_relative(record.last_seen):
             continue
-        declared[name] = _runner_value(runner, name, anchor, usernames)
-    row = held.row
-    host_keys = {
-        entry.minted_id: key for (kind, key), entry in snapshot.ledger.items() if kind == "host" and entry.minted_id
-    }
-    capabilities = cast(list[dict[str, object]], _json_list(row["capabilities"]))
-    declining = cast(list[dict[str, object]], _json_list(row["declining"]))
-    bindings = cast(list[dict[str, object]], _json_list(row["bindings"]))
-    served = cast(list[dict[str, object]], _json_list(row["projects"]))
-    env: dict[str, object] = {
-        "name": row["name"],
-        "presence": presence_of(row["registered_at"], row["last_seen_at"], snapshot.instant, snapshot.cutoff),
-        "last_seen": _held_time(row["last_seen_at"]),
-        "capabilities": [
-            {
-                "harness_id": item.get("harness_id"),
-                "version": item.get("version"),
-                "default": item.get("default", False),
-                "available": item.get("available", True),
-                "supported_models": item.get("supported_models") or [],
-            }
-            for item in capabilities
-        ],
-        "gates": _json_list(row["gates"]),
-        "version": row["reported_version"],
-        "version_refused": row["version_refusal"],
-        "declining": [
-            {
-                "lever": item.get("lever"),
-                "detail": item.get("detail"),
-                "subscription": item.get("subscription"),
-                "until": _held_time(item.get("until")),
-            }
-            for item in declining
-        ],
-        "fleet_paused": _held_brake(held.brakes.get("fleet_paused"), "paused"),
-        "local_paused": _held_brake(held.brakes.get("local_paused"), "paused"),
-        "retired": _held_brake(held.brakes.get("retired"), "retired"),
-        "host": None if row["host_id"] is None else host_keys.get(str(row["host_id"]), row["host_id"]),
-        "subscription": row["subscription"],
-        "bindings": [{"project": item.get("project"), "workspace": item.get("workspace_id")} for item in bindings],
-        "agents": row["agents"],
-        "subscriptions": _roster(row["subscriptions"]),
-        "projects": [item.get("entry") for item in served],
-        "usage_samples": _held_samples(held.samples),
-        "usage_misses": _held_misses(held.misses),
-    }
-    return declared, env
+        declared[name] = _declared_value(record, name, anchor, usernames)
+    return declared
+
+
+@dataclass(frozen=True)
+class _Index:
+    """The snapshot keyed for planning: held rows by minted id, usage rows by table and owner, and facts by runner."""
+
+    snapshot: RunnersSnapshot
+    hosts: Mapping[str, Row]
+    runners: Mapping[str, Row]
+    usage: Mapping[tuple[str, str], Sequence[Row]]
+    facts: Mapping[tuple[str, str], Row]
+
+    @classmethod
+    def of(cls, snapshot: RunnersSnapshot) -> "_Index":
+        usage: dict[tuple[str, str], list[Row]] = {}
+        for table, owner, rows in (
+            ("samples", "host_id", snapshot.host_samples),
+            ("misses", "host_id", snapshot.host_misses),
+            ("samples", "runner_id", snapshot.runner_samples),
+            ("misses", "runner_id", snapshot.runner_misses),
+        ):
+            for row in rows:
+                usage.setdefault((table, str(row[owner])), []).append(row)
+        facts = {
+            (name, str(row["runner_id"])): row
+            for name, rows in zip(
+                BRAKES, (snapshot.fleet_pauses, snapshot.local_pauses, snapshot.lifecycles), strict=True
+            )
+            for row in rows
+        }
+        return cls(
+            snapshot,
+            {str(row["host_id"]): row for row in snapshot.hosts},
+            {str(row["runner_id"]): row for row in snapshot.runners},
+            usage,
+            facts,
+        )
+
+    def held(self, kind: str, key: str) -> Row | None:
+        entry = self.snapshot.ledger.get((kind, key))
+        if entry is None or entry.minted_id is None:
+            return None
+        return (self.hosts if kind == "host" else self.runners).get(entry.minted_id)
+
+    def held_view(self, row: Row, identity: str) -> dict[str, object]:
+        """The fields a host and a runner both hold, read as the fixture declares them."""
+        snapshot = self.snapshot
+        return {
+            "name": row["name"],
+            "presence": presence_of(row["registered_at"], row["last_seen_at"], snapshot.instant, snapshot.cutoff),
+            "last_seen": _held_time(row["last_seen_at"]),
+            "usage_samples": _held_samples(self.usage.get(("samples", identity), ())),
+            "usage_misses": _held_misses(self.usage.get(("misses", identity), ())),
+        }
+
+    def host_view(self, row: Row) -> dict[str, object]:
+        return {
+            **self.held_view(row, str(row["host_id"])),
+            "workspaces": _json_list(row["workspaces"]),
+            "subscriptions": _json_list(row["subscriptions"]),
+        }
+
+    def runner_view(self, row: Row) -> dict[str, object]:
+        identity = str(row["runner_id"])
+        host_keys = {
+            entry.minted_id: key
+            for (kind, key), entry in self.snapshot.ledger.items()
+            if kind == "host" and entry.minted_id
+        }
+        capabilities = cast(list[dict[str, object]], _json_list(row["capabilities"]))
+        declining = cast(list[dict[str, object]], _json_list(row["declining"]))
+        bindings = cast(list[dict[str, object]], _json_list(row["bindings"]))
+        served = cast(list[dict[str, object]], _json_list(row["projects"]))
+        return {
+            **self.held_view(row, identity),
+            "capabilities": [
+                {
+                    "harness_id": item.get("harness_id"),
+                    "version": item.get("version"),
+                    "default": item.get("default", False),
+                    "available": item.get("available", True),
+                    "supported_models": item.get("supported_models") or [],
+                }
+                for item in capabilities
+            ],
+            "gates": _json_list(row["gates"]),
+            "version": row["reported_version"],
+            "version_refused": row["version_refusal"],
+            "declining": [
+                {
+                    "lever": item.get("lever"),
+                    "detail": item.get("detail"),
+                    "subscription": item.get("subscription"),
+                    "until": _held_time(item.get("until")),
+                }
+                for item in declining
+            ],
+            "fleet_paused": _held_brake(self.facts.get(("fleet_paused", identity)), "paused"),
+            "local_paused": _held_brake(self.facts.get(("local_paused", identity)), "paused"),
+            "retired": _held_brake(self.facts.get(("retired", identity)), "retired"),
+            "host": None if row["host_id"] is None else host_keys.get(str(row["host_id"]), row["host_id"]),
+            "subscription": row["subscription"],
+            "bindings": [{"project": item.get("project"), "workspace": item.get("workspace_id")} for item in bindings],
+            "agents": row["agents"],
+            "subscriptions": _roster(row["subscriptions"]),
+            "projects": [item.get("entry") for item in served],
+            "usage_samples": _held_samples(self.usage.get(("samples", identity), ())),
+            "usage_misses": _held_misses(self.usage.get(("misses", identity), ())),
+        }
+
+    def host_roster(self, key: str, declared: Mapping[str, Host]) -> tuple[frozenset[str], frozenset[str]] | None:
+        """A host's subscription slugs and workspace ids, as this apply declares it or else as the env holds it."""
+        host = declared.get(key)
+        if host is not None:
+            return (
+                frozenset(item.slug for item in host.subscriptions),
+                frozenset(item.workspace_id for item in host.workspaces),
+            )
+        row = self.held("host", key)
+        if row is None:
+            return None
+        subscriptions = cast(list[dict[str, object]], _json_list(row["subscriptions"]))
+        workspaces = cast(list[dict[str, object]], _json_list(row["workspaces"]))
+        return (
+            frozenset(str(item["slug"]) for item in subscriptions),
+            frozenset(str(item["workspace_id"]) for item in workspaces),
+        )
+
+
+def _validate_record(document: Document, field_name: str, index: int, record: Host | Runner) -> None:
+    if isinstance(record, Runner) and record.key == "self":
+        raise ApplicationRefusal(
+            f"{document.location((field_name, index))}: runner key self is reserved for the env's own runner"
+        )
+    for path, value in _times(record):
+        if not is_relative(value):
+            try:
+                resolve_fixture_instant(value, datetime(1970, 1, 1, tzinfo=UTC))
+            except ValueError as exc:
+                raise ApplicationRefusal(f"{document.location((field_name, index, *path))}: {exc}") from None
+
+
+def _validate_runner(document: Document, index: int, runner: Runner) -> None:
+    path = ("runners", index)
+    forbidden, role = (HOSTLESS_FIELDS, "hosted") if runner.host is not None else (HOSTED_FIELDS, "host-less")
+    for name in forbidden:
+        if name in runner.model_fields_set:
+            raise ApplicationRefusal(f"{document.location((*path, name))}: a {role} runner cannot set {name}")
+    for name, noun in (("fleet_paused", "a fleet pause"), ("retired", "a retirement")):
+        brake = cast(Brake | None, getattr(runner, name))
+        if brake is not None and brake.reason is not None:
+            raise ApplicationRefusal(f"{document.location((*path, name, 'reason'))}: {noun} carries no reason")
+    for position, slug in enumerate(runner.projects):
+        if slug in runner.projects[:position]:
+            raise ApplicationRefusal(
+                f"{document.location((*path, 'projects', position))}: a second projects entry for {slug}"
+            )
+    roster = None if runner.subscriptions is None else frozenset(s.slug for s in runner.subscriptions)
+    _usage_checks(document, path, roster, runner.usage_samples, runner.usage_misses)
+
+
+def _check_offline(
+    document: Document, path: tuple[str | int, ...], record: Host | Runner, snapshot: RunnersSnapshot
+) -> None:
+    if record.presence != "offline":
+        return
+    seen = resolve_fixture_instant(record.last_seen or DEFAULT_OFFLINE_LAST_SEEN, snapshot.instant)
+    if snapshot.instant - seen <= snapshot.cutoff:
+        where = document.location((*path, "last_seen" if record.last_seen is not None else "presence"))
+        raise ApplicationRefusal(
+            f"{where}: offline {record.key} last_seen must be older than the env's offline cutoff "
+            f"({int(snapshot.cutoff.total_seconds())}s)"
+        )
+
+
+def _check_host_names(fixtures: Sequence[tuple[Document, RunnersFixture]], index: _Index) -> None:
+    """Refuse a host whose name another live host holds: declared earlier in this apply, or held by the env."""
+    retired = {str(row["host_id"]) for row in index.snapshot.host_lifecycles if row["retired"]}
+    live = {str(row["name"]): identity for identity, row in index.hosts.items() if identity not in retired}
+    declared: set[str] = set()
+    for document, fixture in fixtures:
+        for position, host in enumerate(fixture.hosts):
+            where = document.location(("hosts", position, "name"))
+            if host.name in declared:
+                raise ApplicationRefusal(f"{where}: a second live host named {host.name}")
+            declared.add(host.name)
+            entry = index.snapshot.ledger.get(("host", host.key))
+            holder = live.get(host.name)
+            if holder is not None and (entry is None or entry.minted_id != holder):
+                raise ApplicationRefusal(f"{where}: host name {host.name} is held by another live host")
+
+
+def _resolve_runner(
+    document: Document,
+    position: int,
+    runner: Runner,
+    index: _Index,
+    declarations: DeclarationView,
+    declared_hosts: Mapping[str, Host],
+) -> dict[str, str]:
+    """Refuse the runner's unresolved references, returning the username each brake's ``by`` resolves to."""
+    path = ("runners", position)
+    snapshot = index.snapshot
+    _check_offline(document, path, runner, snapshot)
+    if runner.host is not None:
+        roster = index.host_roster(runner.host, declared_hosts)
+        if roster is None:
+            raise ApplicationRefusal(f"{document.location((*path, 'host'))}: unresolved host reference {runner.host}")
+        subscriptions, workspaces = roster
+        if runner.subscription is not None and runner.subscription not in subscriptions:
+            raise ApplicationRefusal(
+                f"{document.location((*path, 'subscription'))}: subscription {runner.subscription} "
+                f"is not in host {runner.host}'s roster"
+            )
+        for slot, binding in enumerate(runner.bindings):
+            if binding.workspace not in workspaces:
+                raise ApplicationRefusal(
+                    f"{document.location((*path, 'bindings', slot, 'workspace'))}: workspace "
+                    f"{binding.workspace} is not one host {runner.host} declares"
+                )
+    references = [((*path, "projects", slot), slug) for slot, slug in enumerate(runner.projects)]
+    references += [((*path, "bindings", slot, "project"), item.project) for slot, item in enumerate(runner.bindings)]
+    for where, slug in references:
+        if ("project", None, slug) not in declarations.records and slug not in snapshot.projects:
+            raise ApplicationRefusal(f"{document.location(where)}: unresolved project reference {slug}")
+    resolved: dict[str, str] = {}
+    for name in BRAKES:
+        brake = cast(Brake | None, getattr(runner, name))
+        if brake is None or brake.by is None:
+            continue
+        declared = declarations.records.get(("person", None, brake.by))
+        username = declared.username if isinstance(declared, Person) else snapshot.people.get(brake.by)
+        if username is None:
+            raise ApplicationRefusal(
+                f"{document.location((*path, name, 'by'))}: unresolved person reference {brake.by}"
+            )
+        resolved[name] = username
+    return resolved
 
 
 class RunnersHandler:
@@ -400,188 +540,69 @@ class RunnersHandler:
                 ("runners", "runner", cast(Sequence[Host | Runner], fixture.runners)),
             ):
                 for index, record in enumerate(records):
-                    where = document.location((field_name, index))
-                    if kind == "runner" and record.key == "self":
-                        raise ApplicationRefusal(f"{where}: runner key self is reserved for the env's own runner")
+                    _validate_record(document, field_name, index, record)
                     if (kind, record.key) in seen:
-                        raise ApplicationRefusal(f"{where}: duplicate {kind} key {record.key}")
+                        raise ApplicationRefusal(
+                            f"{document.location((field_name, index))}: duplicate {kind} key {record.key}"
+                        )
                     seen.add((kind, record.key))
-                    for path, value in _times(record):
-                        if not is_relative(value):
-                            try:
-                                resolve_invitation_time(value, datetime(1970, 1, 1, tzinfo=UTC))
-                            except ValueError as exc:
-                                raise ApplicationRefusal(
-                                    f"{document.location((field_name, index, *path))}: {exc}"
-                                ) from None
             for index, host in enumerate(fixture.hosts):
                 roster = frozenset(item.slug for item in host.subscriptions)
                 _usage_checks(document, ("hosts", index), roster, host.usage_samples, host.usage_misses)
             for index, runner in enumerate(fixture.runners):
-                path = ("runners", index)
-                declared = runner.model_fields_set
-                forbidden, role = (
-                    (HOSTLESS_FIELDS, "hosted") if runner.host is not None else (HOSTED_FIELDS, "host-less")
-                )
-                for name in forbidden:
-                    if name in declared:
-                        raise ApplicationRefusal(
-                            f"{document.location((*path, name))}: a {role} runner cannot set {name}"
-                        )
-                if runner.fleet_paused is not None and runner.fleet_paused.reason is not None:
-                    raise ApplicationRefusal(
-                        f"{document.location((*path, 'fleet_paused', 'reason'))}: a fleet pause carries no reason"
-                    )
-                roster = None if runner.subscriptions is None else frozenset(s.slug for s in runner.subscriptions)
-                _usage_checks(document, path, roster, runner.usage_samples, runner.usage_misses)
+                _validate_runner(document, index, runner)
 
     def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan:
         del prefix  # Prefixing has already rewritten every key and reference.
         fixtures = list(_documents(documents))
         if not any(fixture.hosts or fixture.runners for _, fixture in fixtures):
             return ApplicationPlan((), ())
-        snapshot = self._reader.snapshot()
-        instant = snapshot.instant
-        hosts_by_id = {str(row["host_id"]): row for row in snapshot.hosts}
-        runners_by_id = {str(row["runner_id"]): row for row in snapshot.runners}
-
-        def held_row(kind: str, key: str) -> Row | None:
-            entry = snapshot.ledger.get((kind, key))
-            if entry is None or entry.minted_id is None:
-                return None
-            return (hosts_by_id if kind == "host" else runners_by_id).get(entry.minted_id)
-
+        index = _Index.of(self._reader.snapshot())
         declared_hosts = {host.key: host for _, fixture in fixtures for host in fixture.hosts}
-
-        def host_roster(key: str) -> tuple[frozenset[str], frozenset[str]] | None:
-            host = declared_hosts.get(key)
-            if host is not None:
-                return (
-                    frozenset(item.slug for item in host.subscriptions),
-                    frozenset(item.workspace_id for item in host.workspaces),
-                )
-            row = held_row("host", key)
-            if row is None:
-                return None
-            subscriptions = cast(list[dict[str, object]], _json_list(row["subscriptions"]))
-            workspaces = cast(list[dict[str, object]], _json_list(row["workspaces"]))
-            return (
-                frozenset(str(item["slug"]) for item in subscriptions),
-                frozenset(str(item["workspace_id"]) for item in workspaces),
-            )
-
-        def check_offline(document: Document, path: tuple[str | int, ...], record: Host | Runner) -> None:
-            if record.presence != "offline":
-                return
-            seen = resolve_invitation_time(record.last_seen or DEFAULT_OFFLINE_LAST_SEEN, instant)
-            if instant - seen <= snapshot.cutoff:
-                where = document.location((*path, "last_seen" if record.last_seen is not None else "presence"))
-                raise ApplicationRefusal(
-                    f"{where}: offline {record.key} last_seen must be older than the env's offline cutoff "
-                    f"({int(snapshot.cutoff.total_seconds())}s)"
-                )
-
+        _check_host_names(fixtures, index)
         usernames: dict[str, dict[str, str]] = {}
         for document, fixture in fixtures:
-            for index, host in enumerate(fixture.hosts):
-                check_offline(document, ("hosts", index), host)
-            for index, runner in enumerate(fixture.runners):
-                path = ("runners", index)
-                check_offline(document, path, runner)
-                if runner.host is not None:
-                    roster = host_roster(runner.host)
-                    if roster is None:
-                        raise ApplicationRefusal(
-                            f"{document.location((*path, 'host'))}: unresolved host reference {runner.host}"
-                        )
-                    subscriptions, workspaces = roster
-                    if runner.subscription is not None and runner.subscription not in subscriptions:
-                        raise ApplicationRefusal(
-                            f"{document.location((*path, 'subscription'))}: subscription {runner.subscription} "
-                            f"is not in host {runner.host}'s roster"
-                        )
-                    for position, binding in enumerate(runner.bindings):
-                        if binding.workspace not in workspaces:
-                            raise ApplicationRefusal(
-                                f"{document.location((*path, 'bindings', position, 'workspace'))}: workspace "
-                                f"{binding.workspace} is not one host {runner.host} declares"
-                            )
-                references = [((*path, "projects", position), slug) for position, slug in enumerate(runner.projects)]
-                references += [
-                    ((*path, "bindings", position, "project"), binding.project)
-                    for position, binding in enumerate(runner.bindings)
-                ]
-                for where, slug in references:
-                    if ("project", None, slug) not in declarations.records and slug not in snapshot.projects:
-                        raise ApplicationRefusal(f"{document.location(where)}: unresolved project reference {slug}")
-                resolved: dict[str, str] = {}
-                for name in BRAKES:
-                    brake = cast(Brake | None, getattr(runner, name))
-                    if brake is None or brake.by is None:
-                        continue
-                    declared = declarations.records.get(("person", None, brake.by))
-                    username = declared.username if isinstance(declared, Person) else snapshot.people.get(brake.by)
-                    if username is None:
-                        raise ApplicationRefusal(
-                            f"{document.location((*path, name, 'by'))}: unresolved person reference {brake.by}"
-                        )
-                    resolved[name] = username
-                usernames[runner.key] = resolved
-
-        samples_by: dict[tuple[str, str], list[Row]] = {}
-        for owner, rows in (
-            ("host_id", snapshot.host_samples),
-            ("host_id", snapshot.host_misses),
-            ("runner_id", snapshot.runner_samples),
-            ("runner_id", snapshot.runner_misses),
-        ):
-            for row in rows:
-                table = "samples" if "sampled_at" in row else "misses"
-                samples_by.setdefault((table, str(row[owner])), []).append(row)
-        fleet = newest(snapshot.fleet_pauses, "runner_id")
-        local = newest(snapshot.local_pauses, "runner_id")
-        lifecycle = newest(snapshot.lifecycles, "runner_id")
-
+            for position, host in enumerate(fixture.hosts):
+                _check_offline(document, ("hosts", position), host, index.snapshot)
+            for position, runner in enumerate(fixture.runners):
+                usernames[runner.key] = _resolve_runner(document, position, runner, index, declarations, declared_hosts)
         intentions: list[Intention] = []
         differences: list[Difference] = []
-        for host in (host for _, fixture in fixtures for host in fixture.hosts):
-            row = held_row("host", host.key)
-            entry = snapshot.ledger.get(("host", host.key))
-            if row is None:
-                intentions.append(_create("host", host.key, host, entry, {}))
-                continue
-            identity = str(row["host_id"])
-            held = _Held(row, samples_by.get(("samples", identity), ()), samples_by.get(("misses", identity), ()))
-            declared, env = _host_views(host, held, instant, snapshot)
-            found = _compare("host", host.key, declared, env)
+        for host in declared_hosts.values():
+            intention, found = _plan_host(host, index)
+            intentions.append(intention)
             differences.extend(found)
-            intentions.append(_held_intention("host", host.key, identity, entry, found, host))
         created_hosts = {item.key for item in intentions if item.action == "create"}
         for runner in (runner for _, fixture in fixtures for runner in fixture.runners):
-            row = held_row("runner", runner.key)
-            entry = snapshot.ledger.get(("runner", runner.key))
-            names = usernames.get(runner.key, {})
-            context: dict[str, object] = {"usernames": names}
-            host_row = None if runner.host is None else held_row("host", runner.host)
-            if host_row is not None and runner.host not in created_hosts:
-                context["host_id"] = str(host_row["host_id"])
-            if row is None:
-                intentions.append(_create("runner", runner.key, runner, entry, context))
-                continue
-            identity = str(row["runner_id"])
-            brakes = {
-                "fleet_paused": fleet.get(identity),
-                "local_paused": local.get(identity),
-                "retired": lifecycle.get(identity),
-            }
-            held = _Held(
-                row, samples_by.get(("samples", identity), ()), samples_by.get(("misses", identity), ()), brakes
-            )
-            declared, env = _runner_views(runner, held, instant, snapshot, names)
-            found = _compare("runner", runner.key, declared, env, BRAKES)
+            intention, found = _plan_runner(runner, index, usernames[runner.key], created_hosts)
+            intentions.append(intention)
             differences.extend(found)
-            intentions.append(_held_intention("runner", runner.key, identity, entry, found, runner))
         return ApplicationPlan(tuple(intentions), tuple(differences))
+
+
+def _plan_host(host: Host, index: _Index) -> tuple[Intention, list[Difference]]:
+    row = index.held("host", host.key)
+    entry = index.snapshot.ledger.get(("host", host.key))
+    if row is None:
+        return _create("host", host.key, host, entry, {}), []
+    found = _compare("host", host.key, _declared_view(host, index.snapshot.instant, {}), index.host_view(row))
+    return _held_intention("host", host.key, str(row["host_id"]), entry, found, host), found
+
+
+def _plan_runner(
+    runner: Runner, index: _Index, usernames: Mapping[str, str], created_hosts: set[str]
+) -> tuple[Intention, list[Difference]]:
+    row = index.held("runner", runner.key)
+    entry = index.snapshot.ledger.get(("runner", runner.key))
+    if row is None:
+        context: dict[str, object] = {"usernames": usernames}
+        host_row = None if runner.host is None else index.held("host", runner.host)
+        if host_row is not None and runner.host not in created_hosts:
+            context["host_id"] = str(host_row["host_id"])
+        return _create("runner", runner.key, runner, entry, context), []
+    declared = _declared_view(runner, index.snapshot.instant, usernames)
+    found = _compare("runner", runner.key, declared, index.runner_view(row), BRAKES)
+    return _held_intention("runner", runner.key, str(row["runner_id"]), entry, found, runner), found
 
 
 def _create(

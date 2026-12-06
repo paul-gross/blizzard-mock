@@ -27,19 +27,24 @@ _COLUMNS: dict[str, set[str]] = {
         "reported_version",
         "version_refusal",
     },
-    "runner_pause_facts": {"id", "runner_id", "paused", "set_at", "set_by"},
-    "runner_local_pause_facts": {"id", "runner_id", "paused", "set_at", "set_by", "reason"},
-    "runner_lifecycle_facts": {"id", "runner_id", "retired", "set_at", "set_by"},
     "runner_external_usage": {"runner_id", "sampled_at", "windows", "fingerprint", *_USAGE},
     "runner_external_usage_misses": {"runner_id", "missed_at", "reason", *_USAGE},
     "host_external_usage": {"host_id", "sampled_at", "windows", "fingerprint", *_USAGE},
     "host_external_usage_misses": {"host_id", "missed_at", "reason", *_USAGE},
     "users": {"id", "username"},
 }
+#: Fact tables read newest-per-key: each table's key column and the columns the plan reads.
+_FACTS: dict[str, tuple[str, set[str]]] = {
+    "runner_pause_facts": ("runner_id", {"paused", "set_at", "set_by"}),
+    "runner_local_pause_facts": ("runner_id", {"paused", "set_at", "set_by", "reason"}),
+    "runner_lifecycle_facts": ("runner_id", {"retired", "set_at", "set_by"}),
+    "host_lifecycle_facts": ("host_id", {"retired"}),
+}
 
 
 class StoreRunnersReader:
-    """A :class:`~..domain.fixture.runners.RunnersReader` over the apply's shared hub reads: one query per table."""
+    """A :class:`~..domain.fixture.runners.RunnersReader` over the apply's shared hub reads: one query per table,
+    each fact table read newest-per-key."""
 
     def __init__(
         self,
@@ -72,6 +77,7 @@ class StoreRunnersReader:
         store = self._store()
         store.validate_fixture_rows(drift_shapes(self._instant, tenant))
         rows = store.query_tables(_COLUMNS)
+        facts = {name: store.query_latest_facts(name, key, required) for name, (key, required) in _FACTS.items()}
         usernames = {str(row["id"]): str(row["username"]) for row in rows["users"]}
         people = {
             key: usernames[entry.minted_id]
@@ -84,9 +90,10 @@ class StoreRunnersReader:
             ledger=ledger,
             hosts=rows["hosts"],
             runners=rows["runner_registrations"],
-            fleet_pauses=rows["runner_pause_facts"],
-            local_pauses=rows["runner_local_pause_facts"],
-            lifecycles=rows["runner_lifecycle_facts"],
+            fleet_pauses=facts["runner_pause_facts"],
+            local_pauses=facts["runner_local_pause_facts"],
+            lifecycles=facts["runner_lifecycle_facts"],
+            host_lifecycles=facts["host_lifecycle_facts"],
             runner_samples=rows["runner_external_usage"],
             runner_misses=rows["runner_external_usage_misses"],
             host_samples=rows["host_external_usage"],

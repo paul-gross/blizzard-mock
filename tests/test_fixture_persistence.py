@@ -400,3 +400,35 @@ def test_runners_apply_in_one_insert_per_table_and_a_rerun_writes_nothing(tmp_pa
     assert not any(sql.startswith("INSERT") for sql in observed.statements)
     assert (tmp_path / "fixtures" / "ledger.db").read_bytes() == ledger
     engine.dispose()
+
+
+@pytest.mark.needs_blizzard
+def test_runners_read_only_each_runners_newest_brake_fact(tmp_path: Path) -> None:
+    engine = _hub_store(tmp_path / "hub.db")
+    store = ReflectedStore(engine, tenant="ten_1").prepare()
+    write_fixture_batch(tmp_path, store, _runners_batch(_runners_plan(store, tmp_path), tmp_path))
+    later = {"tenant_id": "ten_1", "set_at": "2026-06-01 12:00:00", "set_by": "op"}
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO runner_pause_facts (runner_id, paused, set_at, set_by, tenant_id)"
+                " VALUES ('rn_r0', 0, :set_at, :set_by, :tenant_id)"
+            ),
+            later,
+        )
+        conn.execute(
+            text(
+                "INSERT INTO runner_lifecycle_facts (runner_id, retired, set_at, set_by, tenant_id)"
+                " VALUES ('rn_r1', 0, :set_at, :set_by, :tenant_id)"
+            ),
+            later,
+        )
+    with SQLObserver(engine) as observed:
+        plan = _runners_plan(store, tmp_path)
+    assert {(d.key, d.field, d.env) for d in plan.differences} == {
+        ("r0", "fleet_paused", None),
+        ("r1", "retired", None),
+    }
+    fact_reads = [sql for sql in observed.statements if "max(runner_pause_facts.id)" in sql.lower()]
+    assert len(fact_reads) == 1
+    engine.dispose()

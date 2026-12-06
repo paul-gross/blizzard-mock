@@ -310,3 +310,39 @@ def test_an_absolute_time_without_a_timezone_is_refused() -> None:
         "    fleet_paused: {at: -1h, by: dana}", "    fleet_paused: {at: '2026-01-01T00:00:00', by: dana}"
     )
     assert "timezone" in refusal(text, "    fleet_paused: {at: '2026-01-01T00:00:00', by: dana}", reads=0)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "message"),
+    [
+        ("    fleet_paused: {at: -1h, by: dana}", "    fleet_paused: {at: -1h, reason: busy}", "carries no reason"),
+        ("    agents: 1\n", "    agents: 1\n    retired: {at: -1h, reason: gone}\n", "carries no reason"),
+        ("    projects: [default]", "    projects: [default, default]", "second projects entry"),
+    ],
+    ids=["fleet-pause-reason", "retirement-reason", "repeated-project"],
+)
+def test_a_field_the_store_cannot_hold_as_declared_is_refused(before: str, after: str, message: str) -> None:
+    text = WORLD.replace(before, after, 1)
+    needle = next(line for line in after.splitlines() if line not in before.splitlines())
+    assert message in refusal(text, needle, reads=0)
+
+
+SECOND_HOST = "  - {key: rack-b, name: rack-a, presence: never-connected}\n"
+
+
+def test_a_second_live_host_under_one_name_is_refused() -> None:
+    declared = WORLD.replace("runners:\n", SECOND_HOST + "runners:\n", 1)
+    assert "second live host" in refusal(declared, SECOND_HOST.rstrip("\n"), reads=1)
+    alone = "fixture: 1\nkind: runners\nname: other\nhosts:\n" + SECOND_HOST
+    state = held(WORLD)
+    assert "held by another live host" in refusal(alone, SECOND_HOST.rstrip("\n"), state, reads=1)
+    retired = replace(state, host_lifecycles=({"id": 1, "host_id": "hs_rack-a", "retired": True},))
+    assert [item.action for item in plan(alone, retired).intentions] == ["create"]
+
+
+def test_a_cleared_brake_reads_as_not_set() -> None:
+    state = held(WORLD)
+    cleared = replace(state, fleet_pauses=[{**row, "paused": False} for row in state.fleet_pauses])
+    assert [(d.key, d.field, d.env) for d in plan(WORLD, cleared).differences] == [("solo", "fleet_paused", None)]
+    unpaused = WORLD.replace("    fleet_paused: {at: -1h, by: dana}\n", "")
+    assert plan(unpaused, cleared).differences == ()

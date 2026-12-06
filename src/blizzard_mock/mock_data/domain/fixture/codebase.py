@@ -6,7 +6,7 @@ from typing import Literal, Protocol, cast
 
 from .application import ApplicationPlan, ApplicationRefusal, Difference, Document, Intention
 from .models import CodebaseFixture
-from .time import resolve_invitation_time
+from .time import resolve_fixture_instant
 
 
 class HistoryForge(Protocol):
@@ -43,7 +43,7 @@ class CodebaseHandler:
                 {
                     "message": commit.message,
                     "author": self._people.get(commit.author, commit.author),
-                    "at": resolve_invitation_time(commit.at, self._instant).isoformat(),
+                    "at": resolve_fixture_instant(commit.at, self._instant).isoformat(),
                     "files": dict(commit.files),
                 }
                 for commit in fixture.history

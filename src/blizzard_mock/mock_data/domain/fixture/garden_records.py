@@ -8,7 +8,7 @@ from .. import ids
 from ..facts import FactRow
 from .application import Intention
 from .persistence import EntropyNeed, LedgerEntry, StoreBatch, StoreInputs
-from .time import resolve_invitation_time
+from .time import resolve_fixture_instant
 
 
 def _work(
@@ -84,7 +84,7 @@ class GardenRecords:
                         "class": item.value["class"],
                         "title": item.value["title"],
                         "body": item.value["body"],
-                        "created_at": resolve_invitation_time(str(item.value["at"]), anchor),
+                        "created_at": resolve_fixture_instant(str(item.value["at"]), anchor),
                         "source_artifact_id": None,
                         "ref": None,
                     },
@@ -102,7 +102,7 @@ class GardenRecords:
                             "closure": closure["kind"],
                             "reason": None,
                             "closed_by": item.context["closure_actor_id"],
-                            "closed_at": resolve_invitation_time(str(closure["at"]), anchor),
+                            "closed_at": resolve_fixture_instant(str(closure["at"]), anchor),
                             "item_outcome": closure.get("item_outcome"),
                             "source": "hub" if minted else None,
                             "ref": identity if minted else None,

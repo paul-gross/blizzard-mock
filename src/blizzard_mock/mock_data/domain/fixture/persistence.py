@@ -39,11 +39,8 @@ class EntropyNeed(NamedTuple):
 
 @dataclass(frozen=True)
 class StoreInputs:
-    """What the engine hands every contributor when composing: the tenant, apply instant, and resolved values.
-
-    ``identities`` and ``token_hashes`` answer the contributors' entropy needs; ``hub_ids`` holds the hub's ids read
-    after config apply, so a row may name a record created by the same apply.
-    """
+    """A contributor's composing inputs: tenant, apply instant, the answers to its entropy needs (``identities``,
+    ``token_hashes``), and ``hub_ids``, the hub's ids as read after config apply."""
 
     tenant: str
     instant: datetime
@@ -77,6 +74,8 @@ class ReadFixtureStore(Protocol):
     def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]: ...
 
     def query_latest_memberships(self) -> list[Mapping[str, object]]: ...
+
+    def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]: ...
 
     def has_column(self, table: str, column: str) -> bool: ...
 

@@ -115,6 +115,9 @@ def test_garden_preflight_resolves_adopted_person_for_held_closure(tmp_path: Pat
         def query_latest_memberships(self) -> list[Mapping[str, object]]:
             return [{"user_id": "user-1", "role": "admin", "set_at": instant, "set_by": "operator"}]
 
+        def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
+            return []
+
         def has_column(self, table: str, column: str) -> bool:
             return True
 
@@ -365,6 +368,9 @@ people: [{key: alice, username: alice, display_name: Alice, email: alice@example
             return True
 
         def query_latest_memberships(self) -> list[Mapping[str, object]]:
+            return []
+
+        def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
             return []
 
         def validate_fixture_rows(self, rows: object) -> None:
@@ -1063,6 +1069,9 @@ def test_refusal_from_the_second_plan_after_creation_is_an_apply_failure(tmp_pat
 
 
 class _EmptyStore:
+    def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
+        return []
+
     def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
         return {name: [] for name in columns}
 

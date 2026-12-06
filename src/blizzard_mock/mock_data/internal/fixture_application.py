@@ -153,6 +153,9 @@ class _ReadStore:
     def query_latest_memberships(self) -> list[Mapping[str, object]]:
         return self._store.query_latest_memberships()
 
+    def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
+        return self._store.query_latest_facts(name, key, required)
+
     def has_column(self, table: str, column: str) -> bool:
         return self._store.has_column(table, column)
 

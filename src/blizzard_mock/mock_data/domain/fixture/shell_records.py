@@ -6,7 +6,7 @@ from datetime import datetime
 from ..facts import FactRow
 from .application import Intention
 from .persistence import EntropyNeed, LedgerEntry, StoreBatch, StoreInputs
-from .time import resolve_invitation_time
+from .time import resolve_fixture_instant
 
 
 def _work(
@@ -112,8 +112,8 @@ class ShellRecords:
                             "role": item.value["role"],
                             "token_hash": inputs.token_hashes[(item.kind, item.key)],
                             "created_by": "operator",
-                            "created_at": resolve_invitation_time(str(item.value["at"]), anchor),
-                            "expires_at": resolve_invitation_time(str(item.value["expires"]), anchor),
+                            "created_at": resolve_fixture_instant(str(item.value["at"]), anchor),
+                            "expires_at": resolve_fixture_instant(str(item.value["expires"]), anchor),
                         },
                     )
                 )

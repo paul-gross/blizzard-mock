@@ -813,3 +813,27 @@ def test_runners_step_three_refusals_write_nothing(
         assert not any(method != "GET" for method, _, _ in requests)
     assert runner_rows(target) == before
     assert ledger_bytes(target) == ledger
+
+
+def test_runners_resolve_a_same_apply_project_and_an_earlier_applys_person(target: FixtureApplyEnvironment) -> None:
+    report(command(target, "apply", people_document(target, person("dana", "dana", "dana@example.com"))))
+    directory = target.scratch / "later"
+    directory.mkdir()
+    (directory / "projects.yaml").write_text(
+        "fixture: 1\nname: projects\nkind: shell\nprojects: [{slug: billing, name: Billing}]\n"
+    )
+    text = RUNNERS.replace("    projects: [default]\n", "    projects: [default, billing]\n").replace(
+        "    bindings: [{project: default, workspace: rack-a-ws}]\n    agents: 2",
+        "    bindings: [{project: billing, workspace: rack-a-ws}]\n    agents: 2",
+    )
+    (directory / "runners.yaml").write_text(text)
+    applied = report(command(target, "apply", directory))
+    assert applied["created"] == {"project": 1, "host": 1, "runner": 6}
+    runners = listed_runners(target)
+    assert [item["slug"] for item in runners["night"]["projects"]] == ["default", "billing"]
+    assert [item["slug"] for item in runners["box-1"]["projects"]] == ["billing"]
+    assert (runners["old"]["retired_by"], runners["gpu"]["hub_paused"]) == ("dana", True)
+    before = runner_rows(target)
+    again = report(command(target, "apply", directory))
+    assert (again["created"], again["unreconciled"]) == ({}, [])
+    assert runner_rows(target) == before
