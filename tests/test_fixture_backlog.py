@@ -18,6 +18,8 @@ from blizzard_mock.mock_data.domain.fixture.backlog import (
     BacklogSnapshot,
     ForgeItem,
     Group,
+    HubItemSnapshot,
+    HubWorkItem,
     SeedResult,
     pack,
     shell_references,
@@ -33,11 +35,22 @@ INSTANT = datetime(2026, 3, 1, tzinfo=UTC)
 class Reader:
     """A snapshot and a forge that holds ``held`` by key; every check is recorded."""
 
-    def __init__(self, snapshot: BacklogSnapshot, held: Mapping[str, SeedResult] | None = None) -> None:
+    def __init__(
+        self,
+        snapshot: BacklogSnapshot,
+        held: Mapping[str, SeedResult] | None = None,
+        hub: HubItemSnapshot | None = None,
+    ) -> None:
         self.value = snapshot
         self.held = dict(held or {})
+        self.hub = hub or HubItemSnapshot({"default": "p_1"}, {"standard": "u_1"}, {})
         self.checks: list[list[ForgeItem]] = []
         self.requested: tuple[frozenset[str], frozenset[str]] | None = None
+        self.hub_requested: frozenset[str] | None = None
+
+    def hub_items(self, keys: frozenset[str]) -> HubItemSnapshot:
+        self.hub_requested = keys
+        return self.hub
 
     def snapshot(self, repositories: frozenset[str], people: frozenset[str]) -> BacklogSnapshot:
         self.requested = (repositories, people)
@@ -218,15 +231,115 @@ def test_label_counts_when_declared_in_another_document_or_recorded_earlier() ->
         plan([document(issue)], Reader(snapshot(), held_only))
 
 
-def test_duplicate_work_key_and_hub_items_are_refused_without_reads() -> None:
+def test_duplicate_work_key_is_refused_without_reads() -> None:
     reader = Reader(snapshot())
     twice = "issues:\n" + "  - {key: one, repo: toy-api, title: T, body: B, author: dana}\n" * 2
     with pytest.raises(ApplicationRefusal, match=r"backlog\.yaml:6: duplicate work key one"):
         plan([document(twice)], reader)
-    hub = "hub_items:\n  - {key: intake, source: hub, project: default, title: T, body: B}\n"
-    with pytest.raises(ApplicationRefusal, match=r"backlog\.yaml:5: hub items are not yet applied"):
-        plan([document(hub)], reader)
+    shared = (
+        "issues:\n  - {key: one, repo: toy-api, title: T, body: B, author: dana}\n"
+        "hub_items:\n  - {key: one, source: hub, project: default, title: T, body: B}\n"
+    )
+    with pytest.raises(ApplicationRefusal, match=r"backlog\.yaml:7: duplicate work key one"):
+        plan([document(shared)], reader)
     assert reader.requested is None
+    assert reader.hub_requested is None
+
+
+HUB = """hub_items:
+  - key: intake
+    source: hub
+    project: default
+    title: Intake
+    body: Triage the queue.
+"""
+
+
+def pending(key: str, after_ref: int) -> LedgerEntry:
+    return LedgerEntry("t_1", "hub_item", key, "hub", None, after_ref, "pending", "old")
+
+
+def hub_done(key: str, chunk: str) -> LedgerEntry:
+    return LedgerEntry("t_1", "hub_item", key, "hub", chunk, None, "done", "old")
+
+
+def work_item(ref: str, chunk: str, *, title: str = "Intake", project: str = "p_1") -> HubWorkItem:
+    return HubWorkItem(ref, project, title, "Triage the queue.", "normal", chunk, "u_1")
+
+
+def hub_plan(ledger: Mapping[str, LedgerEntry], items: Sequence[HubWorkItem], body: str = HUB) -> ApplicationPlan:
+    hub = HubItemSnapshot({"default": "p_1", "other": "p_2"}, {"standard": "u_1", "rush": "u_2"}, ledger, items)
+    reader = Reader(snapshot(), hub=hub)
+    result = plan([document(body)], reader)
+    assert reader.hub_requested == frozenset({"intake"})
+    assert reader.requested is None
+    return result
+
+
+def test_an_unrecorded_hub_item_is_created_with_its_declared_fields() -> None:
+    body = HUB + "    stated_priority: high\n    urgency: rush\n"
+    [item] = hub_plan({}, [], body).intentions
+    assert (item.kind, item.key, item.action) == ("hub_item", "intake", "create")
+    assert item.value == {"title": "Intake", "body": "Triage the queue.", "stated_priority": "high", "urgency": "rush"}
+    assert item.context == {"project": "default"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "line", "message"),
+    [
+        ("project: default", "project: nowhere", 7, "unresolved project reference nowhere"),
+        ("body: Triage the queue.", "body: Triage the queue.\n    urgency: never", 10, "unresolved urgency"),
+    ],
+)
+def test_hub_item_references_resolve_or_refuse_at_their_line(old: str, new: str, line: int, message: str) -> None:
+    with pytest.raises(ApplicationRefusal, match=f"backlog.yaml:{line}: {message}"):
+        hub_plan({}, [], HUB.replace(old, new))
+
+
+def test_recovery_adopts_the_one_candidate_minted_since_the_counter() -> None:
+    items = [
+        work_item("2", "ch_before"),
+        work_item("3", "ch_other_title", title="Else"),
+        work_item("4", "ch_other_project", project="p_2"),
+        work_item("5", "ch_recorded"),
+        work_item("6", "ch_minted"),
+    ]
+    ledger = {"intake": pending("intake", 3), "copy": hub_done("copy", "ch_recorded")}
+    [item] = hub_plan(ledger, items).intentions
+    assert (item.action, item.context) == ("adopt", {"minted_id": "ch_minted"})
+
+
+def test_recovery_with_no_candidate_posts_again() -> None:
+    [item] = hub_plan({"intake": pending("intake", 7)}, [work_item("6", "ch_old")]).intentions
+    assert item.action == "create"
+
+
+def test_recovery_with_several_candidates_refuses_naming_their_refs() -> None:
+    items = [work_item("9", "ch_a"), work_item("10", "ch_b")]
+    with pytest.raises(
+        ApplicationRefusal, match=r"backlog\.yaml:5: hub item intake has 2 recovery candidates: refs 9, 10"
+    ):
+        hub_plan({"intake": pending("intake", 9)}, items)
+
+
+def test_a_recorded_hub_item_is_compared_and_differences_name_the_field() -> None:
+    body = HUB + "    stated_priority: normal\n    urgency: rush\n"
+    held = HubWorkItem("1", "p_2", "Renamed", "Triage the queue.", "normal", "ch_1", "u_1")
+    result = hub_plan({"intake": hub_done("intake", "ch_1")}, [held], body)
+    assert [(item.key, item.action) for item in result.intentions] == [("intake", "unreconciled")]
+    assert result.differences == (
+        Difference("hub_item", "intake", "title", "Renamed", "Intake"),
+        Difference("hub_item", "intake", "project", "other", "default"),
+        Difference("hub_item", "intake", "urgency", "standard", "rush"),
+    )
+    same = hub_plan({"intake": hub_done("intake", "ch_1")}, [work_item("1", "ch_1")])
+    assert [item.action for item in same.intentions] == ["unchanged"]
+    assert same.differences == ()
+
+
+def test_a_recorded_hub_item_the_store_no_longer_holds_is_created_again() -> None:
+    [item] = hub_plan({"intake": hub_done("intake", "ch_gone")}, [work_item("1", "ch_other")]).intentions
+    assert item.action == "create"
 
 
 def test_items_in_a_repository_this_apply_creates_are_created_unchecked() -> None:

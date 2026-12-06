@@ -1,6 +1,6 @@
 """Read the selected tenant's fixture planning state through the hub's public API."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 import httpx2 as httpx
@@ -226,6 +226,46 @@ def sync_graphs(base_url: str, *, transport: httpx.BaseTransport | None = None) 
         if entry.status == "failed"
     )
     return GraphSync(body.ok, failed)
+
+
+class _MintedHubItem(BaseModel):
+    ref: str
+    chunk_id: str
+
+
+@dataclass(frozen=True)
+class MintedHubItem:
+    """A posted hub item: its ref in the ``hub`` source, and the ``not_ready`` chunk minted with it."""
+
+    ref: str
+    chunk_id: str
+
+
+def post_hub_item(
+    base_url: str,
+    tenant_id: str,
+    project: str,
+    body: Mapping[str, object],
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> MintedHubItem:
+    """Mint one hub item, and its chunk, in ``project`` of ``tenant_id``; no body enters a diagnostic."""
+    path = "/api/work-sources/hub/items"
+    try:
+        with _client(base_url, transport) as client:
+            response = client.post(
+                path, params={"project": project}, headers={"X-Blizzard-Tenant": tenant_id}, json=dict(body)
+            )
+        if not 200 <= response.status_code < 300:
+            raise HubRefusal(f"hub request {path} failed (HTTP {response.status_code})")
+        minted = _MintedHubItem.model_validate(response.json(), strict=True)
+    except ValidationError:
+        raise HubRefusal(f"invalid hub response {path}") from None
+    except (httpx.HTTPError, ValueError) as exc:
+        if isinstance(exc, HubRefusal):
+            raise
+        raise HubRefusal(f"hub request {path} failed") from None
+    return MintedHubItem(minted.ref, minted.chunk_id)
 
 
 def write_hub(base_url: str, tenant_id: str, path: str, body: object) -> None:

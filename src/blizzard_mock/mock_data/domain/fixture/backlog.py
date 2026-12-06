@@ -5,7 +5,7 @@ the forge writes or refuses the issue and its thread together; items are packed 
 :data:`BATCH_ITEMS`, and an issue whose own thread exceeds that travels alone.
 """
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, cast
@@ -13,7 +13,7 @@ from typing import Protocol, cast
 from .application import ApplicationPlan, ApplicationRefusal, Difference, Document, Intention
 from .fillers.text import generate_text
 from .fillers.thread import generate_thread
-from .models import BacklogFixture, Fixture, Issue, ShellFixture
+from .models import BacklogFixture, Fixture, HubItem, Issue, ShellFixture
 from .persistence import LedgerEntry
 from .time import resolve_invitation_time
 
@@ -53,10 +53,41 @@ class BacklogSnapshot:
     absent_repositories: frozenset[str] = frozenset()
 
 
+@dataclass(frozen=True)
+class HubWorkItem:
+    """A work item of the tenant's ``hub`` source, with the chunk ``chunk_work_refs`` gives it and that chunk's
+    urgency."""
+
+    ref: str
+    project_id: str
+    title: str
+    body: str
+    stated_priority: str | None
+    chunk_id: str | None
+    urgency_id: str | None
+
+
+@dataclass(frozen=True)
+class HubItemSnapshot:
+    """What the tenant holds that a backlog's hub items resolve and recover against.
+
+    ``projects`` and ``urgencies`` map each slug the apply or the env holds to its id, ``None`` for one this apply
+    creates. ``ledger`` holds the tenant's ``hub_item`` rows by key, and ``items`` the ``hub`` source's work items, read
+    only when a row needs them.
+    """
+
+    projects: Mapping[str, str | None]
+    urgencies: Mapping[str, str | None]
+    ledger: Mapping[str, LedgerEntry]
+    items: Sequence[HubWorkItem] = ()
+
+
 class BacklogReader(Protocol):
     def snapshot(self, repositories: frozenset[str], people: frozenset[str]) -> BacklogSnapshot: ...
 
     def check(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]: ...
+
+    def hub_items(self, keys: frozenset[str]) -> HubItemSnapshot: ...
 
 
 def shell_references(fixtures: Sequence[Fixture]) -> tuple[dict[str, str], dict[str, str]]:
@@ -193,6 +224,51 @@ def _group_key(group: Group) -> str:
     return str(head["key"])
 
 
+def recovery_candidates(
+    record: HubItem, entry: LedgerEntry, snapshot: HubItemSnapshot, held: Collection[str]
+) -> list[HubWorkItem]:
+    """The work items a pending hub item's interrupted POST may have minted.
+
+    Each is in the item's project, at or past the counter read before the POST, with the item's title and body, and
+    holds a chunk no ledger row records. Title and body alone do not identify an item: every copy of a backlog shares
+    them.
+    """
+    project = snapshot.projects.get(record.project)
+    after = entry.after_ref if entry.after_ref is not None else 1
+    return [
+        item
+        for item in snapshot.items
+        if project is not None
+        and item.project_id == project
+        and item.ref.isdigit()
+        and int(item.ref) >= after
+        and item.title == record.title
+        and item.body == record.body
+        and item.chunk_id is not None
+        and item.chunk_id not in held
+    ]
+
+
+def _hub_item_differences(
+    key: str, declared: Mapping[str, object], project: str, item: HubWorkItem, snapshot: HubItemSnapshot
+) -> list[Difference]:
+    """Each declared field the held work item, or the chunk it minted, holds otherwise; slugs shown for ids."""
+    differences = [
+        Difference("hub_item", key, name, held, declared[name])
+        for name, held in (("title", item.title), ("body", item.body), ("stated_priority", item.stated_priority))
+        if name in declared and held != declared[name]
+    ]
+    if snapshot.projects.get(project) != item.project_id:
+        slugs = {identity: slug for slug, identity in snapshot.projects.items() if identity is not None}
+        differences.append(Difference("hub_item", key, "project", slugs.get(item.project_id, item.project_id), project))
+    urgency = declared.get("urgency")
+    if isinstance(urgency, str) and snapshot.urgencies.get(urgency) != item.urgency_id:
+        slugs = {identity: slug for slug, identity in snapshot.urgencies.items() if identity is not None}
+        held = slugs.get(item.urgency_id, item.urgency_id) if item.urgency_id is not None else None
+        differences.append(Difference("hub_item", key, "urgency", held, urgency))
+    return differences
+
+
 class BacklogHandler:
     def __init__(self, reader: BacklogReader, *, cap: int = BATCH_ITEMS) -> None:
         self._reader = reader
@@ -210,14 +286,76 @@ class BacklogHandler:
                             f"duplicate label {name} for repository {record.repo}"
                         )
                     labels.add((record.repo, name))
-            for index, issue in enumerate(fixture.issues):
-                if issue.key in work:
-                    raise ApplicationRefusal(f"{document.location(('issues', index))}: duplicate work key {issue.key}")
-                work.add(issue.key)
-            if fixture.hub_items:
-                raise ApplicationRefusal(f"{document.location(('hub_items', 0))}: hub items are not yet applied")
+            for section, records in (("issues", fixture.issues), ("hub_items", fixture.hub_items)):
+                for index, record in enumerate(records):
+                    if record.key in work:
+                        raise ApplicationRefusal(
+                            f"{document.location((section, index))}: duplicate work key {record.key}"
+                        )
+                    work.add(record.key)
 
     def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan:
+        forge = self._plan_forge(documents, prefix)
+        hub = self._plan_hub_items(documents)
+        return ApplicationPlan((*forge.intentions, *hub.intentions), (*forge.differences, *hub.differences))
+
+    def _plan_hub_items(self, documents: Sequence[Document]) -> ApplicationPlan:
+        keys = frozenset(item.key for _, fixture in _fixtures(documents) for item in fixture.hub_items)
+        if not keys:
+            return ApplicationPlan((), ())
+        snapshot = self._reader.hub_items(keys)
+        chunks = {item.chunk_id: item for item in snapshot.items if item.chunk_id is not None}
+        held = {entry.minted_id for entry in snapshot.ledger.values() if entry.minted_id is not None}
+        intentions: list[Intention] = []
+        differences: list[Difference] = []
+        for document, fixture in _fixtures(documents):
+            for index, record in enumerate(fixture.hub_items):
+                base: tuple[str | int, ...] = ("hub_items", index)
+                if record.project not in snapshot.projects:
+                    raise ApplicationRefusal(
+                        f"{document.location((*base, 'project'))}: unresolved project reference {record.project}"
+                    )
+                if record.urgency is not None and record.urgency not in snapshot.urgencies:
+                    raise ApplicationRefusal(
+                        f"{document.location((*base, 'urgency'))}: unresolved urgency reference {record.urgency}"
+                    )
+                value: dict[str, object] = {"title": record.title, "body": record.body}
+                if record.stated_priority is not None:
+                    value["stated_priority"] = record.stated_priority
+                if record.urgency is not None:
+                    value["urgency"] = record.urgency
+                create = Intention("hub_item", record.key, "create", value, {"project": record.project})
+                entry = snapshot.ledger.get(record.key)
+                if entry is None:
+                    intentions.append(create)
+                elif entry.state == "pending":
+                    found = recovery_candidates(record, entry, snapshot, held)
+                    if len(found) > 1:
+                        raise ApplicationRefusal(
+                            f"{document.location(base)}: hub item {record.key} has {len(found)} recovery candidates: "
+                            f"refs {', '.join(item.ref for item in found)}"
+                        )
+                    if found:
+                        chunk = cast(str, found[0].chunk_id)
+                        held.add(chunk)
+                        intentions.append(Intention("hub_item", record.key, "adopt", context={"minted_id": chunk}))
+                    else:
+                        intentions.append(create)
+                else:
+                    item = chunks.get(entry.minted_id) if entry.minted_id is not None else None
+                    if item is None:
+                        intentions.append(create)
+                        continue
+                    found_differences = _hub_item_differences(record.key, value, record.project, item, snapshot)
+                    differences.extend(found_differences)
+                    intentions.append(
+                        Intention("hub_item", record.key, "unreconciled" if found_differences else "unchanged")
+                    )
+        return ApplicationPlan(tuple(intentions), tuple(differences))
+
+    def _plan_forge(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan:
+        if not any(fixture.labels or fixture.issues for _, fixture in _fixtures(documents)):
+            return ApplicationPlan((), ())
         repositories: set[str] = set()
         people: set[str] = set()
         for _, fixture in _fixtures(documents):

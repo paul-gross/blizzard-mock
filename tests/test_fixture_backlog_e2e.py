@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -141,6 +142,88 @@ def test_backlog_reads_back_ingests_copies_by_prefix_and_refuses_or_reports_chan
         assert refused.returncode == 2, (refused.stdout, refused.stderr)
         assert f"{backlog}:11: label wontfix is not declared" in refused.stderr
     assert (issues(target), ledger(target)) == (copies, rows)
+
+
+HUB_ITEM = """fixture: 1
+kind: backlog
+name: intake
+hub_items:
+  - key: intake
+    source: hub
+    project: default
+    title: Triage the queue
+    body: Sort what came in overnight.
+"""
+
+ITEMS_PATH = "/api/work-sources/hub/items?project=default"
+#: A path no apply posts to, so the relay only observes.
+UNFAILED = "/unposted"
+
+
+def hub_rows(target: FixtureApplyEnvironment) -> list[tuple[object, ...]]:
+    with sqlite3.connect(Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db") as db:
+        return db.execute(
+            "SELECT key, minted_id, after_ref, state FROM fixture_keys WHERE kind = 'hub_item' ORDER BY key"
+        ).fetchall()
+
+
+def test_a_hub_item_is_minted_once_and_compared_after(target: FixtureApplyEnvironment) -> None:
+    backlog = document(target, HUB_ITEM)
+    tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
+
+    with target.failing_hub(UNFAILED) as requests:
+        assert report(command(target, "apply", backlog))["created"] == {"hub_item": 1}
+    assert [path for method, path, _ in requests if method == "POST" and path == ITEMS_PATH] == [ITEMS_PATH]
+    [(key, chunk, after_ref, state)] = hub_rows(target)
+    assert (key, after_ref, state) == ("intake", None, "done")
+    [item] = get(target, f"/api/chunks/{chunk}/work-items", tenant)["items"]
+    assert (item["title"], item["body"]) == ("Triage the queue", "Sort what came in overnight.")
+
+    assert not any(report(command(target, "apply", backlog))["created"].values())
+    assert hub_rows(target) == [("intake", chunk, None, "done")]
+
+    document(target, HUB_ITEM.replace("title: Triage the queue", "title: Triage the backlog"))
+    result = report(command(target, "apply", backlog), 3)
+    assert [(d["kind"], d["key"], d["field"], d["env"]) for d in result["unreconciled"]] == [
+        ("hub_item", "intake", "title", "Triage the queue")
+    ]
+
+
+def test_a_hub_item_posted_before_a_crash_is_adopted_and_two_candidates_refuse(
+    target: FixtureApplyEnvironment,
+) -> None:
+    backlog = document(target, HUB_ITEM)
+    tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
+
+    with target.failing_hub(ITEMS_PATH, after_effect=True):
+        stopped = command(target, "apply", backlog)
+    assert stopped.returncode == 4, (stopped.stdout, stopped.stderr)
+    [(_, minted, after_ref, state)] = hub_rows(target)
+    assert (minted, state) == (None, "pending") and isinstance(after_ref, int)
+
+    with target.failing_hub(UNFAILED) as requests:
+        recovered = report(command(target, "apply", backlog))
+    assert [path for method, path, _ in requests if method == "POST" and path == ITEMS_PATH] == []
+    assert recovered["unreconciled"] == []
+    [(_, chunk, _, state)] = hub_rows(target)
+    assert state == "done"
+    [item] = get(target, f"/api/chunks/{chunk}/work-items", tenant)["items"]
+    assert item["title"] == "Triage the queue"
+
+    copy = document(target, HUB_ITEM.replace("key: intake", "key: copy"))
+    with target.failing_hub(ITEMS_PATH, after_effect=True):
+        assert command(target, "apply", copy).returncode == 4
+    twin = httpx.post(
+        target.env["BZ_HUB_URL"] + ITEMS_PATH,
+        headers={"X-Blizzard-Tenant": tenant},
+        json={"title": "Triage the queue", "body": "Sort what came in overnight."},
+        trust_env=False,
+    )
+    assert twin.status_code == 201, twin.text
+    refs = [int(after_ref), int(after_ref) + 1, int(after_ref) + 2]
+    refused = command(target, "apply", copy)
+    assert refused.returncode == 2, (refused.stdout, refused.stderr)
+    assert f"hub item copy has 2 recovery candidates: refs {refs[1]}, {refs[2]}" in refused.stderr
 
 
 def test_a_multi_request_backlog_stopped_after_one_write_finishes_on_rerun(target: FixtureApplyEnvironment) -> None:

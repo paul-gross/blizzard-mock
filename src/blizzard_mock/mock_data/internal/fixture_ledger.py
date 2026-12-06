@@ -94,10 +94,13 @@ def acknowledge(
     created_at: str,
     store: str = "hub",
     *,
-    minted_id: str,
+    minted_id: str | None,
+    after_ref: int | None = None,
 ) -> None:
-    """Record one confirmed effect, in a transaction separate from the remote call."""
-    record_entries(hub_runtime, [LedgerEntry(tenant_id, kind, key, store, minted_id, None, "done", created_at)])
+    """Record one effect, in a transaction separate from the remote call: confirmed under ``minted_id``, or, with
+    none, ``pending`` under the hub counter ``after_ref`` read before a hub item's POST."""
+    state = "done" if minted_id is not None else "pending"
+    record_entries(hub_runtime, [LedgerEntry(tenant_id, kind, key, store, minted_id, after_ref, state, created_at)])
 
 
 def record_entries(hub_runtime: Path, entries: Sequence[LedgerEntry]) -> None:

@@ -7,9 +7,11 @@ from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal.fixture_hub import (
     GraphSync,
     HubRefusal,
+    MintedHubItem,
     TenantNameRefused,
     create_tenant,
     list_open_tenants,
+    post_hub_item,
     read_hub,
     read_identity,
     sync_graphs,
@@ -230,6 +232,46 @@ def test_create_tenant_posts_name_without_tenant_header() -> None:
     assert [(r.method, r.url.path) for r in requests] == [("POST", "/api/admin/tenants")]
     assert json.loads(requests[0].content) == {"name": "fresh"}
     assert "x-blizzard-tenant" not in requests[0].headers
+
+
+def test_post_hub_item_mints_in_the_project_of_the_tenant() -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(201, json={"source": "hub", "ref": "3", "title": "T", "chunk_id": "ch_1"})
+
+    minted = post_hub_item(
+        "http://localhost:1234", "t_2", "default", {"title": "T", "body": "B"}, transport=httpx.MockTransport(handle)
+    )
+
+    assert minted == MintedHubItem("3", "ch_1")
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/api/work-sources/hub/items")
+    assert request.url.params["project"] == "default"
+    assert request.headers["x-blizzard-tenant"] == "t_2"
+    assert json.loads(request.content) == {"title": "T", "body": "B"}
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(302, headers={"location": "http://elsewhere/unsafe"}),
+        httpx.Response(422, json={"detail": "project_required"}),
+        httpx.Response(201, json={"ref": 3, "chunk_id": "ch_1"}),
+        httpx.Response(201, content=b"not json"),
+    ],
+)
+def test_post_hub_item_refuses_a_redirect_a_failure_or_a_malformed_reply(response: httpx.Response) -> None:
+    paths: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return response
+
+    with pytest.raises(HubRefusal):
+        post_hub_item("http://localhost:1234", "t_1", "default", {}, transport=httpx.MockTransport(handle))
+    assert paths == ["/api/work-sources/hub/items"]
 
 
 def test_create_tenant_refused_name_is_distinct_refusal() -> None:

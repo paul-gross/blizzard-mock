@@ -611,7 +611,8 @@ def test_apply_with_injected_collaborators(tmp_path: Path) -> None:
         created_at: str,
         store: str = "hub",
         *,
-        minted_id: str,
+        minted_id: str | None,
+        after_ref: int | None = None,
     ) -> None:
         events.append(("ack", (tenant_id, kind, key, created_at, store, minted_id)))
 
@@ -710,7 +711,8 @@ class _Fleet:
         created_at: str,
         store: str = "hub",
         *,
-        minted_id: str,
+        minted_id: str | None,
+        after_ref: int | None = None,
     ) -> None:
         self.events.append(("ack", tenant_id, kind, key, store, minted_id))
 

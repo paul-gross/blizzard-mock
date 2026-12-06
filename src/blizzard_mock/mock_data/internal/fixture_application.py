@@ -31,10 +31,13 @@ from ..domain.fixture.backlog import (
     BacklogHandler,
     BacklogSnapshot,
     ForgeItem,
+    HubItemSnapshot,
+    HubWorkItem,
     SeedResult,
     shell_references,
 )
 from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
+from ..domain.fixture.models import ShellFixture
 from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
 from ..domain.fixture.prefix import prefix_fixtures
 from ..domain.fixture.records import compose_store_batch, entropy_requests
@@ -43,16 +46,18 @@ from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant
 from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
-from .fixture_backlog_writer import write_forge_items
+from .fixture_backlog_writer import write_forge_items, write_hub_items
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
 from .fixture_forge_plan import plan_forge_repositories
 from .fixture_hub import (
     HubRefusal,
     HubSnapshot,
+    MintedHubItem,
     TenantNameRefused,
     create_tenant,
     list_open_tenants,
+    post_hub_item,
     read_hub,
     read_hub_ids,
     read_identity,
@@ -85,7 +90,8 @@ class Acknowledge(Protocol):
         created_at: str,
         store: str = "hub",
         *,
-        minted_id: str,
+        minted_id: str | None,
+        after_ref: int | None = None,
     ) -> None: ...
 
 
@@ -194,6 +200,7 @@ class Collaborators:
     open_store: Callable[[FixtureEnvironment, str], ReadStoreAccess] = _open_read_store
     open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] = _open_write_store
     write_batch: WriteBatch = write_fixture_batch
+    post_hub_item: Callable[[str, str, str, Mapping[str, object]], MintedHubItem] = post_hub_item
 
 
 def _collaborators() -> Collaborators:
@@ -494,6 +501,69 @@ class _BacklogReader:
     def check(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]:
         return self._client().seed_batch(items, check=True)
 
+    def hub_items(self, keys: frozenset[str]) -> HubItemSnapshot:
+        reader = self._reader
+        fixtures = prefix_fixtures([document.fixture for document in self._documents], self._prefix)
+        shells = [fixture for fixture in fixtures if isinstance(fixture, ShellFixture)]
+        declared_projects = {record.slug for shell in shells for record in shell.projects}
+        declared_urgencies = {record.slug for shell in shells for record in shell.urgencies}
+        projects: dict[str, str | None] = {}
+        urgencies: dict[str, str | None] = {}
+        if reader.tenant_id is None:
+            config = absent_tenant_snapshot().config
+            declared_projects.update(str(item["slug"]) for item in cast(list[dict[str, object]], config["projects"]))
+            declared_urgencies.update(str(item["slug"]) for item in cast(list[dict[str, object]], config["urgencies"]))
+            ledger: dict[str, LedgerEntry] = {}
+        else:
+            ids = reader.collaborators.read_hub_ids(
+                reader.environment.hub_url, reader.tenant_id, {"project", "urgency"}
+            )
+            projects.update({slug: identity for (kind, slug), identity in ids.items() if kind == "project"})
+            urgencies.update({slug: identity for (kind, slug), identity in ids.items() if kind == "urgency"})
+            ledger = {
+                entry.key: entry
+                for entry in reader.ledger.values()
+                if entry.tenant_id == reader.tenant_id and entry.kind == "hub_item" and entry.store == "hub"
+            }
+        projects.update({slug: None for slug in declared_projects if slug not in projects})
+        urgencies.update({slug: None for slug in declared_urgencies if slug not in urgencies})
+        if not keys & ledger.keys():
+            return HubItemSnapshot(projects, urgencies, ledger)
+        rows = reader.open_store().query_tables(
+            {
+                "work_items": {"source", "ref", "project_id", "title", "body", "stated_priority"},
+                "chunk_work_refs": {"chunk_id", "source", "ref"},
+                "chunks": {"chunk_id", "urgency_id"},
+            }
+        )
+        chunks = {str(row["ref"]): str(row["chunk_id"]) for row in rows["chunk_work_refs"] if row["source"] == "hub"}
+        chunk_urgencies = {str(row["chunk_id"]): row["urgency_id"] for row in rows["chunks"]}
+        items: list[HubWorkItem] = []
+        for row in rows["work_items"]:
+            if row["source"] != "hub":
+                continue
+            chunk = chunks.get(str(row["ref"]))
+            urgency = chunk_urgencies.get(chunk) if chunk is not None else None
+            priority = row["stated_priority"]
+            items.append(
+                HubWorkItem(
+                    str(row["ref"]),
+                    str(row["project_id"]),
+                    str(row["title"]),
+                    str(row["body"]),
+                    str(priority) if priority is not None else None,
+                    chunk,
+                    str(urgency) if urgency is not None else None,
+                )
+            )
+        return HubItemSnapshot(projects, urgencies, ledger, tuple(items))
+
+
+def _next_hub_ref(store: ReadFixtureStore) -> int:
+    """The ref the tenant's ``hub`` source mints next; a tenant that never minted one starts at 1."""
+    rows = store.query_tables({"work_item_sequence": {"source", "next_ref"}})["work_item_sequence"]
+    return next((int(cast(int, row["next_ref"])) for row in rows if row["source"] == "hub"), 1)
+
 
 def _handlers(
     reader: _Reader,
@@ -707,9 +777,13 @@ def apply_fixtures(
             collaborators.migrate_ledger(environment.hub_runtime, loaded.first.tenant_id)
             migrated = True
 
-    def record(tenant_id: str, kind: str, key: str, store: str = "hub", *, minted_id: str) -> None:
+    def record(
+        tenant_id: str, kind: str, key: str, store: str = "hub", *, minted_id: str | None, after_ref: int | None = None
+    ) -> None:
         migrate()
-        collaborators.acknowledge(environment.hub_runtime, tenant_id, kind, key, timestamp, store, minted_id=minted_id)
+        collaborators.acknowledge(
+            environment.hub_runtime, tenant_id, kind, key, timestamp, store, minted_id=minted_id, after_ref=after_ref
+        )
 
     try:
         target = selection.tenant_id
@@ -746,7 +820,16 @@ def apply_fixtures(
 
 
 class _Record(Protocol):
-    def __call__(self, tenant_id: str, kind: str, key: str, store: str = "hub", *, minted_id: str) -> None: ...
+    def __call__(
+        self,
+        tenant_id: str,
+        kind: str,
+        key: str,
+        store: str = "hub",
+        *,
+        minted_id: str | None,
+        after_ref: int | None = None,
+    ) -> None: ...
 
 
 def _write(
@@ -779,18 +862,8 @@ def _write(
         if needs_token
     }
     batch = compose_store_batch(plan.intentions, loaded.ledger, tenant, instant, identities, token_hashes)
-    if batch.entries:
-        assert prepared.writer is not None
-        migrate()
-        collaborators.write_batch(
-            environment.hub_runtime,
-            prepared.writer,
-            batch,
-            after_pending=collaborators.after_pending,
-            after_store_commit=collaborators.after_store_commit,
-        )
     for item in plan.intentions:
-        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation", *FORGE_KINDS}:
+        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation", "hub_item", *FORGE_KINDS}:
             continue
         if item.kind == "secret":
             if item.action == "create":
@@ -850,3 +923,30 @@ def _write(
                     minted_id=f"{item.context['owner']}/{item.context['repo']}",
                 )
     write_forge_items(plan.intentions, lambda: collaborators.forge(environment, environment.forge_url), record)
+    opened: list[ReadStoreAccess] = []
+
+    def next_ref() -> int:
+        if prepared.store is not None:
+            return _next_hub_ref(prepared.store.reader)
+        if not opened:
+            opened.append(collaborators.open_store(environment, tenant))
+        return _next_hub_ref(opened[0].reader)
+
+    def post(project: str, body: Mapping[str, object]) -> str:
+        return collaborators.post_hub_item(environment.hub_url, tenant, project, body).chunk_id
+
+    try:
+        write_hub_items(plan.intentions, tenant, next_ref, post, record)
+    finally:
+        for access in opened:
+            access.close()
+    if batch.entries:
+        assert prepared.writer is not None
+        migrate()
+        collaborators.write_batch(
+            environment.hub_runtime,
+            prepared.writer,
+            batch,
+            after_pending=collaborators.after_pending,
+            after_store_commit=collaborators.after_store_commit,
+        )

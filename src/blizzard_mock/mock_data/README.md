@@ -4,12 +4,13 @@
 
 A CLI tool for setting up test cases repeatably. Its create, reset, and scenario
 verbs operate on hub or runner data stores (sqlite or postgres); fixture application
-uses service APIs and direct store writes for shell people and invitations.
+uses service APIs and direct store writes for shell people and invitations, forge
+batches for backlog labels and issues, and the hub's route for backlog work items.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk
   parked on a question," not for rows.
 - File-based **fixtures** describe reusable configuration; application supports
-  shell configuration, people, and invitations.
+  shell configuration, people, invitations, and backlogs.
 - **Reset** returns a store to a known-clean state, so every test run starts
   from the same ground.
 
@@ -29,7 +30,7 @@ own: `board`, `fleet`), and the `fixture` subgroup (`schema`, `check`, `apply`).
 
 **Fourteen `create` verbs plus `scenario board`/`scenario fleet` live.**
 `fixture schema` is offline; `fixture check` and `fixture apply` support shell
-configuration, people, and invitations. The service tier seeds and cleans the real hub/runner stores.
+configuration, people, invitations, and backlogs. The service tier seeds and cleans the real hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is
 a `UsageError`; which store(s) serve a concept is `domain/store_targets.py`'s
@@ -345,6 +346,8 @@ before.
   Missing tenant memberships use the declared role. Invitations have unissued
   tokens. Store batches use pending ledger identities to recover safely after a
   failure; check writes nothing, and an unchanged apply is a store and ledger no-op.
+  Backlog fixtures write labels, issues, and threads to the forge in batches, and
+  hub items one request each, with pending-row recovery after an interruption.
   See the checkout's [fixture guide](../../../fixtures/guide.md) for usage and limits.
 
 ## Design
