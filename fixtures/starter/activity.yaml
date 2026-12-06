@@ -121,6 +121,9 @@ chunks:
     questions:
       - text: Should the webhook log include the customer id?
         answer: {text: "Yes, but hashed.", by: lee, at: -10m}   # answered, not yet delivered
+      - text: Should the log keep the request body, or only its size?   # open: it holds the chunk's status
+        options: [Body, Size only]
+        at: -5m
 
   - key: python-313
     work: [python-313]

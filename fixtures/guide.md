@@ -4,7 +4,7 @@ Fixture documents are YAML data in this checkout, not commands. The library unde
 [`env/`](env/) and [`starter/`](starter/) and the [JSON Schema](schema.json) are
 checkout-relative assets; they are not installed as wheel data. Application supports
 shell configuration, people and invitations, runners-kind hosts and runners, codebase history, backlogs, graphs,
-and gardening configuration and historical proposals, not whole-world seeding.
+gardening configuration and historical proposals, and activity chunks, not whole-world seeding.
 
 ## Check and apply
 
@@ -180,6 +180,35 @@ can follow confirmed writes; retrying adopts effects already present. Valid
 fixture kinds and fields outside the supported subset are refused as not
 yet applied rather than silently ignored. Schema validity alone does not imply
 that a document can be applied.
+
+## Activity
+
+The `activity` kind writes chunks to the hub store as the facts the hub derives status from, in every status but
+`delivering`: `not_ready`, `ready`, `running`, `paused`, `waiting_on_human` (an open question, or a decision at a
+human-judged node or a gate the chunk's runner imposes), `needs_human` (any escalation but `bounce-cap`), `done` and
+`stopped`. A chunk's `history` is a list of visits, oldest first, then its current `node`; each visit carries its own
+lease epoch, owned by the chunk's runner or, at a hub node, by the hub. Work refs name the backlog's issues, which
+resolve through the work source whose locator is the issue's repository. A `done` chunk gets its landing and a closure
+row per issue. An issue written by an older build is refused until the backlog is applied again. Only the chunk id is
+minted; every other id derives from it, so a retry rebuilds the same rows.
+
+A chunk is refused at its line before any write when the hub would derive another status or the invariants would fail:
+a `waiting_on_human` chunk whose questions are all answered; a `running` chunk at a hub node; a runner node or
+`needs_human` with no runner, except an unclaimed `paused` or `stopped` chunk at the entry node; a node or choice its
+graph lacks; history times that do not strictly ascend; an artifact at a node the chunk never visits, or an asset with no
+`content`; a runner that does not serve the project; a decision at a node no human judges and its runner does not gate; a
+`done` or `stopped` chunk whose issue the forge holds open; an issue with no linked work source or two live chunks on one
+issue; and an `after` cycle or unresolved reference.
+
+A held chunk is compared on its declared fields, with its status derived from facts; a difference is unreconciled under
+its field path and nothing is written for it. A chunk naming a hub item adopts the chunk the hub minted for it and writes
+its declared state onto it only while the chunk is as the hub minted it.
+
+Not yet applied, refused with exit 2 naming the field: pull requests, `git_commit` artifacts, bounces, `delivering` and
+`bounce-cap`; `runner: self`, `transcript` and `takeover`; a chunk's `usage` and the fixture's `events` and `generate`.
+
+The env's own runner claims an applied `ready` chunk unless the chunk is `paused` or sits in a tenant that runner does
+not serve. Apply activity into a separate `--tenant` to keep chunks as declared.
 
 ## Write and validate
 

@@ -4,12 +4,12 @@
 
 A CLI tool for setting up test cases repeatably. Its create, reset, and scenario
 verbs operate on hub or runner data stores (sqlite or postgres); fixture application
-uses service APIs and direct store writes for people, invitations, runners-kind hosts and runners, and historical garden
+uses service APIs and direct store writes for people, invitations, runners-kind hosts and runners, activity chunks, and historical garden
 proposals and closures, forge batches for backlog labels and issues, and the hub route for backlog work items.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk
   parked on a question," not for rows.
-- File-based **fixtures** describe reusable shell, runners, codebase, backlog, graph, and gardening state;
+- File-based **fixtures** describe reusable shell, runners, codebase, backlog, graph, gardening, and activity state;
   the [fixture guide](../../../fixtures/guide.md) describes the supported subset.
 - **Reset** returns a store to a known-clean state, so every test run starts
   from the same ground.
