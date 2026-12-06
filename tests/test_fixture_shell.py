@@ -56,6 +56,25 @@ def test_person_adoption_missing_membership_and_role_difference():
     assert [(d.field, d.env, d.fixture) for d in result.differences] == [("role", "guest", "admin")]
 
 
+@pytest.mark.parametrize(
+    ("field", "held", "expected"),
+    [("display_name", "Old Alice", "Alice"), ("email", "old@example.com", "alice@example.com")],
+)
+def test_person_field_difference_is_unreconciled(field: str, held: str, expected: str):
+    fixture = document(
+        "people: [{key: alice, username: alice, display_name: Alice, email: ALICE@example.com, role: admin}]\n"
+    )
+    user = {"id": "u1", "username": "alice", "display_name": "Alice", "email": "alice@example.com", field: held}
+    state = ShellSnapshot(
+        {}, frozenset(), frozenset(), frozenset(), users=(user,), memberships=({"user_id": "u1", "role": "admin"},)
+    )
+    result = plan([fixture], state)
+    assert [i.action for i in result.intentions] == ["unreconciled"]
+    assert [(d.kind, d.key, d.field, d.env, d.fixture) for d in result.differences] == [
+        ("person", "alice", field, held, expected)
+    ]
+
+
 def test_person_email_collision_names_both_users():
     fixture = document("people: [{key: bob, username: bob, display_name: Bob, email: HELD@example.com, role: guest}]\n")
     state = ShellSnapshot(
@@ -110,6 +129,29 @@ def test_invitation_planning_uses_snapshot_instant():
     first = plan([fixture], state)
     assert first == plan([fixture], state)
     assert not first.differences
+
+
+@pytest.mark.parametrize(
+    ("field", "held", "expected"),
+    [("email", "old@example.com", "user@example.com"), ("role", "admin", "guest")],
+)
+def test_invitation_field_difference_is_unreconciled(field: str, held: str, expected: str):
+    fixture = document("invitations: [{key: invite, email: USER@example.com, role: guest, at: now}]\n")
+    invitation = {"invitation_id": "i1", "email": "user@example.com", "role": "guest", field: held}
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        invitations=(invitation,),
+        store_ids={("invitation", "invite"): "i1"},
+        instant=datetime(2024, 1, 1, tzinfo=UTC),
+    )
+    result = plan([fixture], state)
+    assert [i.action for i in result.intentions] == ["unreconciled"]
+    assert [(d.kind, d.key, d.field, d.env, d.fixture) for d in result.differences] == [
+        ("invitation", "invite", field, held, expected)
+    ]
 
 
 def test_invitation_absolute_times_are_still_compared():

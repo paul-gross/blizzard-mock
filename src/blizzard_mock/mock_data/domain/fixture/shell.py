@@ -243,7 +243,7 @@ class ShellHandler:
                 anchor = datetime.fromisoformat(saved) if saved is not None else snapshot.instant
                 try:
                     at = resolve_invitation_time(invitation.at, anchor)
-                    expires = resolve_invitation_time(invitation.expires, at)
+                    expires = resolve_invitation_time(invitation.expires, anchor)
                 except ValueError as exc:
                     raise ApplicationRefusal(f"{document.location(('invitations',))}: {exc}") from None
                 identity = ids.get(("invitation", invitation.key))

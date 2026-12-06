@@ -1,6 +1,7 @@
 """Composition checks use only fenced read ports and parse the whole input."""
 
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -164,7 +165,7 @@ invitations: [{key: invite, email: USER@example.com, role: guest, at: now, expir
     fixture.write_text("""fixture: 1
 kind: shell
 name: test
-invitations: [{key: retry, email: retry@example.com, role: guest, at: now, expires: +7d}]
+invitations: [{key: retry, email: retry@example.com, role: guest, at: '2025-01-01T00:00:00Z', expires: +7d}]
 """)
 
     def fail() -> None:
@@ -190,8 +191,116 @@ invitations: [{key: retry, email: retry@example.com, role: guest, at: now, expir
         ).fetchone()
     assert created is not None
     assert created[0] == pending.minted_id
-    assert created[1].startswith("2026-01-01")
+    assert created[1].startswith("2025-01-01")
     assert created[2].startswith("2026-01-08")
+
+
+def test_invitation_expiry_uses_reserved_apply_instant_not_creation_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    with sqlite3.connect(data / "hub.db") as conn:
+        conn.executescript("""
+            CREATE TABLE tenants (tenant_id TEXT PRIMARY KEY, name TEXT NOT NULL);
+            INSERT INTO tenants VALUES ('tenant', 'Tenant');
+            CREATE TABLE invitations (invitation_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, email TEXT NOT NULL,
+                role TEXT NOT NULL, token_hash TEXT NOT NULL, created_by TEXT NOT NULL,
+                created_at DATETIME NOT NULL, expires_at DATETIME NOT NULL);
+        """)
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("""fixture: 1
+kind: shell
+name: test
+invitations: [{key: invite, email: user@example.com, role: guest, at: '2025-01-01T00:00:00Z', expires: +7d}]
+""")
+
+    def resolve(*_args: object) -> FixtureEnvironment:
+        return _env(tmp_path)
+
+    def hub(*_args: object) -> HubSnapshot:
+        return HubSnapshot("tenant", {"version": 3}, [], {})
+
+    monkeypatch.setattr(app, "resolve_environment", resolve)
+    monkeypatch.setattr(app, "read_hub", hub)
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    app.apply_fixtures([fixture], "test", tmp_path, now=lambda: instant)
+    with sqlite3.connect(data / "hub.db") as conn:
+        created, expires = conn.execute("SELECT created_at, expires_at FROM invitations").fetchone()
+    assert created.startswith("2025-01-01")
+    assert expires.startswith("2026-01-08")
+
+
+def test_apply_store_ports_are_injected(tmp_path: Path) -> None:
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("""fixture: 1
+kind: shell
+name: test
+people: [{key: alice, username: alice, display_name: Alice, email: alice@example.com, role: admin}]
+""")
+    events: list[object] = []
+
+    class Store:
+        def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
+            events.append(("read", columns))
+            return {}
+
+        def has_column(self, table: str, column: str) -> bool:
+            return True
+
+        def query_latest_memberships(self) -> list[Mapping[str, object]]:
+            return []
+
+        def validate_fixture_rows(self, rows: object) -> None:
+            events.append("validate")
+
+        def write(self, rows: object) -> None:
+            events.append("unexpected direct write")
+
+    fake_store = Store()
+
+    def open_store(environment: FixtureEnvironment, tenant: str) -> app.StoreAccess:
+        events.append(("open", tenant, True))
+        return app.StoreAccess(fake_store, fake_store, lambda: events.append("close"))
+
+    def write_batch(
+        runtime: Path,
+        store: app.WriteFixtureStore,
+        batch: app.StoreBatch,
+        *,
+        after_pending: app.Callable[[], None],
+        after_store_commit: app.Callable[[], None],
+    ) -> None:
+        assert store is fake_store
+        events.append(("batch", [row.table for row in batch.rows], batch.entries[0].key))
+
+    ports = app.Collaborators(
+        lambda _name, _workspace: _env(tmp_path),
+        lambda _url: HubSnapshot("tenant", {"version": 3}, [], {}),
+        lambda _url, _tenant, _kinds: {},
+        app.write_hub,
+        lambda _runtime: {},
+        app.acknowledge,
+        app.FixtureForge,
+        open_write_store=open_store,
+        write_batch=write_batch,
+    )
+    app.apply_fixtures([fixture], "test", tmp_path, collaborators=ports)
+    assert events[0] == ("open", "tenant", True)
+    assert ("batch", ["users", "membership_facts"], "alice") in events
+    assert events[-1] == "close"
+    events.clear()
+    reads = app.ReadCollaborators(
+        ports.resolve_environment,
+        ports.read_hub,
+        ports.read_hub_ids,
+        ports.read_ledger,
+        ports.forge,
+        lambda _environment, tenant: app.ReadStoreAccess(fake_store, lambda: events.append(("closed", tenant))),
+    )
+    app.check_fixtures([fixture], "test", tmp_path, collaborators=reads)
+    assert events[-1] == ("closed", "tenant")
+    assert "validate" in events
 
 
 def test_check_store_is_read_only_and_engine_disposed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

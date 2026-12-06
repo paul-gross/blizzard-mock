@@ -30,6 +30,9 @@ def test_http_observer_records_actual_requests() -> None:
 def test_prepared_store_reuses_reflection_and_reads_latest_memberships(tmp_path: Path) -> None:
     engine = create_seed_engine(f"sqlite:///{tmp_path / 'store.db'}")
     meta = MetaData()
+    tenants = Table(
+        "tenants", meta, Column("tenant_id", String, primary_key=True), Column("name", String, nullable=False)
+    )
     membership = Table(
         "membership_facts",
         meta,
@@ -40,6 +43,7 @@ def test_prepared_store_reuses_reflection_and_reads_latest_memberships(tmp_path:
     )
     meta.create_all(engine)
     with engine.begin() as conn:
+        conn.execute(tenants.insert(), [{"tenant_id": "a", "name": "A"}, {"tenant_id": "b", "name": "B"}])
         conn.execute(
             membership.insert(),
             [
@@ -47,17 +51,20 @@ def test_prepared_store_reuses_reflection_and_reads_latest_memberships(tmp_path:
                 {"id": 2, "tenant_id": "b", "user_id": "u", "role": "other"},
                 {"id": 3, "tenant_id": "a", "user_id": "u", "role": "new"},
                 {"id": 4, "tenant_id": "a", "user_id": "v", "role": "ignored"},
+                {"id": 5, "tenant_id": "b", "user_id": "u", "role": "newer-other"},
             ],
         )
-    store = ReflectedStore(engine).prepare()
+    store = ReflectedStore(engine, tenant="a").prepare()
     with SQLObserver(engine) as observed:
-        result = store.query_latest_memberships("a")
+        result = store.query_latest_memberships()
         assert {str(row["user_id"]): row["role"] for row in result} == {"u": "new", "v": "ignored"}
-        store.write([FactRow("membership_facts", {"id": 5, "tenant_id": "a", "user_id": "u", "role": "next"})])
+        store.write([FactRow("membership_facts", {"id": 6, "tenant_id": "a", "user_id": "u", "role": "next"})])
     assert sum("SELECT name FROM sqlite_master" in sql for sql in observed.statements) == 1
     membership_reads = [sql for sql in observed.statements if "max(membership_facts.id)" in sql.lower()]
     assert len(membership_reads) == 1
     assert "WHERE membership_facts.tenant_id" in membership_reads[0]
+    other = ReflectedStore(engine, tenant="b").query_latest_memberships()
+    assert {str(row["user_id"]): row["role"] for row in other} == {"u": "newer-other"}
     engine.dispose()
 
 

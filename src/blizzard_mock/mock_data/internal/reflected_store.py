@@ -440,7 +440,7 @@ class ReflectedStore:
         with self._engine.connect() as conn:
             return {name: [dict(row) for row in conn.execute(stmt).mappings()] for name, stmt in statements.items()}
 
-    def query_latest_memberships(self, tenant_id: str) -> list[Mapping[str, object]]:
+    def query_latest_memberships(self) -> list[Mapping[str, object]]:
         """Read only the latest membership fact per user in one tenant."""
         meta = self._reflect()
         table = meta.tables.get("membership_facts")
@@ -453,6 +453,9 @@ class ReflectedStore:
             raise SchemaDriftError(
                 f"schema drift: table 'membership_facts' has no column(s) {sorted(missing)} — see {GUIDE}"
             )
+        tenant_id = self._tenant_for(meta, ["membership_facts"])
+        if tenant_id is None:
+            raise TenantResolutionError("membership facts require a tenant-scoped store")
         latest = (
             select(func.max(table.c.id).label("id"))
             .where(table.c.tenant_id == tenant_id)
