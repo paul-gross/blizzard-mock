@@ -42,11 +42,15 @@ def compose_subscription_sample(
     name: str,
     sampled_at: datetime,
     windows: list[dict[str, object]] | None = None,
+    fingerprint: str | None = None,
 ) -> FactRow:
-    """One ``runner_external_usage`` row — a declared subscription's newest sample."""
+    """One ``runner_external_usage`` row — a declared subscription's newest sample. A ``fingerprint`` is the
+    account fingerprint it reported; ``None`` leaves the column out, so a store predating it still takes the row."""
+    reported = {} if fingerprint is None else {"fingerprint": fingerprint}
     return FactRow(
         table="runner_external_usage",
         values={
+            **reported,
             "runner_id": runner_id,
             "slug": slug,
             "name": name,

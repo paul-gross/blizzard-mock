@@ -2,10 +2,12 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from ..facts import FactRow
+from .application import Intention
 
 
 @dataclass(frozen=True)
@@ -26,10 +28,54 @@ class StoreBatch:
     entries: Sequence[LedgerEntry]
 
 
+class EntropyNeed(NamedTuple):
+    """A record's need for a minted id (``id_prefix``, empty when none) and a never-issued token hash."""
+
+    kind: str
+    key: str
+    id_prefix: str
+    token: bool
+
+
+@dataclass(frozen=True)
+class StoreInputs:
+    """A contributor's composing inputs: tenant, apply instant, the answers to its entropy needs (``identities``,
+    ``token_hashes``), and ``hub_ids``, the hub's ids as read after config apply."""
+
+    tenant: str
+    instant: datetime
+    identities: Mapping[tuple[str, str], str]
+    token_hashes: Mapping[tuple[str, str], str]
+    hub_ids: Mapping[tuple[str, str], str]
+
+
+class StoreContributor(Protocol):
+    """A kind's share of the store write: the intention kinds it owns, its entropy needs, and its rows and ledger."""
+
+    @property
+    def kinds(self) -> frozenset[str]: ...
+
+    def entropy(
+        self,
+        intentions: Sequence[Intention],
+        tenant: str,
+        ledger: Mapping[tuple[str, str, str, str], LedgerEntry],
+    ) -> tuple[EntropyNeed, ...]: ...
+
+    def compose(
+        self,
+        intentions: Sequence[Intention],
+        ledger: Mapping[tuple[str, str, str, str], LedgerEntry],
+        inputs: StoreInputs,
+    ) -> StoreBatch: ...
+
+
 class ReadFixtureStore(Protocol):
     def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]: ...
 
     def query_latest_memberships(self) -> list[Mapping[str, object]]: ...
+
+    def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]: ...
 
     def has_column(self, table: str, column: str) -> bool: ...
 

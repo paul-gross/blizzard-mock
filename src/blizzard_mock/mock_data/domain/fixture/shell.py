@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from .application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
 from .models import ShellFixture
-from .time import resolve_invitation_time
+from .time import resolve_fixture_instant
 
 
 @dataclass(frozen=True)
@@ -245,8 +245,8 @@ class ShellHandler:
                 saved = (snapshot.store_times or {}).get(("invitation", invitation.key))
                 anchor = datetime.fromisoformat(saved) if saved is not None else snapshot.instant
                 try:
-                    at = resolve_invitation_time(invitation.at, anchor)
-                    expires = resolve_invitation_time(invitation.expires, anchor)
+                    at = resolve_fixture_instant(invitation.at, anchor)
+                    expires = resolve_fixture_instant(invitation.expires, anchor)
                 except ValueError as exc:
                     raise ApplicationRefusal(f"{document.location(('invitations',))}: {exc}") from None
                 identity = ids.get(("invitation", invitation.key))

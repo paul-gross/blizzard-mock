@@ -326,7 +326,7 @@ class ReflectedStore:
         """Preflight the fixture write shape without opening a write transaction."""
         meta = self._reflect()
         if RUNNER_IDENTITY_TABLE in meta.tables:
-            raise ValueError("fixture people and invitations require a hub store, not a runner store")
+            raise ValueError("fixture records require a hub store, not a runner store")
         check_drift(_snapshot(meta), rows)
 
     def _reflect(self) -> MetaData:
@@ -501,24 +501,24 @@ class ReflectedStore:
 
     def query_latest_memberships(self) -> list[Mapping[str, object]]:
         """Read only the latest membership fact per user in one tenant."""
+        return self.query_latest_facts("membership_facts", "user_id", set())
+
+    def query_latest_facts(self, name: str, key: str, required: set[str]) -> list[Mapping[str, object]]:
+        """Read only the newest fact (greatest ``id``) per ``key`` in one tenant, after checking ``required``."""
         meta = self._reflect()
-        table = meta.tables.get("membership_facts")
+        table = meta.tables.get(name)
         if table is None:
-            raise SchemaDriftError(
-                f"schema drift: table 'membership_facts' does not exist in the live store — see {GUIDE}"
-            )
-        missing = {"id", "tenant_id", "user_id"} - set(table.c.keys())
+            raise SchemaDriftError(f"schema drift: table {name!r} does not exist in the live store — see {GUIDE}")
+        missing = {"id", "tenant_id", key, *required} - set(table.c.keys())
         if missing:
-            raise SchemaDriftError(
-                f"schema drift: table 'membership_facts' has no column(s) {sorted(missing)} — see {GUIDE}"
-            )
-        tenant_id = self._tenant_for(meta, ["membership_facts"])
+            raise SchemaDriftError(f"schema drift: table {name!r} has no column(s) {sorted(missing)} — see {GUIDE}")
+        tenant_id = self._tenant_for(meta, [name])
         if tenant_id is None:
-            raise TenantResolutionError("membership facts require a tenant-scoped store")
+            raise TenantResolutionError(f"{name} requires a tenant-scoped store")
         latest = (
             select(func.max(table.c.id).label("id"))
             .where(table.c.tenant_id == tenant_id)
-            .group_by(table.c.user_id)
+            .group_by(table.c[key])
             .subquery()
         )
         stmt = select(table).join(latest, table.c.id == latest.c.id).where(table.c.tenant_id == tenant_id)

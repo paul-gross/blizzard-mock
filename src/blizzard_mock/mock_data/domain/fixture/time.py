@@ -33,8 +33,8 @@ def resolve_time(value: str, instant: datetime) -> datetime:
     return datetime.fromisoformat(value)
 
 
-def resolve_invitation_time(value: str, instant: datetime) -> datetime:
-    """Resolve invitation timestamps as timezone-aware UTC instants."""
+def resolve_fixture_instant(value: str, instant: datetime) -> datetime:
+    """Resolve a fixture time as a timezone-aware UTC instant."""
     parsed = resolve_time(value, instant)
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"fixture time must include a timezone: {value!r}")

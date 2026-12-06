@@ -6,7 +6,7 @@ from typing import cast
 
 import pytest
 
-from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, Document, Intention
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, DeclarationView, Document, Intention
 from blizzard_mock.mock_data.domain.fixture.shell import ShellHandler
 from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
@@ -64,7 +64,7 @@ def test_check_and_apply_report_missing_forge_for_existing_hub(tmp_path: Path, m
     def plan(*args: object) -> ApplicationPlan:
         handlers = args[1]
         assert isinstance(handlers, dict)
-        cast(ShellHandler, handlers["shell"]).plan(cast(Sequence[Document], args[0]), "")
+        cast(ShellHandler, handlers["shell"]).plan(cast(Sequence[Document], args[0]), "", DeclarationView({}))
         return ApplicationPlan((Intention("repository", "p-repo", "unchanged", context=context),), ())
 
     def resolve(*_args: object) -> FixtureEnvironment:
