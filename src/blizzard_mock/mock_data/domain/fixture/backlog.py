@@ -294,7 +294,7 @@ class BacklogHandler:
                         )
                     work.add(record.key)
 
-    def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan:
+    def plan(self, documents: Sequence[Document], prefix: str, declarations: object = None) -> ApplicationPlan:
         forge = self._plan_forge(documents, prefix)
         hub = self._plan_hub_items(documents)
         return ApplicationPlan((*forge.intentions, *hub.intentions), (*forge.differences, *hub.differences))

@@ -32,7 +32,7 @@ class CodebaseHandler:
             if not fixture.history:
                 raise ApplicationRefusal(f"{document.location(('history',))}: codebase {key} has no commits")
 
-    def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan:
+    def plan(self, documents: Sequence[Document], prefix: str, declarations: object = None) -> ApplicationPlan:
         intentions: list[Intention] = []
         differences: list[Difference] = []
         for document in documents:

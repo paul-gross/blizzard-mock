@@ -38,6 +38,7 @@ from ..domain.fixture.backlog import (
 )
 from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
 from ..domain.fixture.models import ShellFixture
+from ..domain.fixture.graphs import GraphHandler
 from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
 from ..domain.fixture.prefix import prefix_fixtures
 from ..domain.fixture.records import compose_store_batch, entropy_requests
@@ -58,6 +59,7 @@ from .fixture_hub import (
     create_tenant,
     list_open_tenants,
     post_hub_item,
+    read_graphs,
     read_hub,
     read_hub_ids,
     read_identity,
@@ -180,6 +182,7 @@ class ReadCollaborators:
     read_ledger: Callable[[Path, str], Ledger]
     forge: Callable[[FixtureEnvironment, str], ReadForge]
     open_store: Callable[[FixtureEnvironment, str], ReadStoreAccess] = _open_read_store
+    read_graphs: Callable[[str, str], dict[str, str]] = read_graphs
 
 
 @dataclass(frozen=True)
@@ -201,6 +204,7 @@ class Collaborators:
     open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] = _open_write_store
     write_batch: WriteBatch = write_fixture_batch
     post_hub_item: Callable[[str, str, str, Mapping[str, object]], MintedHubItem] = post_hub_item
+    read_graphs: Callable[[str, str], dict[str, str]] = read_graphs
 
 
 def _collaborators() -> Collaborators:
@@ -235,6 +239,7 @@ def _reads(collaborators: Collaborators) -> ReadCollaborators:
         collaborators.read_ledger,
         collaborators.forge,
         collaborators.open_store,
+        collaborators.read_graphs,
     )
 
 
@@ -306,6 +311,10 @@ class _Reader:
         if self.store is None:
             self.store = self.collaborators.open_store(self.environment, self.tenant_id)
         return self.store.reader
+    def graphs(self) -> Mapping[str, str]:
+        if self.tenant_id is None:
+            return {}
+        return self.collaborators.read_graphs(self.environment.hub_url, self.tenant_id)
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
         if self.tenant_id is None:
@@ -582,6 +591,7 @@ def _handlers(
     }
     handlers: dict[str, KindHandler] = {
         "shell": ShellHandler(reader),
+        "graphs": GraphHandler(reader),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
     }
     if any(document.fixture.kind == "codebase" for document in documents):
@@ -898,6 +908,9 @@ def _write(
                 str(item.context["base_branch"]),
                 cast(list[dict[str, object]], item.value["history"]),
             )
+    for item in plan.intentions:
+        if item.kind == "graph" and item.action == "create":
+            collaborators.write_hub(environment.hub_url, tenant, "/api/graphs", dict(item.value))
     if prepared.repositories:
         forge = collaborators.forge(environment, environment.forge_url)
         for item, exists, acknowledged in prepared.repositories:

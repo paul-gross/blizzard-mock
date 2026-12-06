@@ -6,7 +6,7 @@ from typing import Protocol, cast
 
 from pydantic import BaseModel
 
-from .models import AnyFixture
+from .models import AnyFixture, GardeningFixture, GraphsFixture, ShellFixture
 from .ordering import KIND_ORDER
 from .prefix import prefix_fixtures
 
@@ -50,10 +50,48 @@ class ApplicationPlan:
     differences: tuple[Difference, ...]
 
 
+@dataclass(frozen=True)
+class DeclarationView:
+    """Same-apply declarations, indexed after prefixing, before any handler plans."""
+
+    records: Mapping[tuple[str, str | None, str], object]
+
+    def resolve(
+        self, kind: str, key: str, held: Mapping[tuple[str, str | None, str], object], project: str | None = None
+    ) -> object | None:
+        identity = (kind, project, key)
+        return self.records.get(identity, held.get(identity))
+
+    @classmethod
+    def of(cls, documents: Sequence[Document]) -> "DeclarationView":
+        records: dict[tuple[str, str | None, str], object] = {}
+        for document in documents:
+            fixture = document.fixture
+            if isinstance(fixture, ShellFixture):
+                for kind, items, field in (
+                    ("project", fixture.projects, "slug"),
+                    ("person", fixture.people, "key"),
+                    ("urgency", fixture.urgencies, "slug"),
+                ):
+                    for item in items:
+                        records[(kind, None, getattr(item, field))] = item
+            elif isinstance(fixture, GraphsFixture):
+                for graph in fixture.graphs:
+                    records[("graph", None, str(graph.definition["name"]))] = graph
+            elif isinstance(fixture, GardeningFixture):
+                for scope in fixture.scopes:
+                    records[("scope", scope.project, scope.slug)] = scope
+                for routine in fixture.routines:
+                    key = routine.slug or routine.name
+                    if key is not None:
+                        records[("routine", routine.project, key)] = routine
+        return cls(records)
+
+
 class KindHandler(Protocol):
     def validate(self, documents: Sequence[Document]) -> None: ...
 
-    def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan: ...
+    def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan: ...
 
 
 def _restore_presence(original: object, rewritten: object) -> None:
@@ -95,7 +133,8 @@ def plan_application(
 ) -> ApplicationPlan:
     """Validate all kinds before invoking any handler; handlers have read-only ports."""
     groups = validate_application(documents, handlers, prefix)
-    plans = [handlers[kind].plan(group, prefix) for kind, group in groups.items()]
+    declarations = DeclarationView.of([document for group in groups.values() for document in group])
+    plans = [handlers[kind].plan(group, prefix, declarations) for kind, group in groups.items()]
     return ApplicationPlan(
         tuple(intention for plan in plans for intention in plan.intentions),
         tuple(difference for plan in plans for difference in plan.differences),

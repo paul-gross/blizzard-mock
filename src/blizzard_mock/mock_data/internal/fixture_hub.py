@@ -158,6 +158,33 @@ def create_tenant(base_url: str, name: str, *, transport: httpx.BaseTransport | 
     return created.tenant_id
 
 
+def read_graphs(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport | None = None) -> dict[str, str]:
+    """Read definitions only for the effective graph version of each name."""
+    headers = {"X-Blizzard-Tenant": tenant_id}
+    with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
+        try:
+            rows = TypeAdapter(list[dict[str, object]]).validate_python(_get(client, "/api/graphs", headers=headers))
+            result: dict[str, str] = {}
+            for row in rows:
+                if not isinstance(row.get("effective"), bool):
+                    raise HubRefusal("invalid hub graph inventory")
+                if not row["effective"]:
+                    continue
+                name, graph_id = row.get("name"), row.get("graph_id")
+                if not isinstance(name, str) or not isinstance(graph_id, str) or not graph_id or name in result:
+                    raise HubRefusal("invalid hub graph inventory")
+                detail = TypeAdapter(dict[str, object]).validate_python(
+                    _get(client, f"/api/graphs/{graph_id}", headers=headers)
+                )
+                definition = detail.get("definition_yaml")
+                if not isinstance(definition, str):
+                    raise HubRefusal("invalid hub graph detail")
+                result[name] = definition
+            return result
+        except ValidationError:
+            raise HubRefusal("invalid hub graph inventory") from None
+
+
 def read_hub(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport | None = None) -> HubSnapshot:
     """Read an authorized snapshot of ``tenant_id`` from an environment-validated hub URL.
 
@@ -268,10 +295,10 @@ def post_hub_item(
     return MintedHubItem(minted.ref, minted.chunk_id)
 
 
-def write_hub(base_url: str, tenant_id: str, path: str, body: object) -> None:
+def write_hub(base_url: str, tenant_id: str, path: str, body: object, *, transport: httpx.BaseTransport | None = None) -> None:
     """Post a public write without exposing request or response bodies in diagnostics."""
     try:
-        with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False) as client:
+        with httpx.Client(base_url=base_url, trust_env=False, follow_redirects=False, transport=transport) as client:
             response = client.post(path, headers={"X-Blizzard-Tenant": tenant_id}, json=body)
         if not 200 <= response.status_code < 300:
             raise HubRefusal(f"hub request {path} failed (HTTP {response.status_code})")

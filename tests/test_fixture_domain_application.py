@@ -2,7 +2,12 @@
 
 import pytest
 
-from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Document, plan_application
+from blizzard_mock.mock_data.domain.fixture.application import (
+    ApplicationRefusal,
+    DeclarationView,
+    Document,
+    plan_application,
+)
 from blizzard_mock.mock_data.domain.fixture.shell import ShellHandler, ShellSnapshot
 from blizzard_mock.mock_data.internal.fixture_loader import parse_fixture
 
@@ -25,11 +30,28 @@ def test_unsupported_second_file_is_refused_before_reads():
     reader = Reader(ShellSnapshot({}, frozenset(), frozenset(), frozenset()))
     documents = [
         doc("fixture: 1\nkind: shell\nname: first"),
-        doc("fixture: 1\nkind: graphs\nname: second", "second.yaml"),
+        doc("fixture: 1\nkind: gardening\nname: second", "second.yaml"),
     ]
-    with pytest.raises(ApplicationRefusal, match=r"second\.yaml:1: kind graphs is not yet applied"):
+    with pytest.raises(ApplicationRefusal, match=r"second\.yaml:1: kind gardening is not yet applied"):
         plan_application(documents, {"shell": ShellHandler(reader)})
     assert reader.calls == 0
+
+
+def test_shared_declarations_override_held_and_remain_project_scoped():
+    view = DeclarationView.of(
+        [
+            doc("fixture: 1\nkind: shell\nname: x\nprojects: [{slug: alpha}]\n"),
+            doc("fixture: 1\nkind: gardening\nname: x\nscopes: [{slug: s, project: alpha}]\n"),
+        ]
+    )
+    held: dict[tuple[str, str | None, str], object] = {
+        ("scope", "alpha", "s"): "held",
+        ("scope", "beta", "s"): "other",
+    }
+    assert view.resolve("scope", "s", held, "alpha") != "held"
+    assert view.resolve("scope", "s", held, "beta") == "other"
+    assert view.resolve("scope", "s", held, "gamma") is None
+    assert view.resolve("project", "alpha", {}) is not None
 
 
 def test_complete_apply_resolves_forward_references_and_does_not_compare_secrets():
