@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import subprocess
-import tempfile
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +16,7 @@ import pytest
 from tests.support.fixture_apply_environment import (
     FixtureApplyEnvironment,
     persistence_failure_driver,
+    provisioned_target,
     write_observation_driver,
 )
 
@@ -27,17 +26,7 @@ MOCK = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def target() -> Iterator[FixtureApplyEnvironment]:
-    winter = Path(os.environ.get("BLIZZARD_MOCK_WINTER_SOURCE", str(MOCK.parents[1])))
-    assert (winter / "tools/winter-cli/pyproject.toml").is_file()
-    with (
-        tempfile.TemporaryDirectory(prefix="fixture-apply-", dir=os.environ.get("BLIZZARD_TMPDIR")) as directory,
-        FixtureApplyEnvironment(
-            Path(directory) / "env",
-            winter,
-            MOCK.parent / "blizzard/.venv/bin/blizzard-hub",
-            MOCK / ".venv/bin/blizzard-mock-forge",
-        ) as environment,
-    ):
+    with provisioned_target(MOCK) as environment:
         yield environment
 
 
