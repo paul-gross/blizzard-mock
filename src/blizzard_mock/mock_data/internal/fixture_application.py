@@ -46,7 +46,7 @@ from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant
 from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
-from .fixture_backlog_writer import write_forge_items, write_hub_items
+from .fixture_backlog_writer import Record, write_forge_items, write_hub_items
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
 from .fixture_forge_plan import plan_forge_repositories
@@ -826,25 +826,12 @@ def apply_fixtures(
             prepared.store.close()
 
 
-class _Record(Protocol):
-    def __call__(
-        self,
-        tenant_id: str,
-        kind: str,
-        key: str,
-        store: str = "hub",
-        *,
-        minted_id: str | None,
-        after_ref: int | None = None,
-    ) -> None: ...
-
-
 def _write(
     prepared: _Prepared,
     loaded: _Loaded,
     tenant: str,
     instant: datetime,
-    record: _Record,
+    record: Record,
     migrate: Callable[[], None],
     collaborators: Collaborators,
 ) -> None:
