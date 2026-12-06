@@ -8,13 +8,18 @@ import sqlite3
 import subprocess
 import tempfile
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
 import pytest
 
-from tests.support.fixture_apply_environment import FixtureApplyEnvironment
+from tests.support.fixture_apply_environment import (
+    FixtureApplyEnvironment,
+    persistence_failure_driver,
+    write_observation_driver,
+)
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
 MOCK = Path(__file__).resolve().parents[1]
@@ -59,6 +64,28 @@ def command(
     )
 
 
+def observed_apply(target: FixtureApplyEnvironment, document: Path, writes: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            str(MOCK / ".venv/bin/python"),
+            "-c",
+            write_observation_driver(writes),
+            "fixture",
+            "apply",
+            str(document),
+            "--env",
+            "work",
+            "--report",
+            "json",
+        ],
+        cwd=target.layout.workspace,
+        env=target.env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+
 def report(result: subprocess.CompletedProcess[str], code: int = 0) -> dict[str, Any]:
     assert result.returncode == code, f"stdout: {result.stdout}\nstderr: {result.stderr}"
     return json.loads(result.stdout)
@@ -82,6 +109,191 @@ def shell(target: FixtureApplyEnvironment) -> Path:
     document = target.scratch / "shell.yaml"
     document.write_text((MOCK / "fixtures/env/shell.yaml").read_text().replace("${BZ_BASE_BRANCH}", "main"))
     return document
+
+
+def people_document(target: FixtureApplyEnvironment, people: str, invitations: str = "[]") -> Path:
+    document = target.scratch / "people.yaml"
+    document.write_text(f"fixture: 1\nname: people\nkind: shell\npeople:\n{people}\ninvitations: {invitations}\n")
+    return document
+
+
+def person(key: str, username: str, email: str, role: str = "contributor") -> str:
+    return f"  - {{key: {key}, username: {username}, display_name: {username}, email: {email}, role: {role}}}"
+
+
+def hub_rows(target: FixtureApplyEnvironment) -> dict[str, list[tuple[Any, ...]]]:
+    database = Path(target.env["BZ_HUB_RUNTIME"]) / "data/hub.db"
+    with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
+        return {
+            table: db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+            for table in ("users", "membership_facts", "invitations", "invitation_facts")
+        }
+
+
+def test_people_invitations_live_idempotence_and_isolation(target: FixtureApplyEnvironment) -> None:
+    document = people_document(
+        target,
+        person("alice", "alice", "alice@example.com"),
+        "[{key: invite-bob, email: bob@example.com, role: guest, at: '2025-01-01T00:00:00Z', expires: '2030-01-01T00:00:00Z'}]",
+    )
+    first = get(target, "/api/me")["tenants"][0]["tenant_id"]
+    response = httpx.post(target.env["BZ_HUB_URL"] + "/api/admin/tenants", json={"name": "second"}, trust_env=False)
+    response.raise_for_status()
+    second = response.json()["tenant_id"]
+    before = hub_rows(target)
+    second_before = get(target, "/api/invitations", second)
+    second_members_before = get(target, "/api/members", second)
+    report(command(target, "check", document))
+    assert hub_rows(target) == before
+    writes = target.scratch / "observed-writes.log"
+    writes.write_text("")
+    report(observed_apply(target, document, writes))
+    recorded = writes.read_text().lower()
+    assert all(table in recorded for table in ("users", "membership_facts", "invitations", "fixture_keys"))
+    invitations = get(target, "/api/invitations", first)["invitations"]
+    assert [(item["email"], item["role"]) for item in invitations] == [("bob@example.com", "guest")]
+    assert get(target, "/api/invitations", second) == second_before
+    assert get(target, "/api/members", second) == second_members_before
+    after = hub_rows(target)
+    user_id = next(row[0] for row in after["users"] if row[1] == "alice")
+    member = next(item for item in get(target, "/api/members", first) if item["username"] == "alice")
+    assert (member["user_id"], member["role"]) == (user_id, "contributor")
+    invitation = invitations[0]
+    assert invitation["created_by"] == "operator"
+    assert datetime.fromisoformat(invitation["created_at"]) == datetime.fromisoformat("2025-01-01T00:00:00+00:00")
+    assert datetime.fromisoformat(invitation["expires_at"]) == datetime.fromisoformat("2030-01-01T00:00:00+00:00")
+    database = Path(target.env["BZ_HUB_RUNTIME"]) / "data/hub.db"
+    with sqlite3.connect(database) as db:
+        stored = db.execute(
+            "SELECT invitation_id, tenant_id, email, role, created_by, created_at, expires_at "
+            "FROM invitations WHERE invitation_id = ?",
+            (invitation["invitation_id"],),
+        ).fetchone()
+    assert stored is not None
+    assert stored[:5] == (invitation["invitation_id"], first, "bob@example.com", "guest", "operator")
+    for stored_time, field in zip(stored[5:], ("created_at", "expires_at"), strict=True):
+        assert datetime.fromisoformat(stored_time).replace(tzinfo=None) == datetime.fromisoformat(
+            invitation[field]
+        ).replace(tzinfo=None)
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    ledger_before = ledger.read_bytes()
+    writes.write_text("")
+    with target.failing_hub("/never") as requests:
+        report(observed_apply(target, document, writes))
+        assert not any(method != "GET" for method, _, _ in requests)
+    assert writes.read_text() == ""
+    assert hub_rows(target) == after
+    assert ledger.read_bytes() == ledger_before
+    assert not Path(target.env["BZ_RUNNER_RUNTIME"]).exists()
+
+
+def test_people_adoption_missing_membership_and_role_difference(target: FixtureApplyEnvironment) -> None:
+    tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
+    database = Path(target.env["BZ_HUB_RUNTIME"]) / "data/hub.db"
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "INSERT INTO users (id, username, display_name, email, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("usr_existing", "alice", "alice", "alice@example.com", "2025-01-01 00:00:00"),
+        )
+    document = people_document(target, person("alice", "alice", "alice@example.com"))
+    report(command(target, "apply", document))
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT id FROM users WHERE username = 'alice'").fetchall() == [("usr_existing",)]
+        assert db.execute(
+            "SELECT role FROM membership_facts WHERE tenant_id = ? AND user_id = ?", (tenant, "usr_existing")
+        ).fetchall() == [("contributor",)]
+    before = hub_rows(target)
+    document = people_document(target, person("alice", "alice", "alice@example.com", "admin"))
+    for verb in ("check", "apply"):
+        result = report(command(target, verb, document), 3)
+        assert any(item["kind"] == "person" and item["field"] == "role" for item in result["unreconciled"])
+        assert hub_rows(target) == before
+
+
+def test_people_email_collision_refused_before_effects(target: FixtureApplyEnvironment) -> None:
+    database = Path(target.env["BZ_HUB_RUNTIME"]) / "data/hub.db"
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "INSERT INTO users (id, username, display_name, email, created_at) VALUES (?, ?, ?, ?, ?)",
+            ("usr_existing", "other", "other", "collision-alice@example.com", "2025-01-01 00:00:00"),
+        )
+    document = shell(target)
+    with document.open("a") as out:
+        out.write("\npeople:\n" + person("alice", "alice", "alice@example.com") + "\n")
+    before = hub_rows(target)
+    tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
+    config_before = export(target, tenant)
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    with target.failing_hub("/never") as requests:
+        for verb in ("check", "apply"):
+            result = command(target, verb, document, "--prefix", "collision-")
+            assert result.returncode == 2, (result.stdout, result.stderr)
+            assert "alice" in result.stderr and "other" in result.stderr
+        assert not any(method != "GET" for method, _, _ in requests)
+    assert hub_rows(target) == before
+    assert export(target, tenant) == config_before
+    for repo in ("toy-api", "toy-web"):
+        response = httpx.get(target.env["BZ_FORGE_URL"] + f"/repos/blizzard/collision-{repo}", trust_env=False)
+        assert response.status_code == 404
+    assert not ledger.exists()
+
+
+@pytest.mark.parametrize("boundary", ["after_pending", "after_store_commit"])
+def test_people_retry_reserved_ids_after_failure(target: FixtureApplyEnvironment, boundary: str) -> None:
+    document = people_document(
+        target,
+        person("alice", "alice", "alice@example.com"),
+        "[{key: invite-bob, email: bob@example.com, role: guest, at: '2025-01-01T00:00:00Z', expires: '2030-01-01T00:00:00Z'}]",
+    )
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    before = hub_rows(target)
+    failed = subprocess.run(
+        [
+            str(MOCK / ".venv/bin/python"),
+            "-c",
+            persistence_failure_driver(boundary),
+            "fixture",
+            "apply",
+            str(document),
+            "--env",
+            "work",
+            "--report",
+            "json",
+        ],
+        cwd=target.layout.workspace,
+        env=target.env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert failed.returncode == 4, (failed.stdout, failed.stderr)
+    with sqlite3.connect(ledger) as db:
+        reserved = db.execute(
+            "SELECT kind, key, minted_id, state FROM fixture_keys WHERE kind IN ('person', 'invitation') ORDER BY kind"
+        ).fetchall()
+    assert {row[0] for row in reserved} == {"person", "invitation"}
+    assert all(row[2] and row[3] == "pending" for row in reserved)
+    after_failure = hub_rows(target)
+    assert (after_failure == before) == (boundary == "after_pending")
+    ledger_before = ledger.read_bytes()
+    report(command(target, "check", document))
+    assert hub_rows(target) == after_failure
+    assert ledger.read_bytes() == ledger_before
+    report(command(target, "apply", document))
+    with sqlite3.connect(ledger) as db:
+        done = db.execute(
+            "SELECT kind, key, minted_id, state FROM fixture_keys WHERE kind IN ('person', 'invitation') ORDER BY kind"
+        ).fetchall()
+    assert done == [(kind, key, minted_id, "done") for kind, key, minted_id, _ in reserved]
+    after = hub_rows(target)
+    identities = {kind: minted_id for kind, _, minted_id, _ in reserved}
+    assert sum(row[0] == identities["person"] for row in after["users"]) == 1
+    assert sum(row[0] == identities["invitation"] for row in after["invitations"]) == 1
+    ledger_before = ledger.read_bytes()
+    report(command(target, "apply", document))
+    assert hub_rows(target) == after
+    assert ledger.read_bytes() == ledger_before
+    assert not Path(target.env["BZ_RUNNER_RUNTIME"]).exists()
 
 
 def test_check_apply_adoption_idempotence_and_locator_difference(target: FixtureApplyEnvironment) -> None:

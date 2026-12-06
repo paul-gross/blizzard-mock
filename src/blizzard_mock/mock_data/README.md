@@ -4,12 +4,12 @@
 
 A CLI tool for setting up test cases repeatably. Its create, reset, and scenario
 verbs operate on hub or runner data stores (sqlite or postgres); fixture application
-uses service APIs.
+uses service APIs and direct store writes for shell people and invitations.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk
   parked on a question," not for rows.
-- File-based **fixtures** describe reusable configuration; application currently
-  supports shell configuration only.
+- File-based **fixtures** describe reusable configuration; application supports
+  shell configuration, people, and invitations.
 - **Reset** returns a store to a known-clean state, so every test run starts
   from the same ground.
 
@@ -29,7 +29,7 @@ own: `board`, `fleet`), and the `fixture` subgroup (`schema`, `check`, `apply`).
 
 **Fourteen `create` verbs plus `scenario board`/`scenario fleet` live.**
 `fixture schema` is offline; `fixture check` and `fixture apply` support shell
-configuration. The service tier seeds and cleans the real hub/runner stores.
+configuration, people, and invitations. The service tier seeds and cleans the real hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is
 a `UsageError`; which store(s) serve a concept is `domain/store_targets.py`'s
@@ -333,7 +333,12 @@ before.
   `--hub-url`/`--hub-dir` should name instead.
   Never clear the mirrored runner's local pause from the panel afterward.
 - `fixture schema` — **implemented**, prints the fixture JSON Schema without a
-  target. `fixture check` and `fixture apply` operate on shell fixture files.
+  target. `fixture check` and `fixture apply` operate on shell fixture files,
+  including people and invitations. People are adopted by username; conflicting
+  declared fields are reported, and an email held by another username is refused.
+  Missing tenant memberships use the declared role. Invitations have unissued
+  tokens. Store batches use pending ledger identities to recover safely after a
+  failure; check writes nothing, and an unchanged apply is a store and ledger no-op.
   See the checkout's [fixture guide](../../../fixtures/guide.md) for usage and limits.
 
 ## Design

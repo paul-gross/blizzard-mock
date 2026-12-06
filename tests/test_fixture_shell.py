@@ -1,6 +1,7 @@
 """Shell planning against authoritative read-only snapshots."""
 
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -36,6 +37,187 @@ def snapshot(
 
 def plan(documents: list[Document], state: ShellSnapshot, prefix: str = ""):
     return plan_application(documents, {"shell": ShellHandler(Reader(state))}, prefix)
+
+
+def test_person_adoption_missing_membership_and_role_difference():
+    fixture = document(
+        "people: [{key: alice, username: alice, display_name: Alice, email: ALICE@example.com, role: admin}]\n"
+    )
+    user = {"id": "u1", "username": "alice", "display_name": "Alice", "email": "alice@example.com"}
+    state = ShellSnapshot({}, frozenset(), frozenset(), frozenset(), users=(user,))
+    result = plan([fixture], state)
+    assert result.intentions[0].action == "adopt"
+    assert result.intentions[0].context == {"id": "u1", "membership_missing": True}
+    state = ShellSnapshot(
+        {}, frozenset(), frozenset(), frozenset(), users=(user,), memberships=({"user_id": "u1", "role": "guest"},)
+    )
+    result = plan([fixture], state)
+    assert result.intentions[0].action == "unreconciled"
+    assert [(d.field, d.env, d.fixture) for d in result.differences] == [("role", "guest", "admin")]
+
+
+@pytest.mark.parametrize(
+    ("field", "held", "expected"),
+    [("display_name", "Old Alice", "Alice"), ("email", "old@example.com", "alice@example.com")],
+)
+def test_person_field_difference_is_unreconciled(field: str, held: str, expected: str):
+    fixture = document(
+        "people: [{key: alice, username: alice, display_name: Alice, email: ALICE@example.com, role: admin}]\n"
+    )
+    user = {"id": "u1", "username": "alice", "display_name": "Alice", "email": "alice@example.com", field: held}
+    state = ShellSnapshot(
+        {}, frozenset(), frozenset(), frozenset(), users=(user,), memberships=({"user_id": "u1", "role": "admin"},)
+    )
+    result = plan([fixture], state)
+    assert [i.action for i in result.intentions] == ["unreconciled"]
+    assert [(d.kind, d.key, d.field, d.env, d.fixture) for d in result.differences] == [
+        ("person", "alice", field, held, expected)
+    ]
+
+
+def test_person_email_collision_names_both_users():
+    fixture = document("people: [{key: bob, username: bob, display_name: Bob, email: HELD@example.com, role: guest}]\n")
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        users=({"id": "u1", "username": "alice", "email": "held@example.com"},),
+    )
+    with pytest.raises(ApplicationRefusal, match=r"alice.*bob"):
+        plan([fixture], state)
+
+
+def test_revoked_membership_is_missing_not_a_role_difference():
+    fixture = document(
+        "people: [{key: alice, username: alice, display_name: Alice, email: alice@example.com, role: admin}]\n"
+    )
+    user = {"id": "u1", "username": "alice", "display_name": "Alice", "email": "alice@example.com"}
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset({("person", "alice")}),
+        users=(user,),
+        memberships=({"user_id": "u1", "role": None},),
+    )
+    result = plan([fixture], state)
+    assert not result.differences
+    assert result.intentions[0].action == "unchanged"
+    assert result.intentions[0].context["membership_missing"] is True
+
+
+def test_invitation_planning_uses_snapshot_instant():
+    fixture = document("invitations: [{key: invite, email: user@example.com, role: guest, at: now}]\n")
+    instant = datetime(2024, 1, 1, tzinfo=UTC)
+    held = {
+        "invitation_id": "i1",
+        "email": "user@example.com",
+        "role": "guest",
+        "created_at": instant,
+        "expires_at": instant + timedelta(days=7),
+    }
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        invitations=(held,),
+        store_ids={("invitation", "invite"): "i1"},
+        instant=instant,
+    )
+    first = plan([fixture], state)
+    assert first == plan([fixture], state)
+    assert not first.differences
+
+
+@pytest.mark.parametrize(
+    ("field", "held", "expected"),
+    [("email", "old@example.com", "user@example.com"), ("role", "admin", "guest")],
+)
+def test_invitation_field_difference_is_unreconciled(field: str, held: str, expected: str):
+    fixture = document("invitations: [{key: invite, email: USER@example.com, role: guest, at: now}]\n")
+    invitation = {"invitation_id": "i1", "email": "user@example.com", "role": "guest", field: held}
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        invitations=(invitation,),
+        store_ids={("invitation", "invite"): "i1"},
+        instant=datetime(2024, 1, 1, tzinfo=UTC),
+    )
+    result = plan([fixture], state)
+    assert [i.action for i in result.intentions] == ["unreconciled"]
+    assert [(d.kind, d.key, d.field, d.env, d.fixture) for d in result.differences] == [
+        ("invitation", "invite", field, held, expected)
+    ]
+
+
+def test_invitation_absolute_times_are_still_compared():
+    fixture = document(
+        "invitations: [{key: invite, email: user@example.com, role: guest, "
+        "at: '2024-01-01T00:00:00Z', expires: '2024-01-08T00:00:00Z'}]\n"
+    )
+    held = {
+        "invitation_id": "i1",
+        "email": "user@example.com",
+        "role": "guest",
+        "created_at": datetime(2024, 1, 2, tzinfo=UTC),
+        "expires_at": datetime(2024, 1, 9, tzinfo=UTC),
+    }
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        invitations=(held,),
+        store_ids={("invitation", "invite"): "i1"},
+    )
+    assert [d.field for d in plan([fixture], state).differences] == ["created_at", "expires_at"]
+
+
+@pytest.mark.parametrize(
+    ("users", "store_ids", "message"),
+    [
+        (({"id": "other", "username": "alice", "email": "alice@example.com"},), {}, "other"),
+        (({"id": "reserved", "username": "bob", "email": "bob@example.com"},), {}, "bob"),
+        ((), {("invitation", "other"): "reserved"}, "invitation other"),
+    ],
+)
+def test_pending_person_identity_conflicts_refused(
+    users: tuple[Mapping[str, object], ...], store_ids: dict[tuple[str, str], str], message: str
+) -> None:
+    fixture = document(
+        "people: [{key: alice, username: alice, display_name: Alice, email: alice@example.com, role: admin}]\n"
+    )
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        users=users,
+        store_ids=store_ids,
+        pending_ids={("person", "alice"): "reserved"},
+    )
+    with pytest.raises(ApplicationRefusal, match=message):
+        plan([fixture], state)
+
+
+def test_pending_person_identity_cannot_name_an_invitation_row():
+    fixture = document(
+        "people: [{key: alice, username: alice, display_name: Alice, email: alice@example.com, role: admin}]\n"
+    )
+    state = ShellSnapshot(
+        {},
+        frozenset(),
+        frozenset(),
+        frozenset(),
+        invitations=({"invitation_id": "reserved"},),
+        pending_ids={("person", "alice"): "reserved"},
+    )
+    with pytest.raises(ApplicationRefusal, match="identity reserved conflicts with an invitation"):
+        plan([fixture], state)
 
 
 def test_retired_secret_is_refused_before_writing():

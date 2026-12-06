@@ -2,12 +2,14 @@
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol, cast
 
 from pydantic import BaseModel
 
 from .application import ApplicationPlan, ApplicationRefusal, Difference, Document, Intention
 from .models import ShellFixture
+from .time import resolve_invitation_time
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,13 @@ class ShellSnapshot:
     ledger: frozenset[tuple[str, str]]
     retired_secrets: frozenset[str] = frozenset()
     builtin_sources: frozenset[str] = frozenset()
+    users: tuple[Mapping[str, object], ...] = ()
+    memberships: tuple[Mapping[str, object], ...] = ()
+    invitations: tuple[Mapping[str, object], ...] = ()
+    store_ids: Mapping[tuple[str, str], str] | None = None
+    store_times: Mapping[tuple[str, str], str] | None = None
+    pending_ids: Mapping[tuple[str, str], str] | None = None
+    instant: datetime = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class ShellReader(Protocol):
@@ -71,9 +80,14 @@ class ShellHandler:
         seen: set[tuple[str, str]] = set()
         for document in documents:
             fixture = cast(ShellFixture, document.fixture)
-            for field in ("people", "invitations"):
-                if getattr(fixture, field):
-                    raise ApplicationRefusal(f"{document.location((field,))}: shell.{field} is not yet applied")
+            for field, kind in (("people", "person"), ("invitations", "invitation")):
+                for index, record in enumerate(getattr(fixture, field)):
+                    identity = (kind, record.key)
+                    if identity in seen:
+                        raise ApplicationRefusal(
+                            f"{document.location((field, index))}: duplicate {kind} key {record.key}"
+                        )
+                    seen.add(identity)
         for document, collection, index, kind, key, _ in _records(documents):
             if kind == "source" and key == "hub":
                 raise ApplicationRefusal(
@@ -86,7 +100,15 @@ class ShellHandler:
 
     def plan(self, documents: Sequence[Document], prefix: str) -> ApplicationPlan:
         entries = list(_records(documents))
-        keys = frozenset((kind, key) for _, _, _, kind, key, _ in entries)
+        keys = frozenset(
+            [(kind, key) for _, _, _, kind, key, _ in entries]
+            + [
+                (kind, record.key)
+                for document in documents
+                for field, kind in (("people", "person"), ("invitations", "invitation"))
+                for record in getattr(cast(ShellFixture, document.fixture), field)
+            ]
+        )
         snapshot = self._reader.snapshot(keys)
         held: dict[str, dict[str, Mapping[str, object]]] = {}
         for collection, kind, _ in _COLLECTIONS:
@@ -132,6 +154,128 @@ class ShellHandler:
 
         intentions: list[Intention] = []
         differences: list[Difference] = []
+        users = {str(row["username"]): row for row in snapshot.users}
+        emails = {str(row["email"]).strip().lower(): str(row["username"]) for row in snapshot.users if row.get("email")}
+        memberships = {str(row["user_id"]): row for row in snapshot.memberships}
+        invitations = {str(row["invitation_id"]): row for row in snapshot.invitations}
+        ids = snapshot.store_ids or {}
+        pending_ids = snapshot.pending_ids or {}
+        users_by_id = {str(row["id"]): row for row in snapshot.users}
+        declared_usernames: set[str] = set()
+        for document in documents:
+            fixture = cast(ShellFixture, document.fixture)
+            for index, person in enumerate(fixture.people):
+                if person.username in declared_usernames:
+                    raise ApplicationRefusal(
+                        f"{document.location(('people', index))}: duplicate username {person.username}"
+                    )
+                declared_usernames.add(person.username)
+                email = person.email.strip().lower()
+                owner = emails.get(email)
+                if owner is not None and owner != person.username:
+                    raise ApplicationRefusal(
+                        f"{document.location(('people', index))}: email {email} belongs to {owner}, "
+                        f"not {person.username}"
+                    )
+                emails[email] = person.username
+                held_user = users.get(person.username)
+                reserved = pending_ids.get(("person", person.key))
+                if reserved is not None:
+                    reserved_user = users_by_id.get(reserved)
+                    if reserved in invitations:
+                        raise ApplicationRefusal(
+                            f"pending person {person.key} identity {reserved} conflicts with an invitation"
+                        )
+                    conflict = next(
+                        (
+                            f"{kind} {key}"
+                            for (kind, key), identity in ids.items()
+                            if identity == reserved and (kind, key) != ("person", person.key)
+                        ),
+                        None,
+                    )
+                    if conflict is not None:
+                        raise ApplicationRefusal(
+                            f"pending person {person.key} identity {reserved} conflicts with {conflict}"
+                        )
+                    if reserved_user is not None and reserved_user.get("username") != person.username:
+                        raise ApplicationRefusal(
+                            f"pending person {person.key} identity {reserved} belongs to username "
+                            f"{reserved_user.get('username')}, not {person.username}"
+                        )
+                    if held_user is not None and held_user["id"] != reserved:
+                        raise ApplicationRefusal(
+                            f"pending person {person.key} reserved identity {reserved} conflicts with username "
+                            f"{person.username} owned by {held_user['id']}"
+                        )
+                value = _declared(person)
+                value["email"] = email
+                if held_user is None:
+                    intentions.append(Intention("person", person.key, "create", value))
+                    continue
+                identity = str(held_user["id"])
+                changes = [
+                    Difference("person", person.key, field, held_user.get(field), value[field])
+                    for field in ("display_name", "email")
+                    if held_user.get(field) != value[field]
+                ]
+                membership = memberships.get(identity)
+                if membership is not None and membership.get("role") is None:
+                    membership = None
+                if membership is not None and membership.get("role") != value["role"]:
+                    changes.append(Difference("person", person.key, "role", membership.get("role"), value["role"]))
+                differences.extend(changes)
+                action = (
+                    "unreconciled"
+                    if changes
+                    else ("unchanged" if ("person", person.key) in snapshot.ledger else "adopt")
+                )
+                intentions.append(
+                    Intention(
+                        "person", person.key, action, value, {"id": identity, "membership_missing": membership is None}
+                    )
+                )
+            for invitation in fixture.invitations:
+                value = _declared(invitation)
+                value["email"] = invitation.email.strip().lower()
+                value["expires"] = invitation.expires
+                saved = (snapshot.store_times or {}).get(("invitation", invitation.key))
+                anchor = datetime.fromisoformat(saved) if saved is not None else snapshot.instant
+                try:
+                    at = resolve_invitation_time(invitation.at, anchor)
+                    expires = resolve_invitation_time(invitation.expires, anchor)
+                except ValueError as exc:
+                    raise ApplicationRefusal(f"{document.location(('invitations',))}: {exc}") from None
+                identity = ids.get(("invitation", invitation.key))
+                held_invitation = invitations.get(identity or "")
+                if held_invitation is None:
+                    intentions.append(Intention("invitation", invitation.key, "create", value))
+                else:
+                    changes = [
+                        Difference("invitation", invitation.key, field, held_invitation.get(field), value[field])
+                        for field in ("email", "role")
+                        if held_invitation.get(field) != value[field]
+                    ]
+                    for field, expected, expression in (
+                        ("created_at", at, invitation.at),
+                        ("expires_at", expires, invitation.expires),
+                    ):
+                        if expression == "now" or expression.startswith(("+", "-")):
+                            continue
+                        actual = held_invitation.get(field)
+                        if isinstance(actual, datetime):
+                            actual = actual.replace(tzinfo=UTC) if actual.tzinfo is None else actual.astimezone(UTC)
+                        if actual != expected:
+                            changes.append(
+                                Difference("invitation", invitation.key, field, str(actual), expected.isoformat())
+                            )
+                    differences.extend(changes)
+                    action = (
+                        "unreconciled"
+                        if changes
+                        else ("unchanged" if ("invitation", invitation.key) in snapshot.ledger else "adopt")
+                    )
+                    intentions.append(Intention("invitation", invitation.key, action, value, {"id": identity}))
         for document, collection, index, kind, key, record in entries:
             if kind == "secret" and key in snapshot.retired_secrets:
                 raise ApplicationRefusal(f"{document.location((collection, index))}: secret {key} is retired")

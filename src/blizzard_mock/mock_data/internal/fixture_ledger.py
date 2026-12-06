@@ -1,20 +1,10 @@
 """Read the fixture tool's ledger without initializing it."""
 
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal
 
-
-@dataclass(frozen=True)
-class LedgerEntry:
-    kind: str
-    key: str
-    store: str
-    minted_id: str | None
-    after_ref: int | None
-    state: Literal["pending", "done"]
-    created_at: str
+from ..domain.fixture.persistence import LedgerEntry as LedgerEntry
 
 
 def read_ledger(hub_runtime: Path) -> dict[tuple[str, str, str], LedgerEntry]:
@@ -33,6 +23,13 @@ def read_ledger(hub_runtime: Path) -> dict[tuple[str, str, str], LedgerEntry]:
 
 def acknowledge(hub_runtime: Path, kind: str, key: str, created_at: str, store: str = "hub", *, minted_id: str) -> None:
     """Record one confirmed effect, in a transaction separate from the remote call."""
+    record_entries(hub_runtime, [LedgerEntry(kind, key, store, minted_id, None, "done", created_at)])
+
+
+def record_entries(hub_runtime: Path, entries: Sequence[LedgerEntry]) -> None:
+    """Commit a batch of pending or confirmed identities independently of the target store."""
+    if not entries:
+        return
     path = hub_runtime / "fixtures" / "ledger.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(path) as connection:
@@ -42,9 +39,9 @@ def acknowledge(hub_runtime: Path, kind: str, key: str, created_at: str, store: 
             minted_id TEXT, after_ref INTEGER, state TEXT NOT NULL CHECK (state IN ('pending', 'done')),
             created_at TEXT NOT NULL, PRIMARY KEY (kind, key, store))"""
         )
-        connection.execute(
-            """INSERT INTO fixture_keys VALUES (?, ?, ?, ?, NULL, 'done', ?)
+        connection.executemany(
+            """INSERT INTO fixture_keys VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(kind, key, store) DO UPDATE SET minted_id=excluded.minted_id,
-            after_ref=NULL, state='done', created_at=excluded.created_at""",
-            (kind, key, store, minted_id, created_at),
+            after_ref=excluded.after_ref, state=excluded.state, created_at=excluded.created_at""",
+            [(e.kind, e.key, e.store, e.minted_id, e.after_ref, e.state, e.created_at) for e in entries],
         )
