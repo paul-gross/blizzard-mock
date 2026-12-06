@@ -1153,9 +1153,9 @@ def test_backlog_is_planned_beside_a_shell_resolving_its_references_in_the_same_
 
 
 def test_an_unregistered_kind_is_still_refused_before_any_read(tmp_path: Path) -> None:
-    fixture = tmp_path / "graphs.yaml"
-    fixture.write_text("fixture: 1\nkind: runners\nname: g\n")
+    fixture = tmp_path / "activity.yaml"
+    fixture.write_text("fixture: 1\nkind: activity\nname: g\n")
     fleet = _Fleet(tmp_path, [_FIRST])
-    with pytest.raises(ApplicationRefusal, match="kind runners is not yet applied"):
+    with pytest.raises(ApplicationRefusal, match="kind activity is not yet applied"):
         app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
     assert fleet.events == []
