@@ -60,6 +60,86 @@ def _first_tenant(monkeypatch: pytest.MonkeyPatch, tenant_id: str = "first") -> 
     monkeypatch.setattr(app, "read_identity", identity)
 
 
+def test_garden_preflight_resolves_adopted_person_for_held_closure(tmp_path: Path) -> None:
+    from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
+
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    fixture = tmp_path / "world.yaml"
+    fixture.write_text(
+        "fixture: 1\nkind: shell\nname: shell\n"
+        "people: [{key: alice, username: alice, display_name: Alice, email: alice@example.com, role: admin}]\n"
+    )
+    garden = tmp_path / "garden.yaml"
+    garden.write_text(
+        "fixture: 1\nkind: gardening\nname: garden\n"
+        "proposals: [{key: p, routine: audit, class: bug, at: now, title: title, body: body, "
+        "closure: {kind: passed, by: alice, at: now}}]\n"
+    )
+
+    class Store:
+        def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
+            data: dict[str, list[Mapping[str, object]]] = {
+                "users": [
+                    {
+                        "id": "user-1",
+                        "username": "alice",
+                        "display_name": "Alice",
+                        "email": "alice@example.com",
+                        "created_at": instant,
+                    }
+                ],
+                "garden_proposals": [
+                    {
+                        "proposal_id": "proposal-1",
+                        "project_id": "project-1",
+                        "routine_name": "audit",
+                        "class": "bug",
+                        "title": "title",
+                        "body": "body",
+                        "created_at": instant,
+                    }
+                ],
+                "garden_proposal_closures": [
+                    {
+                        "proposal_id": "proposal-1",
+                        "closure": "passed",
+                        "item_outcome": None,
+                        "closed_by": "user-1",
+                        "closed_at": instant,
+                    }
+                ],
+            }
+            return {key: data[key] for key in columns}
+
+        def query_latest_memberships(self) -> list[Mapping[str, object]]:
+            return [{"user_id": "user-1", "role": "admin", "set_at": instant, "set_by": "operator"}]
+
+        def has_column(self, table: str, column: str) -> bool:
+            return True
+
+        def validate_fixture_rows(self, rows: object) -> None:
+            pass
+
+    config: dict[str, object] = {
+        "version": 3,
+        "projects": [{"slug": "alpha"}],
+        "routines": [{"slug": "audit", "project": "alpha"}],
+    }
+    ledger = LedgerEntry("proposal", "p", "hub", "proposal-1", None, "done", instant.isoformat())
+    ports = app.ReadCollaborators(
+        lambda env, workspace: _env(tmp_path),
+        lambda url: HubSnapshot("tenant", config, [], {}),
+        lambda url, tenant, kinds: {("project", "alpha"): "project-1"},
+        lambda runtime: {("proposal", "p", "hub"): ledger},
+        app.FixtureForge,
+        open_store=lambda env, tenant: app.ReadStoreAccess(Store(), lambda: None),
+        read_graphs=lambda url, tenant: {},
+    )
+    plan = app.check_fixtures([fixture, garden], "work", tmp_path, collaborators=ports, now=lambda: instant)
+    assert not plan.differences
+    assert next(item.action for item in plan.intentions if item.kind == "proposal") == "unchanged"
+
+
 @pytest.mark.parametrize("boundary", ["after_pending", "after_store_commit", "partial", "revoked", "conflict"])
 def test_people_retry_preserves_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str) -> None:
     data = tmp_path / "data"

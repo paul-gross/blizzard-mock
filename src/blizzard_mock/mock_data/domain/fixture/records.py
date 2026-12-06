@@ -2,7 +2,9 @@
 
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
+from typing import cast
 
+from .. import ids
 from ..facts import FactRow
 from .application import Intention
 from .persistence import LedgerEntry, StoreBatch
@@ -16,7 +18,9 @@ def _work(
 ) -> Iterator[tuple[Intention, LedgerEntry | None]]:
     for item in intentions:
         repair = item.kind == "person" and item.action == "unchanged" and item.context.get("membership_missing")
-        if (item.kind not in {"person", "invitation"} or item.action in {"unchanged", "unreconciled"}) and not repair:
+        if (
+            item.kind not in {"person", "invitation", "proposal"} or item.action in {"unchanged", "unreconciled"}
+        ) and not repair:
             continue
         previous = ledger.get((tenant, item.kind, item.key, "hub"))
         if item.action == "create" and previous is not None and previous.state == "done":
@@ -37,7 +41,9 @@ def entropy_requests(
                 (
                     item.kind,
                     item.key,
-                    ("usr" if item.kind == "person" else "inv") if needs_id else "",
+                    {"person": ids.USER_PREFIX, "invitation": "inv", "proposal": ids.GARDEN_PROPOSAL_PREFIX}[item.kind]
+                    if needs_id
+                    else "",
                     item.kind == "invitation" and item.action == "create",
                 )
             )
@@ -97,7 +103,7 @@ def compose_store_batch(
                         },
                     )
                 )
-        elif item.action == "create":
+        elif item.kind == "invitation" and item.action == "create":
             anchor = datetime.fromisoformat(previous.created_at) if previous else instant
             at = resolve_invitation_time(str(item.value["at"]), anchor)
             expires = resolve_invitation_time(str(item.value["expires"]), anchor)
@@ -116,4 +122,44 @@ def compose_store_batch(
                     },
                 )
             )
+        elif item.kind == "proposal" and item.action == "create":
+            anchor = datetime.fromisoformat(previous.created_at) if previous else instant
+            rows.append(
+                FactRow(
+                    "garden_proposals",
+                    {
+                        "proposal_id": identity,
+                        "tenant_id": tenant,
+                        "project_id": item.context["project_id"],
+                        "origin": "routine-run",
+                        "routine_name": item.value["routine"],
+                        "created_by": None,
+                        "class": item.value["class"],
+                        "title": item.value["title"],
+                        "body": item.value["body"],
+                        "created_at": resolve_invitation_time(str(item.value["at"]), anchor),
+                        "source_artifact_id": None,
+                        "ref": None,
+                    },
+                )
+            )
+            closure = cast("Mapping[str, object] | None", item.value.get("closure"))
+            if closure is not None:
+                minted = closure["kind"] == "accepted" and closure.get("item_outcome") == "minted"
+                rows.append(
+                    FactRow(
+                        "garden_proposal_closures",
+                        {
+                            "proposal_id": identity,
+                            "tenant_id": tenant,
+                            "closure": closure["kind"],
+                            "reason": None,
+                            "closed_by": item.context["closure_actor_id"],
+                            "closed_at": resolve_invitation_time(str(closure["at"]), anchor),
+                            "item_outcome": closure.get("item_outcome"),
+                            "source": "hub" if minted else None,
+                            "ref": identity if minted else None,
+                        },
+                    )
+                )
     return StoreBatch(rows, entries)

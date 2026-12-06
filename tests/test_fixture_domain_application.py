@@ -54,6 +54,17 @@ def test_shared_declarations_override_held_and_remain_project_scoped():
     assert view.resolve("project", "alpha", {}) is not None
 
 
+def test_unscoped_resolution_refuses_cross_project_ambiguity():
+    view = DeclarationView.of([doc("fixture: 1\nkind: gardening\nname: x\nscopes: [{slug: s, project: alpha}]\n")])
+    held: dict[tuple[str, str | None, str], object] = {("scope", "alpha", "s"): "held"}
+    result = view.resolve_unscoped("scope", "s", held)
+    assert result is not None and result[0] == "alpha" and result[1] != "held"
+    assert view.resolve_unscoped("scope", "missing", held) is None
+    held[("scope", "beta", "s")] = "other"
+    with pytest.raises(ApplicationRefusal, match="ambiguous scope reference s"):
+        view.resolve_unscoped("scope", "s", held)
+
+
 def test_complete_apply_resolves_forward_references_and_does_not_compare_secrets():
     reader = Reader(ShellSnapshot({}, frozenset(), frozenset({"token"}), frozenset()))
     documents = [

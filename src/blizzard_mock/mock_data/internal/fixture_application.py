@@ -38,6 +38,7 @@ from ..domain.fixture.backlog import (
 )
 from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
 from ..domain.fixture.models import ShellFixture
+from ..domain.fixture.gardening import GardeningHandler, GardeningSnapshot
 from ..domain.fixture.graphs import GraphHandler
 from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
 from ..domain.fixture.prefix import prefix_fixtures
@@ -449,6 +450,104 @@ class _Reader:
         )
 
 
+class _GardenReader:
+    def __init__(self, reader: _Reader) -> None:
+        self.reader = reader
+
+    def snapshot(self, keys: frozenset[tuple[str, str]]) -> GardeningSnapshot:
+        reader = self.reader
+        tenant = reader.tenant_id
+        config = reader.read_hub().config if tenant is not None else absent_tenant_snapshot().config
+        projects = reader.collaborators.read_hub_ids(reader.environment.hub_url, tenant, {"project"}) if tenant is not None else {}
+        reader.identities.update(projects)
+        entries = [entry for entry in reader.ledger.values() if entry.tenant_id == tenant and entry.store == "hub"]
+        proposal_entries = [entry for entry in entries if entry.kind == "proposal" and entry.minted_id]
+        people = {entry.key: entry.minted_id for entry in entries if entry.kind == "person" and entry.minted_id}
+        proposals: dict[str, Mapping[str, object]] = {}
+        closures: dict[str, Mapping[str, object]] = {}
+        users: list[Mapping[str, object]] = []
+        if tenant is not None and any(kind == "proposal" for kind, _ in keys):
+            store = reader.open_store()
+            rows = store.query_tables(
+                {
+                    "garden_proposals": {
+                        "proposal_id",
+                        "tenant_id",
+                        "project_id",
+                        "routine_name",
+                        "class",
+                        "title",
+                        "body",
+                        "created_at",
+                    },
+                    "garden_proposal_closures": {
+                        "proposal_id",
+                        "tenant_id",
+                        "closure",
+                        "item_outcome",
+                        "closed_by",
+                        "closed_at",
+                    },
+                    "users": {"id", "username"},
+                }
+            )
+            store.validate_fixture_rows(
+                [
+                    FactRow(
+                        "garden_proposals",
+                        {
+                            "proposal_id": "",
+                            "tenant_id": tenant,
+                            "project_id": "",
+                            "origin": "routine-run",
+                            "routine_name": "",
+                            "created_by": None,
+                            "class": "",
+                            "title": "",
+                            "body": "",
+                            "created_at": reader.instant,
+                            "source_artifact_id": None,
+                            "ref": None,
+                        },
+                    ),
+                    FactRow(
+                        "garden_proposal_closures",
+                        {
+                            "proposal_id": "",
+                            "tenant_id": tenant,
+                            "closure": "",
+                            "reason": None,
+                            "closed_by": "",
+                            "closed_at": reader.instant,
+                            "item_outcome": None,
+                            "source": None,
+                            "ref": None,
+                        },
+                    ),
+                ]
+            )
+            proposals = {str(row["proposal_id"]): row for row in rows["garden_proposals"]}
+            closures = {str(row["proposal_id"]): row for row in rows["garden_proposal_closures"]}
+            users = rows["users"]
+            user_ids = {str(row["id"]) for row in users}
+            people = {key: value for key, value in people.items() if value in user_ids}
+        return GardeningSnapshot(
+            config=config,
+            graphs=reader.graphs(),
+            proposals=proposals,
+            closures=closures,
+            person_ids=people,
+            project_ids={key: value for (kind, key), value in projects.items() if kind == "project"},
+            ledger_ids={entry.key: cast(str, entry.minted_id) for entry in proposal_entries if entry.state == "done"},
+            pending_ids={
+                entry.key: cast(str, entry.minted_id) for entry in proposal_entries if entry.state == "pending"
+            },
+            ledger_times={entry.key: entry.created_at for entry in proposal_entries},
+            instant=reader.instant,
+            users=users,
+        )
+
+
 class _BacklogReader:
     """Resolves a backlog's references through the same apply first, then the env, and checks it with the forge."""
 
@@ -581,6 +680,7 @@ def _handlers(
     environment: FixtureEnvironment,
     collaborators: ReadCollaborators,
     instant: datetime,
+    seed: int = 1,
 ) -> dict[str, KindHandler]:
     """Every applied kind's handler, each reading through its own port over the one plan's reader."""
     people = {
@@ -593,6 +693,7 @@ def _handlers(
         "shell": ShellHandler(reader),
         "graphs": GraphHandler(reader),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
+        "gardening": GardeningHandler(_GardenReader(reader), seed),
     }
     if any(document.fixture.kind == "codebase" for document in documents):
         handlers["codebase"] = CodebaseHandler(collaborators.forge(environment, environment.forge_url), people, instant)
@@ -663,6 +764,7 @@ def _plan(
     collaborators: ReadCollaborators,
     instant: datetime,
     *,
+    seed: int = 1,
     open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] | None = None,
 ) -> _Prepared:
     writers: list[WriteFixtureStore] = []
@@ -678,7 +780,7 @@ def _plan(
     try:
         plan = plan_application(
             loaded.documents,
-            _handlers(reader, loaded.documents, prefix, loaded.environment, collaborators, instant),
+            _handlers(reader, loaded.documents, prefix, loaded.environment, collaborators, instant, seed),
             prefix,
         )
         repositories: tuple[tuple[Intention, bool, bool], ...] = ()
@@ -702,6 +804,7 @@ def check_fixtures(
     prefix: str = "",
     tenant: str | None = None,
     *,
+    seed: int = 1,
     collaborators: ReadCollaborators | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> ApplicationPlan:
@@ -710,7 +813,7 @@ def check_fixtures(
     reads = collaborators or _read_collaborators()
     try:
         loaded = _load(paths, env, workspace, prefix, tenant, reads)
-        prepared = _plan(loaded, loaded.selection.tenant_id, prefix, reads, now())
+        prepared = _plan(loaded, loaded.selection.tenant_id, prefix, reads, now(), seed=seed)
         try:
             return prepared.plan
         finally:
@@ -761,6 +864,7 @@ def apply_fixtures(
     prefix: str = "",
     tenant: str | None = None,
     *,
+    seed: int = 1,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     collaborators: Collaborators | None = None,
 ) -> ApplicationPlan:
@@ -780,6 +884,7 @@ def apply_fixtures(
             prefix,
             reads,
             instant,
+            seed=seed,
             open_write_store=collaborators.open_write_store,
         )
     except (SchemaDriftError, SQLAlchemyError) as exc:
@@ -817,7 +922,7 @@ def apply_fixtures(
                 record(ENV_GLOBAL, "tenant", selection.name, minted_id=target)
             if selection.action == "create":
                 prepared = _plan(
-                    loaded, target, prefix, reads, instant, open_write_store=collaborators.open_write_store
+                    loaded, target, prefix, reads, instant, seed=seed, open_write_store=collaborators.open_write_store
                 )
             _write(prepared, loaded, target, instant, record, migrate, collaborators)
         except (
@@ -856,7 +961,8 @@ def _write(
     }
     document: dict[str, object] = {"version": 3}
     config_items: list[Intention] = []
-    requests = entropy_requests(plan.intentions, tenant, loaded.ledger)
+    shell_intentions = tuple(item for item in plan.intentions if item.kind in {"person", "invitation"})
+    requests = entropy_requests(shell_intentions, tenant, loaded.ledger)
     identities = {
         (kind, key): mint(prefix, SystemClock(), random.SystemRandom()) for kind, key, prefix, _ in requests if prefix
     }
@@ -865,9 +971,9 @@ def _write(
         for kind, key, _, needs_token in requests
         if needs_token
     }
-    batch = compose_store_batch(plan.intentions, loaded.ledger, tenant, instant, identities, token_hashes)
+    batch = compose_store_batch(shell_intentions, loaded.ledger, tenant, instant, identities, token_hashes)
     for item in plan.intentions:
-        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation", "hub_item", *FORGE_KINDS}:
+        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation", "hub_item", "scope", "routine", "cadence", "proposal", *FORGE_KINDS}:
             continue
         if item.kind == "secret":
             if item.action == "create":
@@ -911,6 +1017,14 @@ def _write(
     for item in plan.intentions:
         if item.kind == "graph" and item.action == "create":
             collaborators.write_hub(environment.hub_url, tenant, "/api/graphs", dict(item.value))
+    garden_document: dict[str, object] = {"version": 3}
+    for item in plan.intentions:
+        if item.kind in {"scope", "routine", "cadence"} and item.action == "create":
+            value = dict(item.value)
+            value.setdefault("project", item.context["project"])
+            cast(list[object], garden_document.setdefault(f"{item.kind}s", [])).append(value)
+    if len(garden_document) > 1:
+        collaborators.write_hub(environment.hub_url, tenant, "/api/config/apply", garden_document)
     if prepared.repositories:
         forge = collaborators.forge(environment, environment.forge_url)
         for item, exists, acknowledged in prepared.repositories:
@@ -957,3 +1071,45 @@ def _write(
             after_pending=collaborators.after_pending,
             after_store_commit=collaborators.after_store_commit,
         )
+
+    proposals = [item for item in plan.intentions if item.kind == "proposal"]
+    if proposals:
+        project_ids = collaborators.read_hub_ids(environment.hub_url, tenant, {"project"})
+        person_ids = {
+            entry.key: entry.minted_id
+            for entry in (*loaded.ledger.values(), *batch.entries)
+            if entry.tenant_id == tenant and entry.kind == "person" and entry.store == "hub" and entry.minted_id
+        }
+        resolved: list[Intention] = []
+        for item in proposals:
+            context = dict(item.context)
+            if item.action == "create":
+                project = str(context["project"])
+                project_id = project_ids.get(("project", project))
+                if project_id is None:
+                    raise HubRefusal(f"hub identity missing for project {project}")
+                context["project_id"] = project_id
+                actor = context.get("closure_actor_key")
+                if actor is not None:
+                    actor_id = person_ids.get(str(actor))
+                    if actor_id is None:
+                        raise HubRefusal(f"hub identity missing for person {actor}")
+                    context["closure_actor_id"] = actor_id
+            resolved.append(replace(item, context=context))
+        requests = entropy_requests(resolved, tenant, loaded.ledger)
+        proposal_ids = {
+            (kind, key): mint(id_prefix, SystemClock(), random.SystemRandom())
+            for kind, key, id_prefix, _ in requests
+            if id_prefix
+        }
+        proposal_batch = compose_store_batch(resolved, loaded.ledger, tenant, instant, proposal_ids, {})
+        if proposal_batch.entries:
+            assert prepared.writer is not None
+            migrate()
+            collaborators.write_batch(
+                environment.hub_runtime,
+                prepared.writer,
+                proposal_batch,
+                after_pending=collaborators.after_pending,
+                after_store_commit=collaborators.after_store_commit,
+            )

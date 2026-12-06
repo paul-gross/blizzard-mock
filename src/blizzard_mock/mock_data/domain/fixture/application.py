@@ -62,6 +62,30 @@ class DeclarationView:
         identity = (kind, project, key)
         return self.records.get(identity, held.get(identity))
 
+    def resolve_unscoped(
+        self, kind: str, key: str, held: Mapping[tuple[str, str | None, str], object]
+    ) -> tuple[str | None, object] | None:
+        """Resolve a reference without a project only when its project is unambiguous.
+
+        Declarations replace held records at the same identity, not records with
+        the same slug in a different project.
+        """
+        candidates = {
+            project: value
+            for (record_kind, project, record_key), value in held.items()
+            if record_kind == kind and record_key == key
+        }
+        candidates.update(
+            {
+                project: value
+                for (record_kind, project, record_key), value in self.records.items()
+                if record_kind == kind and record_key == key
+            }
+        )
+        if len(candidates) > 1:
+            raise ApplicationRefusal(f"ambiguous {kind} reference {key}: multiple projects")
+        return next(iter(candidates.items()), None)
+
     @classmethod
     def of(cls, documents: Sequence[Document]) -> "DeclarationView":
         records: dict[tuple[str, str | None, str], object] = {}
