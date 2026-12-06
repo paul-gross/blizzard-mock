@@ -106,9 +106,10 @@ def _utc(value: object) -> object:
 
 
 class GardeningHandler:
-    def __init__(self, reader: GardeningReader, seed: int = 1) -> None:
+    def __init__(self, reader: GardeningReader, seed: int = 1, *, graph_inventory_unknown: bool = False) -> None:
         self._reader = reader
         self._seed = seed
+        self._graph_inventory_unknown = graph_inventory_unknown
 
     def validate(self, documents: Sequence[Document]) -> None:
         seen: set[tuple[str, str | None, str]] = set()
@@ -199,7 +200,11 @@ class GardeningHandler:
             if kind in {"scope", "routine"}:
                 found = (kind, cast(str, project), key) in declared or (kind, cast(str, project), key) in held
             elif kind == "graph":
-                found = key in snapshot.graphs or declarations.resolve(kind, key, {}) is not None
+                found = (
+                    self._graph_inventory_unknown
+                    or key in snapshot.graphs
+                    or declarations.resolve(kind, key, {}) is not None
+                )
             elif kind == "person":
                 found = key in person_ids or declarations.resolve(kind, key, {}) is not None
             else:

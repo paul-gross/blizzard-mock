@@ -849,25 +849,60 @@ def test_check_of_absent_tenant_plans_its_creation_without_creating(tmp_path: Pa
     assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
 
 
-@pytest.mark.parametrize("operation", ["check", "apply"])
 @pytest.mark.parametrize(
     "content",
     [
         "kind: graphs\npackaged: [default]\n",
         "kind: graphs\ngraphs: [{definition: {name: default}}]\n",
-        "kind: gardening\nroutines: [{slug: audit, project: default, graph_name: default, default_scope_slug: src}]\n",
+        "kind: gardening\nscopes: [{slug: src, project: default}]\n"
+        "routines: [{slug: audit, project: default, graph_name: default, default_scope_slug: src}]\n",
     ],
 )
-def test_absent_tenant_graph_preflight_refuses_without_writes(tmp_path: Path, operation: str, content: str) -> None:
+def test_absent_tenant_graph_preflight_is_prospective_without_writes(tmp_path: Path, content: str) -> None:
     fixture = tmp_path / "graph.yaml"
     fixture.write_text(f"fixture: 1\nname: test\n{content}")
     fleet = _Fleet(tmp_path, [_FIRST])
-    with pytest.raises(ApplicationRefusal, match="create the tenant separately, then retry with --tenant"):
-        if operation == "check":
-            app.check_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.reads())
-        else:
-            app.apply_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators())
+    plan = app.check_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.reads())
+    assert plan.intentions[0] == Intention("tenant", "fresh", "create")
     assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_absent_tenant_still_refuses_known_garden_errors_before_creation(tmp_path: Path) -> None:
+    fixture = tmp_path / "garden.yaml"
+    fixture.write_text(
+        "fixture: 1\nkind: gardening\nname: test\n"
+        "routines: [{slug: audit, project: default, graph_name: maybe, default_scope_slug: missing}]\n"
+    )
+    fleet = _Fleet(tmp_path, [_FIRST])
+    with pytest.raises(ApplicationRefusal, match="unresolved scope reference missing"):
+        app.apply_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators())
+    assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_absent_tenant_missing_packaged_graph_refuses_after_creation(tmp_path: Path) -> None:
+    fixture = tmp_path / "graph.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: test\npackaged: [missing]\n")
+    fleet = _Fleet(tmp_path, [_FIRST])
+    ports = replace(fleet.collaborators(), read_graphs=lambda _url, _tenant, _names: {})
+    with pytest.raises(app.FixtureExit, match="unresolved graph reference missing") as error:
+        app.run_fixture_operation(
+            lambda paths, env, workspace, prefix, tenant: app.apply_fixtures(
+                paths, env, workspace, prefix, tenant, collaborators=ports
+            ),
+            [fixture],
+            "work",
+            tmp_path,
+            "",
+            "fresh",
+        )
+    assert error.value.code == 4
+    assert fleet.events == [
+        ("read_ledger", "t_first"),
+        ("list_tenants",),
+        ("create_tenant", "fresh"),
+        ("migrate", "t_first"),
+        ("ack", "", "tenant", "fresh", "hub", "t_new"),
+    ]
 
 
 def test_existing_tenant_uses_its_own_graph_inventory(tmp_path: Path) -> None:

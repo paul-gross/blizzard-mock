@@ -14,8 +14,9 @@ class GraphReader(Protocol):
 
 
 class GraphHandler:
-    def __init__(self, reader: GraphReader) -> None:
+    def __init__(self, reader: GraphReader, *, inventory_unknown: bool = False) -> None:
         self._reader = reader
+        self._inventory_unknown = inventory_unknown
 
     def validate(self, documents: Sequence[Document]) -> None:
         seen: set[str] = set()
@@ -39,7 +40,7 @@ class GraphHandler:
         for document in documents:
             fixture = cast(GraphsFixture, document.fixture)
             for index, name in enumerate(fixture.packaged):
-                if name not in held:
+                if name not in held and not self._inventory_unknown:
                     raise ApplicationRefusal(
                         f"{document.location(('packaged', index))}: unresolved graph reference {name}"
                     )

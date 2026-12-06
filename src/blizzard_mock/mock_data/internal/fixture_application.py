@@ -703,9 +703,9 @@ def _handlers(
     }
     handlers: dict[str, KindHandler] = {
         "shell": ShellHandler(reader),
-        "graphs": GraphHandler(reader),
+        "graphs": GraphHandler(reader, inventory_unknown=reader.tenant_id is None),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
-        "gardening": GardeningHandler(_GardenReader(reader), seed),
+        "gardening": GardeningHandler(_GardenReader(reader), seed, graph_inventory_unknown=reader.tenant_id is None),
     }
     if any(document.fixture.kind == "codebase" for document in documents):
         handlers["codebase"] = CodebaseHandler(collaborators.forge(environment, environment.forge_url), people, instant)
@@ -779,17 +779,6 @@ def _plan(
     seed: int = 1,
     open_write_store: Callable[[FixtureEnvironment, str], StoreAccess] | None = None,
 ) -> _Prepared:
-    if tenant_id is None:
-        for document in loaded.documents:
-            fixture = document.fixture
-            needs_graphs = (fixture.kind == "graphs" and bool(fixture.graphs or fixture.packaged)) or (
-                fixture.kind == "gardening" and bool(fixture.routines)
-            )
-            if needs_graphs:
-                raise ApplicationRefusal(
-                    f"{document.location(())}: cannot preflight graph inventory for an absent tenant; "
-                    "create the tenant separately, then retry with --tenant"
-                )
     writers: list[WriteFixtureStore] = []
     if open_write_store is not None:
 
@@ -893,8 +882,8 @@ def apply_fixtures(
 ) -> ApplicationPlan:
     """Finish all read-only planning before sending any effects.
 
-    An absent tenant is planned against what creating it would hold, so every refusal comes before its creation; once
-    created and recorded, it is planned again against the real tenant, and that plan is the one written.
+    An absent tenant is planned against its known initial state before creation. Its graph inventory is unknown until
+    created and recorded, when it is planned again against the real tenant; that plan is the one written.
     """
     collaborators = collaborators or _collaborators()
     reads = _reads(collaborators)

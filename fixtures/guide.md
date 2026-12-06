@@ -28,24 +28,16 @@ earlier apply, then by name among the hub's open tenants, and is created when
 neither finds it. A name that more than one open tenant holds, with no ledger
 record, is refused with their ids. `apply` creates a missing tenant before any
 other write and records it in the ledger, so a rerun finds the same tenant.
-`check` never creates one: for supported preflight cases it plans against what
-a new tenant holds and counts the tenant as a prospective create.
+`check` never creates one: it plans against what a new tenant holds and counts
+the tenant as a prospective create.
 
-New tenants receive packaged graphs, but the hub does not expose their exact
-definitions through a read-only tenant-independent API. Therefore `check` and
-`apply` refuse graph declarations or gardening routines targeting an absent
-tenant before any writes. To create it separately using fixtures, apply an empty
-shell fixture, then retry the original command with the same tenant name:
-
-```sh
-printf 'fixture: 1\nkind: shell\nname: empty\n' > empty-shell.yaml
-uv run blizzard-mock-data fixture apply empty-shell.yaml --env my-env --tenant my-tenant
-uv run blizzard-mock-data fixture apply my-fixtures/ --env my-env --tenant my-tenant
-```
-
-An administrator can instead create the tenant through the hub's tenant
-administration API. Once it exists, planning reads its actual graph inventory.
-Other fixture content can still create an absent tenant normally.
+New tenants receive packaged graphs, but their inventory is not available before
+creation. A prospective plan assumes graph references might resolve and graph
+definitions might need creating; those results are provisional, not proof of
+the packaged inventory. After creating and recording the tenant, `apply` plans
+again against its actual inventory. A missing graph reference then fails with
+exit 4, leaving the tenant and ledger record in place for a rerun. A graph
+definition colliding with a packaged graph can instead be reported unreconciled.
 
 `--prefix` rewrites declared keys and their references, allowing separate prefixed
 copies. `--seed` accepts an integer (default `1`) and affects generated filler,

@@ -91,31 +91,66 @@ def proposal_rows(target: FixtureApplyEnvironment) -> tuple[list[tuple[object, .
         )
 
 
-def test_named_tenant_graph_preflight_requires_separate_creation(target: FixtureApplyEnvironment) -> None:
-    fixture = target.scratch / "packaged.yaml"
-    fixture.write_text("fixture: 1\nkind: graphs\nname: packaged\npackaged: [garden-routine]\n")
+def test_named_tenant_graph_and_garden_are_replanned_after_creation(target: FixtureApplyEnvironment) -> None:
+    fixture = target.scratch / "named-documents"
+    fixture.mkdir()
+    (fixture / "graph.yaml").write_text(
+        GRAPH.replace("name: garden-routine", "name: custom-garden") + "packaged: [garden-routine]\n"
+    )
+    (fixture / "garden.yaml").write_text("""fixture: 1
+kind: gardening
+name: garden
+scopes: [{slug: trees, project: default}]
+routines: [{slug: prune, name: Prune, project: default, graph_name: custom-garden, default_scope_slug: trees}]
+""")
     tenant_before = get(target, "/api/admin/tenants")
     ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
     with target.failing_hub("/never") as requests:
-        for verb in ("check", "apply"):
-            requests.clear()
-            result = command(target, verb, fixture, "--tenant", "new-garden")
-            assert result.returncode == 2, (result.stdout, result.stderr)
-            assert "create the tenant separately" in result.stderr
-            assert not any(method != "GET" for method, _, _ in requests)
-            assert get(target, "/api/admin/tenants") == tenant_before
-            assert not ledger.exists()
-
-    response = httpx.post(target.env["BZ_HUB_URL"] + "/api/admin/tenants", json={"name": "new-garden"}, trust_env=False)
-    response.raise_for_status()
-    tenant = response.json()["tenant_id"]
-    assert any(graph["name"] == "garden-routine" for graph in get(target, "/api/graphs", tenant))
+        prospective = report(command(target, "check", fixture, "--tenant", "new-garden"))
+        assert prospective["created"]["tenant"] == 1
+        assert not any(method != "GET" for method, _, _ in requests)
+        assert get(target, "/api/admin/tenants") == tenant_before
+        assert not ledger.exists()
+        report(command(target, "apply", fixture, "--tenant", "new-garden"))
+    tenant = next(item["tenant_id"] for item in get(target, "/api/admin/tenants") if item["name"] == "new-garden")
+    graphs = get(target, "/api/graphs", tenant)
+    assert any(graph["name"] == "garden-routine" for graph in graphs)
+    custom = next(graph for graph in graphs if graph["name"] == "custom-garden" and graph["effective"])
+    assert get(target, f"/api/graphs/{custom['graph_id']}", tenant)["name"] == "custom-garden"
+    state = export(target, tenant)
+    assert any(scope["slug"] == "trees" for scope in state["scopes"])
+    assert any(routine["slug"] == "prune" and routine["graph_name"] == "custom-garden" for routine in state["routines"])
     report(command(target, "check", fixture, "--tenant", "new-garden"))
     report(command(target, "apply", fixture, "--tenant", "new-garden"))
 
-    fixture.write_text("fixture: 1\nkind: graphs\nname: collision\ngraphs: [{definition: {name: garden-routine}}]\n")
-    collision = report(command(target, "check", fixture, "--tenant", "new-garden"), 3)
+    collision_fixture = target.scratch / "collision.yaml"
+    collision_fixture.write_text(
+        "fixture: 1\nkind: graphs\nname: collision\ngraphs: [{definition: {name: garden-routine}}]\n"
+    )
+    collision = report(command(target, "check", collision_fixture, "--tenant", "new-garden"), 3)
     assert any(item["field"] == "definition_yaml" for item in collision["unreconciled"])
+
+
+def test_named_tenant_missing_graph_refuses_only_after_creation(target: FixtureApplyEnvironment) -> None:
+    fixture = target.scratch / "garden.yaml"
+    fixture.write_text("""fixture: 1
+kind: gardening
+name: garden
+scopes: [{slug: trees, project: default}]
+routines: [{slug: prune, project: default, graph_name: not-a-packaged-graph, default_scope_slug: trees}]
+""")
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    with target.failing_hub("/never") as requests:
+        report(command(target, "check", fixture, "--tenant", "new-garden"))
+        assert not any(method != "GET" for method, _, _ in requests)
+        assert not ledger.exists()
+        result = command(target, "apply", fixture, "--tenant", "new-garden")
+        assert result.returncode == 4, (result.stdout, result.stderr)
+        assert "unresolved graph reference not-a-packaged-graph" in result.stderr
+        assert [path for method, path, _ in requests if method != "GET"] == ["/api/admin/tenants"]
+    assert ledger.exists()
+    assert any(item["name"] == "new-garden" for item in get(target, "/api/admin/tenants"))
+    assert command(target, "check", fixture, "--tenant", "new-garden").returncode == 2
 
 
 def test_same_apply_garden_readback_and_closure_difference(target: FixtureApplyEnvironment) -> None:
