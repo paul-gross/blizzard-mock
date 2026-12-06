@@ -559,10 +559,12 @@ def test_two_tenants_apply_side_by_side_and_each_rerun_is_unchanged(target: Fixt
     [fresh] = tenants_named(target, "fresh")
 
     report(command(target, "apply", document))
-    tenants = {row[0] for row in ledger_rows(target) if row[1] == "project"}
-    assert tenants == {first, fresh}
+    assert {row[0] for row in ledger_rows(target) if row[1] == "project"} == {first, fresh}
+    exports = {tenant: export(target, tenant) for tenant in (first, fresh)}
+    rows = ledger_rows(target)
     for options in ((), ("--tenant", "fresh")):
         rerun = report(command(target, "apply", document, *options))
         assert not any(rerun["created"].values()), options
-    assert {row[0] for row in ledger_rows(target) if row[1] == "project"} == {first, fresh}
+        assert ledger_rows(target) == rows
+        assert {tenant: export(target, tenant) for tenant in (first, fresh)} == exports
     assert tenants_named(target, "fresh") == [fresh]

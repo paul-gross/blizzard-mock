@@ -11,11 +11,11 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
-from blizzard_mock.mock_data.domain.fixture.application import Intention
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Intention
 from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
-from blizzard_mock.mock_data.internal.fixture_hub import HubSnapshot, TenantNameRefused
+from blizzard_mock.mock_data.internal.fixture_hub import HubRefusal, HubSnapshot, TenantNameRefused
 
 
 def _env(tmp_path: Path) -> FixtureEnvironment:
@@ -650,6 +650,8 @@ class _Fleet:
         self.events: list[tuple[object, ...]] = []
         self.minted: dict[str, dict[tuple[str, str], str]] = {}
         self.refuse_name = False
+        self.failing_create: Exception | None = None
+        self.refuse_read_of: str | None = None
         self.config: dict[str, object] = {"version": 3}
 
     def read_identity(self, _url: str) -> list[TenantRecord]:
@@ -661,6 +663,8 @@ class _Fleet:
 
     def read_hub(self, _url: str, tenant_id: str) -> HubSnapshot:
         self.events.append(("read_hub", tenant_id))
+        if tenant_id == self.refuse_read_of:
+            raise HubRefusal("selected tenant lacks required permissions")
         return HubSnapshot(tenant_id, self.config, [], {})
 
     def read_hub_ids(self, _url: str, tenant_id: str, _kinds: set[str]) -> dict[tuple[str, str], str]:
@@ -669,6 +673,8 @@ class _Fleet:
 
     def create_tenant(self, _url: str, name: str) -> str:
         self.events.append(("create_tenant", name))
+        if self.failing_create is not None:
+            raise self.failing_create
         if self.refuse_name:
             raise TenantNameRefused(f"hub refused tenant name {name}")
         return "t_new"
@@ -840,3 +846,39 @@ def test_first_acknowledgement_migrates_the_ledger_once_before_it(tmp_path: Path
     writes = [event[0] for event in fleet.events if event[0] in {"migrate", "ack"}]
     assert writes == ["migrate", "ack", "ack"]
     assert ("migrate", "t_first") in fleet.events
+
+
+def test_refusal_from_the_absent_tenant_plan_leaves_nothing_created_or_recorded(tmp_path: Path) -> None:
+    fixture = tmp_path / "shell.yaml"
+    fixture.write_text("fixture: 1\nkind: shell\nname: test\nprojects: [{slug: p, name: P, sources: [missing]}]\n")
+    fleet = _Fleet(tmp_path, [_FIRST])
+
+    with pytest.raises(ApplicationRefusal, match="unresolved source reference missing"):
+        app.apply_fixtures([fixture], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators())
+
+    assert fleet.events == [("read_ledger", "t_first"), ("list_tenants",)]
+
+
+def test_failed_tenant_creation_is_an_apply_failure(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST])
+    fleet.failing_create = HubRefusal("hub request /api/admin/tenants failed (HTTP 500)")
+
+    with pytest.raises(app.ApplyFailure, match="HTTP 500"):
+        app.apply_fixtures(
+            [_project_fixture(tmp_path)], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators()
+        )
+
+    assert ("ack", "", "tenant", "fresh", "hub", "t_new") not in fleet.events
+
+
+def test_refusal_from_the_second_plan_after_creation_is_an_apply_failure(tmp_path: Path) -> None:
+    fleet = _Fleet(tmp_path, [_FIRST])
+    fleet.refuse_read_of = "t_new"
+
+    with pytest.raises(app.ApplyFailure, match="lacks required permissions"):
+        app.apply_fixtures(
+            [_project_fixture(tmp_path)], "work", tmp_path, "", "fresh", collaborators=fleet.collaborators()
+        )
+
+    assert ("ack", "", "tenant", "fresh", "hub", "t_new") in fleet.events
+    assert not [event for event in fleet.events if event[0] == "write_hub"]

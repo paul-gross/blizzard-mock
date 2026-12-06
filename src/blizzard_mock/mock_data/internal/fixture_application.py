@@ -448,13 +448,8 @@ def _load(
     )
     first = collaborators.read_identity(environment.hub_url)[0]
     ledger = collaborators.read_ledger(environment.hub_runtime, first.tenant_id)
-    recorded = {
-        entry.key: entry.minted_id
-        for entry in ledger.values()
-        if entry.kind == "tenant" and entry.state == "done" and entry.minted_id is not None
-    }
     open_tenants = collaborators.list_tenants(environment.hub_url) if tenant is not None else []
-    return _Loaded(environment, documents, first, ledger, select_tenant(tenant, first, open_tenants, recorded))
+    return _Loaded(environment, documents, first, ledger, select_tenant(tenant, first, open_tenants, ledger.values()))
 
 
 def _plan(
@@ -606,7 +601,7 @@ def apply_fixtures(
             except ValueError as exc:
                 raise ApplyFailure(str(exc)) from None
         try:
-            if selection.name is not None and selection.action in {"create", "adopt"}:
+            if selection.name is not None and selection.owes_row:
                 record(ENV_GLOBAL, "tenant", selection.name, minted_id=target)
             if selection.action == "create":
                 prepared = _plan(
