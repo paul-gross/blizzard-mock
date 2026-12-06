@@ -22,9 +22,11 @@ from ..domain.fixture.application import (
     ApplicationRefusal,
     Document,
     Intention,
+    KindHandler,
     plan_application,
     validate_application,
 )
+from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
 from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
 from ..domain.fixture.records import compose_store_batch, entropy_requests
 from ..domain.fixture.shell import ShellHandler, ShellSnapshot
@@ -53,7 +55,7 @@ from .fixture_persistence import write_fixture_batch
 from .reflected_store import ReflectedStore, create_seed_engine
 
 
-class ReadForge(Protocol):
+class ReadForge(HistoryForge, Protocol):
     def lookup(self, owner: str, name: str) -> ForgeRepository | None: ...
 
 
@@ -443,9 +445,11 @@ def _load(
                             raise ApplicationRefusal(
                                 f"{document.location(('forges', index, field))}: unsafe forge endpoint"
                             ) from None
-    validate_application(
-        documents, {"shell": ShellHandler(_Reader(environment, collaborators, None, {}, datetime.now(UTC)))}, prefix
-    )
+    instant = datetime.now(UTC)
+    handlers: dict[str, KindHandler] = {"shell": ShellHandler(_Reader(environment, collaborators, None, {}, instant))}
+    if any(document.fixture.kind == "codebase" for document in documents):
+        handlers["codebase"] = CodebaseHandler(collaborators.forge(environment, environment.forge_url), {}, instant)
+    validate_application(documents, handlers, prefix)
     first = collaborators.read_identity(environment.hub_url)[0]
     ledger = collaborators.read_ledger(environment.hub_runtime, first.tenant_id)
     open_tenants = collaborators.list_tenants(environment.hub_url) if tenant is not None else []
@@ -472,7 +476,17 @@ def _plan(
         collaborators = replace(collaborators, open_store=open_for_apply)
     reader = _Reader(loaded.environment, collaborators, tenant_id, loaded.ledger, instant)
     try:
-        plan = plan_application(loaded.documents, {"shell": ShellHandler(reader)}, prefix)
+        people = {
+            prefix + person.key: prefix + person.username
+            for document in loaded.documents
+            if document.fixture.kind == "shell"
+            for person in document.fixture.people
+        }
+        handlers: dict[str, KindHandler] = {"shell": ShellHandler(reader)}
+        if any(document.fixture.kind == "codebase" for document in loaded.documents):
+            forge = collaborators.forge(loaded.environment, loaded.environment.forge_url)
+            handlers["codebase"] = CodebaseHandler(forge, people, instant)
+        plan = plan_application(loaded.documents, handlers, prefix)
         repositories: tuple[tuple[Intention, bool, bool], ...] = ()
         if prefix:
             forge = collaborators.forge(loaded.environment, loaded.environment.forge_url)
@@ -669,7 +683,7 @@ def _write(
             after_store_commit=collaborators.after_store_commit,
         )
     for item in plan.intentions:
-        if item.kind in {"forge_repository", "tenant", "person", "invitation"}:
+        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation"}:
             continue
         if item.kind == "secret":
             if item.action == "create":
@@ -700,6 +714,16 @@ def _write(
             if identity is None:
                 raise HubRefusal(f"hub identity missing for {item.kind} {item.key}")
             record(tenant, item.kind, item.key, minted_id=identity)
+    stood_in = [item for item in plan.intentions if item.kind == "codebase" and item.action == "create"]
+    if stood_in:
+        forge = collaborators.forge(environment, environment.forge_url)
+        for item in stood_in:
+            forge.seed_history(
+                str(item.context["owner"]),
+                str(item.context["repo"]),
+                str(item.context["base_branch"]),
+                cast(list[dict[str, object]], item.value["history"]),
+            )
     if prepared.repositories:
         forge = collaborators.forge(environment, environment.forge_url)
         for item, exists, acknowledged in prepared.repositories:

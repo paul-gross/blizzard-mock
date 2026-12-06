@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from sqlalchemy import event, text
@@ -501,6 +501,9 @@ def test_check_accepts_read_only_ports_without_constructing_writers(
     class ReadOnlyForge:
         def lookup(self, owner: str, name: str) -> None:
             return None
+
+        def seed_history(self, *_args: object, **_kwargs: object) -> Literal["same"]:
+            return "same"
 
     reads = app.ReadCollaborators(
         lambda _name, _workspace: _env(tmp_path),

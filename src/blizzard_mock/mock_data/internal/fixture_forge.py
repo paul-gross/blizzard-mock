@@ -1,7 +1,9 @@
 """Public mock-forge repository lookup and initial seed operations."""
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from urllib.parse import quote, urlsplit
 
 import httpx2 as httpx
@@ -52,18 +54,27 @@ class FixtureForge:
         """Create a missing repository; callers first use lookup to adopt held history."""
         if at.utcoffset() is None:
             raise ValueError("seed time must include a timezone")
+        history: list[dict[str, object]] = [
+            {"message": "Initial commit", "author": "fixture", "at": at.isoformat(), "files": {}}
+        ]
+        if self.seed_history(owner, name, branch, history) != "created":
+            raise ForgeRefusal("forge seed failed")
+
+    def seed_history(
+        self, owner: str, name: str, branch: str, history: Sequence[Mapping[str, object]], *, check: bool = False
+    ) -> Literal["created", "same", "different"]:
+        """Seed a repository's history, or with ``check`` only learn what seeding it would answer."""
         response = self._request(
             "POST",
             "/_seed/repos",
-            json={
-                "owner": owner,
-                "name": name,
-                "default_branch": branch,
-                "history": [{"message": "Initial commit", "author": "fixture", "at": at.isoformat(), "files": {}}],
-            },
+            json={"owner": owner, "name": name, "default_branch": branch, "history": list(history)}
+            | ({"check": True} if check else {}),
         )
-        if response.status_code != 201:
+        outcomes: dict[int, Literal["created", "same", "different"]] = {201: "created", 200: "same", 409: "different"}
+        outcome = outcomes.get(response.status_code)
+        if outcome is None:
             raise ForgeRefusal(f"forge seed failed (HTTP {response.status_code})")
+        return outcome
 
     def probe(self) -> None:
         """Refuse unless the forge answers its liveness route; changes nothing."""
@@ -77,7 +88,7 @@ class FixtureForge:
         if response.status_code != 204:
             raise ForgeRefusal(f"forge reset failed (HTTP {response.status_code})")
 
-    def _request(self, method: str, path: str, *, json: dict[str, object] | None = None) -> httpx.Response:
+    def _request(self, method: str, path: str, *, json: Mapping[str, object] | None = None) -> httpx.Response:
         try:
             with httpx.Client(base_url=self._origin, trust_env=False, follow_redirects=False) as client:
                 return client.request(method, path, json=json)

@@ -568,3 +568,68 @@ def test_two_tenants_apply_side_by_side_and_each_rerun_is_unchanged(target: Fixt
         assert ledger_rows(target) == rows
         assert {tenant: export(target, tenant) for tenant in (first, fresh)} == exports
     assert tenants_named(target, "fresh") == [fresh]
+
+
+EXPECTED = [("first", "alice"), ("second", "alice")]
+
+
+def codebase_document(target: FixtureApplyEnvironment, name: str = "toy", second: str = "two") -> Path:
+    document = target.scratch / f"codebase-{name}.yaml"
+    document.write_text(
+        f"fixture: 1\nkind: codebase\nname: {name}\n"
+        f"repo: {{owner: blizzard, name: {name}, default_branch: main}}\n"
+        "history:\n"
+        "  - {message: first, author: alice, at: -2d, files: {a.txt: one}}\n"
+        f"  - {{message: second, author: alice, at: -1d, files: {{a.txt: {second}}}}}\n"
+    )
+    return document
+
+
+def forge_commits(target: FixtureApplyEnvironment, name: str) -> list[tuple[str, str]]:
+    """The repository's (message, author) pairs, oldest first, read through the forge's commit route."""
+    commits: list[tuple[str, str]] = []
+    ref = "main"
+    while True:
+        response = httpx.get(target.env["BZ_FORGE_URL"] + f"/repos/blizzard/{name}/commits/{ref}", trust_env=False)
+        response.raise_for_status()
+        body = response.json()
+        commits.append((body["commit"]["message"], body["commit"]["author"]["name"]))
+        if not body["parents"]:
+            return commits[::-1]
+        ref = body["parents"][0]["sha"]
+
+
+def test_codebase_apply_is_idempotent_and_reports_a_changed_history(target: FixtureApplyEnvironment) -> None:
+    document = codebase_document(target)
+    checked = report(command(target, "check", document))
+    assert checked["created"] == {"codebase": 1}
+    assert httpx.get(target.env["BZ_FORGE_URL"] + "/repos/blizzard/toy", trust_env=False).status_code == 404
+    report(command(target, "apply", document))
+    assert forge_commits(target, "toy") == EXPECTED
+    assert report(command(target, "apply", document))["unchanged"] == {"codebase": 1}
+    changed = codebase_document(target, second="three")
+    result = report(command(target, "apply", changed), 3)
+    assert [(item["kind"], item["field"]) for item in result["unreconciled"]] == [("codebase", "history")]
+    assert forge_commits(target, "toy") == EXPECTED
+    checked = report(command(target, "check", changed), 3)
+    assert [item["field"] for item in checked["unreconciled"]] == ["history"]
+
+
+def test_prefixed_codebase_copies_each_hold_the_history(target: FixtureApplyEnvironment) -> None:
+    document = codebase_document(target)
+    report(command(target, "apply", document, "--prefix", "a-"))
+    report(command(target, "apply", document, "--prefix", "b-"))
+    assert forge_commits(target, "a-toy") == EXPECTED
+    assert forge_commits(target, "b-toy") == EXPECTED
+
+
+def test_prefixed_shell_and_codebase_together_make_no_extra_commit(target: FixtureApplyEnvironment) -> None:
+    codebase = codebase_document(target, "toy-api")
+    directory = target.scratch / "together"
+    directory.mkdir()
+    (directory / "shell.yaml").write_text(shell(target).read_text())
+    (directory / "codebase.yaml").write_text(codebase.read_text())
+    report(command(target, "apply", directory, "--prefix", "p-"))
+    assert forge_commits(target, "p-toy-api") == EXPECTED
+    report(command(target, "apply", directory, "--prefix", "p-"))
+    assert forge_commits(target, "p-toy-api") == EXPECTED
