@@ -26,14 +26,24 @@ from ..domain.fixture.application import (
     plan_application,
     validate_application,
 )
+from ..domain.fixture.backlog import (
+    FORGE_KINDS,
+    BacklogHandler,
+    BacklogSnapshot,
+    ForgeItem,
+    SeedResult,
+    shell_references,
+)
 from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
 from ..domain.fixture.persistence import ReadFixtureStore, StoreBatch, WriteFixtureStore
+from ..domain.fixture.prefix import prefix_fixtures
 from ..domain.fixture.records import compose_store_batch, entropy_requests
 from ..domain.fixture.shell import ShellHandler, ShellSnapshot
 from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant_snapshot, select_tenant
 from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
+from .fixture_backlog_writer import write_forge_items
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
 from .fixture_forge_plan import plan_forge_repositories
@@ -57,6 +67,8 @@ from .reflected_store import ReflectedStore, create_seed_engine
 
 class ReadForge(HistoryForge, Protocol):
     def lookup(self, owner: str, name: str) -> ForgeRepository | None: ...
+
+    def seed_batch(self, items: Sequence[Mapping[str, object]], *, check: bool) -> Sequence[SeedResult]: ...
 
 
 class Forge(ReadForge, Protocol):
@@ -271,12 +283,27 @@ class _Reader:
         self.ledger = ledger
         self.identities: dict[tuple[str, str], str] = {}
         self.store: ReadStoreAccess | None = None
+        self.hub: HubSnapshot | None = None
         self.instant = instant
+
+    def read_hub(self) -> HubSnapshot:
+        """The selected tenant's snapshot, read once per plan."""
+        assert self.tenant_id is not None
+        if self.hub is None:
+            self.hub = self.collaborators.read_hub(self.environment.hub_url, self.tenant_id)
+        return self.hub
+
+    def open_store(self) -> ReadFixtureStore:
+        """The selected tenant's store, opened once per plan and closed with it."""
+        assert self.tenant_id is not None
+        if self.store is None:
+            self.store = self.collaborators.open_store(self.environment, self.tenant_id)
+        return self.store.reader
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
         if self.tenant_id is None:
             return absent_tenant_snapshot()
-        hub = self.collaborators.read_hub(self.environment.hub_url, self.tenant_id)
+        hub = self.read_hub()
         for forge in cast(list[dict[str, object]], hub.config.get("forges", [])):
             for field in ("api_base", "web_base"):
                 value = forge.get(field)
@@ -300,8 +327,7 @@ class _Reader:
         memberships: list[Mapping[str, object]] = []
         invitations: list[Mapping[str, object]] = []
         if any(kind in {"person", "invitation"} for kind, _ in keys):
-            self.store = self.collaborators.open_store(self.environment, self.tenant_id)
-            store = self.store.reader
+            store = self.open_store()
             columns: dict[str, set[str]] = {}
             if any(kind == "person" for kind, _ in keys):
                 columns["users"] = {"id", "username", "display_name", "email", "created_at"}
@@ -407,6 +433,92 @@ class _Reader:
         )
 
 
+class _BacklogReader:
+    """Resolves a backlog's references through the same apply first, then the env, and checks it with the forge."""
+
+    def __init__(self, reader: _Reader, documents: Sequence[Document], prefix: str) -> None:
+        self._reader = reader
+        self._documents = documents
+        self._prefix = prefix
+        self._forge: ReadForge | None = None
+
+    def _client(self) -> ReadForge:
+        if self._forge is None:
+            environment = self._reader.environment
+            self._forge = self._reader.collaborators.forge(environment, environment.forge_url)
+        return self._forge
+
+    def snapshot(self, repositories: frozenset[str], people: frozenset[str]) -> BacklogSnapshot:
+        reader = self._reader
+        declared_repositories, declared_people = shell_references(
+            prefix_fixtures([document.fixture for document in self._documents], self._prefix)
+        )
+        resolved = {slug: declared_repositories[slug] for slug in repositories if slug in declared_repositories}
+        usernames = {key: declared_people[key] for key in people if key in declared_people}
+        if reader.tenant_id is not None and repositories - resolved.keys():
+            for record in cast(list[dict[str, object]], reader.read_hub().config.get("repositories", [])):
+                slug = str(record.get("slug"))
+                if slug in repositories and slug not in resolved:
+                    resolved[slug] = f"{record.get('owner')}/{record.get('repo')}"
+        recorded = {
+            entry.key: entry.minted_id
+            for entry in reader.ledger.values()
+            if reader.tenant_id is not None
+            and entry.tenant_id == reader.tenant_id
+            and entry.kind == "person"
+            and entry.store == "hub"
+            and entry.key in people - usernames.keys()
+            and entry.minted_id is not None
+        }
+        if recorded:
+            users = reader.open_store().query_tables({"users": {"id", "username"}})["users"]
+            by_id = {str(row["id"]): str(row["username"]) for row in users}
+            usernames.update({key: by_id[user] for key, user in recorded.items() if user in by_id})
+        absent = frozenset(
+            full
+            for slug, full in resolved.items()
+            if slug in declared_repositories and self._client().lookup(*full.split("/", 1)) is None
+        )
+        return BacklogSnapshot(
+            resolved,
+            usernames,
+            {
+                (entry.kind, entry.key): entry
+                for entry in reader.ledger.values()
+                if entry.tenant_id == ENV_GLOBAL and entry.store == "forge" and entry.kind in FORGE_KINDS
+            },
+            reader.instant,
+            absent,
+        )
+
+    def check(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]:
+        return self._client().seed_batch(items, check=True)
+
+
+def _handlers(
+    reader: _Reader,
+    documents: Sequence[Document],
+    prefix: str,
+    environment: FixtureEnvironment,
+    collaborators: ReadCollaborators,
+    instant: datetime,
+) -> dict[str, KindHandler]:
+    """Every applied kind's handler, each reading through its own port over the one plan's reader."""
+    people = {
+        prefix + person.key: prefix + person.username
+        for document in documents
+        if document.fixture.kind == "shell"
+        for person in document.fixture.people
+    }
+    handlers: dict[str, KindHandler] = {
+        "shell": ShellHandler(reader),
+        "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
+    }
+    if any(document.fixture.kind == "codebase" for document in documents):
+        handlers["codebase"] = CodebaseHandler(collaborators.forge(environment, environment.forge_url), people, instant)
+    return handlers
+
+
 @dataclass(frozen=True)
 class _Loaded:
     """The parsed input and the env state every plan of one run is built from."""
@@ -446,10 +558,11 @@ def _load(
                                 f"{document.location(('forges', index, field))}: unsafe forge endpoint"
                             ) from None
     instant = datetime.now(UTC)
-    handlers: dict[str, KindHandler] = {"shell": ShellHandler(_Reader(environment, collaborators, None, {}, instant))}
-    if any(document.fixture.kind == "codebase" for document in documents):
-        handlers["codebase"] = CodebaseHandler(collaborators.forge(environment, environment.forge_url), {}, instant)
-    validate_application(documents, handlers, prefix)
+    validate_application(
+        documents,
+        _handlers(_Reader(environment, collaborators, None, {}, instant), documents, prefix, environment, collaborators, instant),
+        prefix,
+    )
     first = collaborators.read_identity(environment.hub_url)[0]
     ledger = collaborators.read_ledger(environment.hub_runtime, first.tenant_id)
     open_tenants = collaborators.list_tenants(environment.hub_url) if tenant is not None else []
@@ -476,17 +589,11 @@ def _plan(
         collaborators = replace(collaborators, open_store=open_for_apply)
     reader = _Reader(loaded.environment, collaborators, tenant_id, loaded.ledger, instant)
     try:
-        people = {
-            prefix + person.key: prefix + person.username
-            for document in loaded.documents
-            if document.fixture.kind == "shell"
-            for person in document.fixture.people
-        }
-        handlers: dict[str, KindHandler] = {"shell": ShellHandler(reader)}
-        if any(document.fixture.kind == "codebase" for document in loaded.documents):
-            forge = collaborators.forge(loaded.environment, loaded.environment.forge_url)
-            handlers["codebase"] = CodebaseHandler(forge, people, instant)
-        plan = plan_application(loaded.documents, handlers, prefix)
+        plan = plan_application(
+            loaded.documents,
+            _handlers(reader, loaded.documents, prefix, loaded.environment, collaborators, instant),
+            prefix,
+        )
         repositories: tuple[tuple[Intention, bool, bool], ...] = ()
         if prefix:
             forge = collaborators.forge(loaded.environment, loaded.environment.forge_url)
@@ -683,7 +790,7 @@ def _write(
             after_store_commit=collaborators.after_store_commit,
         )
     for item in plan.intentions:
-        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation"}:
+        if item.kind in {"forge_repository", "codebase", "tenant", "person", "invitation", *FORGE_KINDS}:
             continue
         if item.kind == "secret":
             if item.action == "create":
@@ -742,3 +849,4 @@ def _write(
                     store="forge",
                     minted_id=f"{item.context['owner']}/{item.context['repo']}",
                 )
+    write_forge_items(plan.intentions, lambda: collaborators.forge(environment, environment.forge_url), record)

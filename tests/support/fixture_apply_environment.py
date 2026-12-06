@@ -40,6 +40,29 @@ cli()
 """
 
 
+def failing_forge(writes: int) -> str:
+    """CLI entrypoint whose forge lets ``writes`` seed batch writes through and fails the apply at the next one.
+
+    Checks always pass through, so the apply plans in full and stops with exit 4 after its ``writes``-th write.
+    """
+    return f"""
+from blizzard_mock.mock_data.internal import fixture_forge
+original = fixture_forge.FixtureForge.seed_batch
+written = 0
+def seed_batch(self, items, *, check):
+    global written
+    if not check and written >= {writes}:
+        raise fixture_forge.ForgeRefusal("injected forge failure after {writes} writes")
+    results = original(self, items, check=check)
+    if not check:
+        written += 1
+    return results
+fixture_forge.FixtureForge.seed_batch = seed_batch
+from blizzard_mock.mock_data.cli import cli
+cli()
+"""
+
+
 def write_observation_driver(output: Path) -> str:
     """Run the CLI while recording executed SQLAlchemy and sqlite3 DML statements."""
     return f"""
@@ -80,6 +103,23 @@ def _winter_clean_env() -> dict[str, str]:
     env = _clean_env()
     env.pop("UV_PYTHON", None)
     return env
+
+
+@contextmanager
+def provisioned_target(mock: Path) -> Generator[FixtureApplyEnvironment]:
+    """A fixture apply environment over the sibling blizzard's hub and this checkout's forge, torn down after use."""
+    winter = Path(os.environ.get("BLIZZARD_MOCK_WINTER_SOURCE", str(mock.parents[1])))
+    assert (winter / "tools/winter-cli/pyproject.toml").is_file()
+    with (
+        tempfile.TemporaryDirectory(prefix="fixture-apply-", dir=os.environ.get("BLIZZARD_TMPDIR")) as directory,
+        FixtureApplyEnvironment(
+            Path(directory) / "env",
+            winter,
+            mock.parent / "blizzard/.venv/bin/blizzard-hub",
+            mock / ".venv/bin/blizzard-mock-forge",
+        ) as environment,
+    ):
+        yield environment
 
 
 class Daemon:

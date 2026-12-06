@@ -9,6 +9,7 @@ from urllib.parse import quote, urlsplit
 import httpx2 as httpx
 from pydantic import BaseModel, ValidationError
 
+from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
 
 
@@ -21,6 +22,18 @@ class _Repository(BaseModel):
     default_branch: str
 
 
+class _SeedResult(BaseModel):
+    key: str
+    created: bool
+    number: int | None = None
+    head_sha: str | None = None
+    differs: dict[str, object] | None = None
+
+
+class _SeedResults(BaseModel):
+    results: list[_SeedResult]
+
+
 @dataclass(frozen=True)
 class ForgeRepository:
     full_name: str
@@ -30,10 +43,13 @@ class ForgeRepository:
 class FixtureForge:
     """Access a forge only after fencing its endpoint against the selected environment."""
 
-    def __init__(self, environment: FixtureEnvironment, endpoint: str) -> None:
+    def __init__(
+        self, environment: FixtureEnvironment, endpoint: str, *, transport: httpx.BaseTransport | None = None
+    ) -> None:
         environment.validate_forge_url(endpoint)
         parsed = urlsplit(endpoint)
         self._origin = f"{parsed.scheme}://{parsed.netloc}"
+        self._transport = transport
 
     def lookup(self, owner: str, name: str) -> ForgeRepository | None:
         path = f"/repos/{quote(owner, safe='')}/{quote(name, safe='')}"
@@ -76,6 +92,22 @@ class FixtureForge:
             raise ForgeRefusal(f"forge seed failed (HTTP {response.status_code})")
         return outcome
 
+    def seed_batch(self, items: Sequence[Mapping[str, object]], *, check: bool) -> list[SeedResult]:
+        """Send one seed batch, written whole or not at all; with ``check``, nothing is written.
+
+        The forge answers one result per label or issue, in order; a comment's result is its issue's.
+        """
+        response = self._request("POST", "/_seed/batch", json={"items": [dict(item) for item in items], "check": check})
+        if response.status_code != 200:
+            raise ForgeRefusal(f"forge seed batch failed (HTTP {response.status_code})")
+        try:
+            answer = _SeedResults.model_validate(response.json(), strict=True)
+        except (ValueError, ValidationError):
+            raise ForgeRefusal("invalid forge seed batch response") from None
+        if len(answer.results) != sum(item.get("op") != "comment" for item in items):
+            raise ForgeRefusal("invalid forge seed batch response")
+        return [SeedResult(r.key, r.created, r.number, r.differs or {}) for r in answer.results]
+
     def probe(self) -> None:
         """Refuse unless the forge answers its liveness route; changes nothing."""
         response = self._request("GET", "/healthz")
@@ -90,7 +122,9 @@ class FixtureForge:
 
     def _request(self, method: str, path: str, *, json: Mapping[str, object] | None = None) -> httpx.Response:
         try:
-            with httpx.Client(base_url=self._origin, trust_env=False, follow_redirects=False) as client:
+            with httpx.Client(
+                base_url=self._origin, trust_env=False, follow_redirects=False, transport=self._transport
+            ) as client:
                 return client.request(method, path, json=json)
         except httpx.HTTPError:
             raise ForgeRefusal("forge request failed") from None

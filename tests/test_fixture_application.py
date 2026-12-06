@@ -1,7 +1,7 @@
 """Composition checks use only fenced read ports and parse the whole input."""
 
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -12,9 +12,11 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Intention
+from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
 from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
+from blizzard_mock.mock_data.internal.fixture_forge import ForgeRepository
 from blizzard_mock.mock_data.internal.fixture_hub import HubRefusal, HubSnapshot, TenantNameRefused
 
 
@@ -505,6 +507,10 @@ def test_check_accepts_read_only_ports_without_constructing_writers(
         def seed_history(self, *_args: object, **_kwargs: object) -> Literal["same"]:
             return "same"
 
+        def seed_batch(self, items: Sequence[Mapping[str, object]], *, check: bool) -> list[SeedResult]:
+            assert check
+            return [SeedResult(str(item["key"]), True) for item in items if item["op"] != "comment"]
+
     reads = app.ReadCollaborators(
         lambda _name, _workspace: _env(tmp_path),
         lambda _url: [TenantRecord("tenant", "")],
@@ -885,3 +891,90 @@ def test_refusal_from_the_second_plan_after_creation_is_an_apply_failure(tmp_pat
 
     assert ("ack", "", "tenant", "fresh", "hub", "t_new") in fleet.events
     assert not [event for event in fleet.events if event[0] == "write_hub"]
+
+
+class _EmptyStore:
+    def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
+        return {name: [] for name in columns}
+
+    def query_latest_memberships(self) -> list[Mapping[str, object]]:
+        return []
+
+    def has_column(self, table: str, column: str) -> bool:
+        return True
+
+    def validate_fixture_rows(self, rows: object) -> None:
+        pass
+
+
+class _SeedForge:
+    def __init__(self, held: set[str]) -> None:
+        self.held = held
+        self.checked: list[list[Mapping[str, object]]] = []
+
+    def lookup(self, owner: str, name: str) -> ForgeRepository | None:
+        return ForgeRepository(f"{owner}/{name}", "main") if f"{owner}/{name}" in self.held else None
+
+    def seed_batch(self, items: Sequence[Mapping[str, object]], *, check: bool) -> list[SeedResult]:
+        assert check
+        self.checked.append(list(items))
+        return [
+            SeedResult(f"{item['repo']}/{item['name']}" if item["op"] == "label" else str(item["key"]), True)
+            for item in items
+            if item["op"] != "comment"
+        ]
+
+
+_SHELL_AND_BACKLOG = (
+    "fixture: 1\nkind: shell\nname: s\n"
+    "repositories: [{slug: toy, name: toy, forge: mock, owner: org, repo: toy, base_branch: main, credential: c}]\n"
+    "people: [{key: dana, username: dana, display_name: Dana, email: dana@example.test, role: admin}]\n",
+    "fixture: 1\nkind: backlog\nname: b\nlabels: [{repo: toy, names: [bug]}]\n"
+    "issues: [{key: one, repo: toy, title: T, body: B, labels: [bug], author: dana,"
+    " comments: [{author: dana, body: C}]}]\n",
+)
+
+
+@pytest.mark.parametrize(("prefix", "held"), [("", {"org/toy"}), ("p1-", set[str]())])
+def test_backlog_is_planned_beside_a_shell_resolving_its_references_in_the_same_apply(
+    tmp_path: Path, prefix: str, held: set[str]
+) -> None:
+    for name, content in zip(("shell.yaml", "backlog.yaml"), _SHELL_AND_BACKLOG, strict=True):
+        (tmp_path / name).write_text(content)
+    forge = _SeedForge(held)
+    reads = app.ReadCollaborators(
+        lambda _name, _workspace: _env(tmp_path),
+        lambda _url: [TenantRecord("tenant", "")],
+        lambda _url: [],
+        lambda _url, _tenant: HubSnapshot(
+            "tenant", {"version": 3, "forges": [{"slug": "mock"}], "credentials": [{"slug": "c"}]}, [{"slug": "c"}], {}
+        ),
+        lambda _url, _tenant, _kinds: {},
+        lambda _runtime, _first: {},
+        lambda _environment, _url: forge,
+        lambda _environment, _tenant: app.ReadStoreAccess(_EmptyStore(), lambda: None),
+    )
+
+    plan = app.check_fixtures([tmp_path], "work", tmp_path, prefix, collaborators=reads)
+
+    forge_items = [(item.kind, item.key, item.action) for item in plan.intentions if item.kind in {"label", "issue"}]
+    assert forge_items == [("label", f"org/{prefix}toy/bug", "create"), ("issue", f"{prefix}one", "create")]
+    if prefix:
+        assert forge.checked == []
+    else:
+        [items] = forge.checked
+        assert [(item["op"], item.get("author")) for item in items] == [
+            ("label", None),
+            ("issue", "dana"),
+            ("comment", "dana"),
+        ]
+    assert not (tmp_path / "fixtures").exists()
+
+
+def test_an_unregistered_kind_is_still_refused_before_any_read(tmp_path: Path) -> None:
+    fixture = tmp_path / "graphs.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: g\n")
+    fleet = _Fleet(tmp_path, [_FIRST])
+    with pytest.raises(ApplicationRefusal, match="kind graphs is not yet applied"):
+        app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
+    assert fleet.events == []

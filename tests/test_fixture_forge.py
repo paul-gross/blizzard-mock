@@ -7,8 +7,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
+import httpx2 as httpx
 import pytest
 
+from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
 from blizzard_mock.mock_data.internal.fixture_environment import EnvironmentRefusal, FixtureEnvironment
 from blizzard_mock.mock_data.internal.fixture_forge import FixtureForge, ForgeRefusal
 
@@ -150,3 +152,64 @@ def test_probe_and_reset_refuse_any_other_status(
     client = FixtureForge(environment(port), f"http://127.0.0.1:{port}")
     with pytest.raises(ForgeRefusal, match=f"HTTP {status}"):
         client.probe() if path == "/healthz" else client.reset()
+
+
+_ITEMS: list[dict[str, object]] = [
+    {"op": "label", "repo": "org/held", "name": "bug"},
+    {"op": "issue", "key": "one", "repo": "org/held", "title": "T", "body": "B", "labels": ["bug"]},
+    {"op": "comment", "issue_key": "one", "author": "dana", "at": "2026-01-01T00:00:00+00:00", "body": "C"},
+]
+
+
+def _seed_forge(status: int, body: object) -> tuple[list[httpx.Request], httpx.MockTransport]:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(status, json=body)
+
+    return requests, httpx.MockTransport(handle)
+
+
+def test_seed_batch_request_shape_and_results() -> None:
+    requests, transport = _seed_forge(
+        200,
+        {
+            "results": [
+                {"key": "org/held/bug", "created": True},
+                {"key": "one", "created": False, "number": 4, "differs": {"title": "Old", "comments": 2}},
+            ]
+        },
+    )
+    client = FixtureForge(environment(4421), "http://127.0.0.1:4421", transport=transport)
+    results = client.seed_batch(_ITEMS, check=True)
+    assert results == [
+        SeedResult("org/held/bug", True),
+        SeedResult("one", False, 4, {"title": "Old", "comments": 2}),
+    ]
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/_seed/batch")
+    assert json.loads(request.content) == {"items": _ITEMS, "check": True}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "message"),
+    [
+        (422, {"detail": "comment must accompany its issue"}, "HTTP 422"),
+        (200, {"results": [{"key": "org/held/bug", "created": "yes"}]}, "invalid forge seed batch response"),
+        (200, {"results": [{"key": "org/held/bug", "created": True}]}, "invalid forge seed batch response"),
+        (200, ["not", "an", "object"], "invalid forge seed batch response"),
+    ],
+)
+def test_seed_batch_refuses_a_failed_or_malformed_answer(status: int, body: object, message: str) -> None:
+    _requests, transport = _seed_forge(status, body)
+    client = FixtureForge(environment(4421), "http://127.0.0.1:4421", transport=transport)
+    with pytest.raises(ForgeRefusal, match=message):
+        client.seed_batch(_ITEMS, check=False)
+
+
+def test_seed_batch_endpoint_is_fenced_before_any_request() -> None:
+    requests, transport = _seed_forge(200, {"results": []})
+    with pytest.raises(EnvironmentRefusal):
+        FixtureForge(environment(4421), "http://127.0.0.1:4422", transport=transport)
+    assert requests == []
