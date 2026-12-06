@@ -126,7 +126,9 @@ def _leading(structure: GraphStructure, node: GraphNode, target: str) -> list[st
     return [
         name
         for name, choice_id in node.choices
-        if choice_id in edges and edges[choice_id].target_kind == "node" and edges[choice_id].to_node_name == target
+        if choice_id in edges
+        and edges[choice_id].target_kind in ("node", "done")
+        and edges[choice_id].to_node_name == target
     ]
 
 

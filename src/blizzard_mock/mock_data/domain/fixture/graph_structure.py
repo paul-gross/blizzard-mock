@@ -20,7 +20,7 @@ class GraphEdge:
     from_node_id: str
     choice_id: str
     to_node_name: str
-    #: ``node`` or ``graph``: what ``to_node_name`` points at.
+    #: ``node``, ``done``, ``escalate``, or ``graph``: what ``to_node_name`` points at.
     target_kind: str = "node"
 
 
