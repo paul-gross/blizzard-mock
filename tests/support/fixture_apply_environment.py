@@ -23,6 +23,51 @@ from blizzard_mock.fixture_workspace.scratch import FixtureLayout
 from blizzard_mock.fixture_workspace.service import FixtureWorkspaceService
 
 
+def persistence_failure_driver(boundary: str) -> str:
+    """CLI entrypoint with a test-only collaborator injected before composition."""
+    assert boundary in {"after_pending", "after_store_commit"}
+    return f"""
+from blizzard_mock.mock_data.internal import fixture_persistence
+original = fixture_persistence.write_fixture_batch
+def fail():
+    raise ValueError("injected persistence failure: {boundary}")
+def injected(*args, **kwargs):
+    kwargs[{boundary!r}] = fail
+    return original(*args, **kwargs)
+fixture_persistence.write_fixture_batch = injected
+from blizzard_mock.mock_data.cli import cli
+cli()
+"""
+
+
+def write_observation_driver(output: Path) -> str:
+    """Run the CLI while recording executed SQLAlchemy and sqlite3 DML statements."""
+    return f"""
+import sqlite3
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+def observe(statement):
+    if statement.lstrip().split(None, 1)[0].upper() in {{"INSERT", "UPDATE", "DELETE", "REPLACE"}}:
+        with open({str(output)!r}, "a", encoding="utf-8") as out:
+            out.write(statement.replace("\\n", " ") + "\\n")
+
+@event.listens_for(Engine, "before_cursor_execute")
+def sqlalchemy_statement(conn, cursor, statement, parameters, context, executemany):
+    observe(statement)
+
+connect = sqlite3.connect
+def traced_connect(*args, **kwargs):
+    connection = connect(*args, **kwargs)
+    connection.set_trace_callback(observe)
+    return connection
+sqlite3.connect = traced_connect
+
+from blizzard_mock.mock_data.cli import cli
+cli()
+"""
+
+
 def _clean_env() -> dict[str, str]:
     return {
         key: value

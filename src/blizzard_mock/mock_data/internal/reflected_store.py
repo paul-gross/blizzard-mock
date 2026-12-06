@@ -270,6 +270,17 @@ class ReflectedStore:
         """Return an invocation-scoped view which reuses one lazily reflected schema."""
         return ReflectedStore(self._engine, tenant=self._named_tenant, runner=self._named_runner, _prepared=True)
 
+    def dispose(self) -> None:
+        """Release the invocation's engine and pooled connections."""
+        self._engine.dispose()
+
+    def validate_fixture_rows(self, rows: Sequence[FactRow]) -> None:
+        """Preflight the fixture write shape without opening a write transaction."""
+        meta = self._reflect()
+        if RUNNER_IDENTITY_TABLE in meta.tables:
+            raise ValueError("fixture people and invitations require a hub store, not a runner store")
+        check_drift(_snapshot(meta), rows)
+
     def _reflect(self) -> MetaData:
         if self._metadata is not None:
             return self._metadata

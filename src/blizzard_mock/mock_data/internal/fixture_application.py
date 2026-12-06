@@ -1,14 +1,29 @@
 """Compose read-only fixture planning against a fenced feature environment."""
 
+import hashlib
+import random
+import secrets
 import sqlite3
-from collections.abc import Callable, Sequence
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, cast
 
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
+
+from blizzard_mock.clock import SystemClock
+
+from ..domain.facts import FactRow
 from ..domain.fixture.application import ApplicationPlan, ApplicationRefusal, Document, Intention, plan_application
+from ..domain.fixture.persistence import StoreBatch
 from ..domain.fixture.shell import ShellHandler, ShellSnapshot
+from ..domain.fixture.time import resolve_invitation_time
+from ..domain.ids import mint
+from ..domain.schema_contract import SchemaDriftError
+from ..domain.seeding import SeedIntegrityError
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
 from .fixture_forge_plan import plan_forge_repositories
@@ -16,6 +31,8 @@ from .fixture_hub import HubRefusal, HubSnapshot, read_hub, read_hub_ids, write_
 from .fixture_ledger import LedgerEntry, acknowledge, read_ledger
 from .fixture_loader import FixtureRefusal, parse_fixture
 from .fixture_locations import fixture_locations
+from .fixture_persistence import write_fixture_batch
+from .reflected_store import ReflectedStore, create_seed_engine
 
 
 class ReadForge(Protocol):
@@ -50,6 +67,8 @@ class Collaborators:
     read_ledger: Callable[[Path], dict[tuple[str, str, str], LedgerEntry]]
     acknowledge: Acknowledge
     forge: Callable[[FixtureEnvironment, str], Forge]
+    after_pending: Callable[[], None] = lambda: None
+    after_store_commit: Callable[[], None] = lambda: None
 
 
 def _collaborators() -> Collaborators:
@@ -106,12 +125,17 @@ def _documents(paths: Sequence[Path], environment: FixtureEnvironment) -> list[D
 
 
 class _Reader:
-    def __init__(self, environment: FixtureEnvironment, collaborators: ReadCollaborators) -> None:
+    def __init__(
+        self, environment: FixtureEnvironment, collaborators: ReadCollaborators, instant: datetime, *, writable: bool
+    ) -> None:
         self.environment = environment
         self.collaborators = collaborators
         self.hub: HubSnapshot | None = None
         self.identities: dict[tuple[str, str], str] = {}
         self.ledger: dict[tuple[str, str, str], LedgerEntry] = {}
+        self.store: ReflectedStore | None = None
+        self.instant = instant
+        self.writable = writable
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
         hub = self.collaborators.read_hub(self.environment.hub_url)
@@ -124,10 +148,101 @@ class _Reader:
         ledger = self.collaborators.read_ledger(self.environment.hub_runtime)
         self.ledger = ledger
         if keys:
-            kinds = {kind for kind, _ in keys}
+            kinds = {kind for kind, _ in keys} - {"person", "invitation"}
             if "project" in kinds:
                 kinds.add("source")
-            self.identities = self.collaborators.read_hub_ids(self.environment.hub_url, hub.tenant_id, kinds)
+            if kinds:
+                self.identities = self.collaborators.read_hub_ids(self.environment.hub_url, hub.tenant_id, kinds)
+        store_ids = {
+            (entry.kind, entry.key): entry.minted_id
+            for entry in ledger.values()
+            if entry.store == "hub" and entry.minted_id and entry.kind in {"person", "invitation"}
+        }
+        users: list[Mapping[str, object]] = []
+        memberships: list[Mapping[str, object]] = []
+        invitations: list[Mapping[str, object]] = []
+        if any(kind in {"person", "invitation"} for kind, _ in keys):
+            runtime = self.environment.hub_runtime
+            raw = self.environment.variables.get("BZ_HUB_DB_URL")
+            config = runtime / "blizzard-hub.toml"
+            if raw is None and config.exists():
+                with config.open("rb") as file:
+                    raw = tomllib.load(file).get("db_url")
+            database = make_url(raw).database if raw else str(runtime / "data" / "hub.db")
+            if not database:
+                raise ApplicationRefusal("invalid hub database path")
+            path = Path(database)
+            if not path.is_file():
+                raise ApplicationRefusal(f"required hub database does not exist: {path}")
+            mode = "rw" if self.writable else "ro"
+            self.store = ReflectedStore(
+                create_seed_engine(f"sqlite:///{path.resolve().as_uri()}?mode={mode}&uri=true"), tenant=hub.tenant_id
+            ).prepare()
+            columns: dict[str, set[str]] = {}
+            if any(kind == "person" for kind, _ in keys):
+                columns["users"] = {"id", "username", "display_name", "email", "created_at"}
+            if any(kind == "invitation" for kind, _ in keys):
+                columns["invitations"] = {
+                    "invitation_id",
+                    "tenant_id",
+                    "email",
+                    "role",
+                    "token_hash",
+                    "created_by",
+                    "created_at",
+                    "expires_at",
+                }
+            elif any(entry.kind == "person" and entry.state == "pending" for entry in ledger.values()) and (
+                self.store.has_column("invitations", "invitation_id")
+            ):
+                columns["invitations"] = {"invitation_id", "tenant_id"}
+            rows = self.store.query_tables(columns)
+            users = rows.get("users", [])
+            invitations = rows.get("invitations", [])
+            if "users" in columns:
+                for column in ("role", "set_at", "set_by"):
+                    if not self.store.has_column("membership_facts", column):
+                        raise ApplicationRefusal(f"schema drift: membership_facts missing {column}")
+                memberships = self.store.query_latest_memberships(hub.tenant_id)
+            placeholder = self.instant
+            shapes: list[FactRow] = []
+            if "users" in columns:
+                shapes.extend(
+                    [
+                        FactRow(
+                            "users",
+                            {"id": "", "username": "", "display_name": "", "email": "", "created_at": placeholder},
+                        ),
+                        FactRow(
+                            "membership_facts",
+                            {
+                                "tenant_id": hub.tenant_id,
+                                "user_id": "",
+                                "role": "",
+                                "set_at": placeholder,
+                                "set_by": "operator",
+                            },
+                        ),
+                    ]
+                )
+            if any(kind == "invitation" for kind, _ in keys):
+                shapes.append(
+                    FactRow(
+                        "invitations",
+                        {
+                            "invitation_id": "",
+                            "tenant_id": hub.tenant_id,
+                            "email": "",
+                            "role": "",
+                            "token_hash": "",
+                            "created_by": "operator",
+                            "created_at": placeholder,
+                            "expires_at": placeholder,
+                        },
+                    )
+                )
+            self.store.validate_fixture_rows(shapes)
+        present_ids = {str(row["id"]) for row in users} | {str(row["invitation_id"]) for row in invitations}
         self.identities.update({("secret", name): name for name, retired in hub.secrets.items() if not retired})
         return ShellSnapshot(
             hub.config,
@@ -138,11 +253,25 @@ class _Reader:
                 for entry in ledger.values()
                 if entry.state == "done"
                 and entry.store == "hub"
-                and self.identities.get((entry.kind, entry.key)) == entry.minted_id
+                and (
+                    self.identities.get((entry.kind, entry.key)) == entry.minted_id
+                    or ((entry.kind, entry.key) in store_ids and entry.minted_id in present_ids)
+                )
                 and entry.minted_id is not None
             ),
             frozenset(name for name, retired in hub.secrets.items() if retired),
             frozenset({"hub"} if ("source", "hub") in self.identities else ()),
+            tuple(users),
+            tuple(memberships),
+            tuple(invitations),
+            store_ids,
+            {(entry.kind, entry.key): entry.created_at for entry in ledger.values() if entry.store == "hub"},
+            {
+                (entry.kind, entry.key): entry.minted_id
+                for entry in ledger.values()
+                if entry.store == "hub" and entry.state == "pending" and entry.minted_id is not None
+            },
+            self.instant,
         )
 
 
@@ -153,10 +282,19 @@ class _Prepared:
     tenant: str
     identities: dict[tuple[str, str], str]
     repositories: tuple[tuple[Intention, bool, bool], ...]
+    store: ReflectedStore | None
+    ledger: dict[tuple[str, str, str], LedgerEntry]
 
 
 def _prepare(
-    paths: Sequence[Path], env: str, workspace: Path, prefix: str, collaborators: ReadCollaborators
+    paths: Sequence[Path],
+    env: str,
+    workspace: Path,
+    prefix: str,
+    collaborators: ReadCollaborators,
+    instant: datetime,
+    *,
+    writable: bool,
 ) -> _Prepared:
     environment = collaborators.resolve_environment(env, workspace)
     documents = _documents(paths, environment)
@@ -173,14 +311,21 @@ def _prepare(
                             raise ApplicationRefusal(
                                 f"{document.location(('forges', index, field))}: unsafe forge endpoint"
                             ) from None
-    reader = _Reader(environment, collaborators)
-    plan = plan_application(documents, {"shell": ShellHandler(reader)}, prefix)
-    repositories: tuple[tuple[Intention, bool, bool], ...] = ()
-    if prefix:
-        forge = collaborators.forge(environment, environment.forge_url)
-        plan, repositories = plan_forge_repositories(plan, forge.lookup, reader.ledger)
-    assert reader.hub is not None
-    return _Prepared(environment, plan, reader.hub.tenant_id, reader.identities, tuple(repositories))
+    reader = _Reader(environment, collaborators, instant, writable=writable)
+    try:
+        plan = plan_application(documents, {"shell": ShellHandler(reader)}, prefix)
+        repositories: tuple[tuple[Intention, bool, bool], ...] = ()
+        if prefix:
+            forge = collaborators.forge(environment, environment.forge_url)
+            plan, repositories = plan_forge_repositories(plan, forge.lookup, reader.ledger)
+        assert reader.hub is not None
+        return _Prepared(
+            environment, plan, reader.hub.tenant_id, reader.identities, tuple(repositories), reader.store, reader.ledger
+        )
+    except BaseException:
+        if reader.store is not None:
+            reader.store.dispose()
+        raise
 
 
 def check_fixtures(
@@ -190,9 +335,20 @@ def check_fixtures(
     prefix: str = "",
     *,
     collaborators: ReadCollaborators | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> ApplicationPlan:
     """Parse the complete input and build a plan without any write capability."""
-    return _prepare(paths, env, workspace, prefix, collaborators or _read_collaborators()).plan
+    try:
+        prepared = _prepare(
+            paths, env, workspace, prefix, collaborators or _read_collaborators(), now(), writable=False
+        )
+        try:
+            return prepared.plan
+        finally:
+            if prepared.store is not None:
+                prepared.store.dispose()
+    except (SchemaDriftError, SQLAlchemyError) as exc:
+        raise ApplicationRefusal(str(exc)) from None
 
 
 class ApplyFailure(RuntimeError):
@@ -210,9 +366,20 @@ def apply_fixtures(
 ) -> ApplicationPlan:
     """Finish all read-only planning before sending any effects."""
     collaborators = collaborators or _collaborators()
-    prepared = _prepare(paths, env, workspace, prefix, _reads(collaborators))
-    environment, plan, tenant = prepared.environment, prepared.plan, prepared.tenant
     instant = now()
+    try:
+        prepared = _prepare(paths, env, workspace, prefix, _reads(collaborators), instant, writable=True)
+    except (SchemaDriftError, SQLAlchemyError) as exc:
+        raise ApplicationRefusal(str(exc)) from None
+    try:
+        return _apply_prepared(prepared, collaborators, instant)
+    finally:
+        if prepared.store is not None:
+            prepared.store.dispose()
+
+
+def _apply_prepared(prepared: _Prepared, collaborators: Collaborators, instant: datetime) -> ApplicationPlan:
+    environment, plan, tenant = prepared.environment, prepared.plan, prepared.tenant
     timestamp = instant.isoformat()
     sections = {
         "forge": "forges",
@@ -225,7 +392,84 @@ def apply_fixtures(
     document: dict[str, object] = {"version": 3}
     config_items: list[Intention] = []
     try:
+        rows: list[FactRow] = []
+        entries: list[LedgerEntry] = []
         for item in plan.intentions:
+            repair = item.kind == "person" and item.action == "unchanged" and item.context.get("membership_missing")
+            if (
+                item.kind not in {"person", "invitation"} or item.action in {"unchanged", "unreconciled"}
+            ) and not repair:
+                continue
+            previous = prepared.ledger.get((item.kind, item.key, "hub"))
+            if item.action == "create" and previous is not None and previous.state == "done":
+                previous = None
+            identity = str(
+                item.context.get("id")
+                or (previous.minted_id if previous else "")
+                or mint("usr" if item.kind == "person" else "inv", SystemClock(), random.SystemRandom())
+            )
+            entry = LedgerEntry(
+                item.kind, item.key, "hub", identity, None, "pending", previous.created_at if previous else timestamp
+            )
+            entries.append(entry)
+            if item.kind == "person":
+                if item.action == "create":
+                    rows.append(
+                        FactRow(
+                            "users",
+                            {
+                                "id": identity,
+                                "username": item.value["username"],
+                                "display_name": item.value["display_name"],
+                                "email": item.value["email"],
+                                "created_at": instant,
+                            },
+                        )
+                    )
+                if item.action == "create" or item.context.get("membership_missing"):
+                    rows.append(
+                        FactRow(
+                            "membership_facts",
+                            {
+                                "tenant_id": tenant,
+                                "user_id": identity,
+                                "role": item.value["role"],
+                                "set_at": instant,
+                                "set_by": "operator",
+                            },
+                        )
+                    )
+            elif item.action == "create":
+                anchor = datetime.fromisoformat(previous.created_at) if previous else instant
+                at = resolve_invitation_time(str(item.value["at"]), anchor)
+                expires = resolve_invitation_time(str(item.value["expires"]), at)
+                rows.append(
+                    FactRow(
+                        "invitations",
+                        {
+                            "invitation_id": identity,
+                            "tenant_id": tenant,
+                            "email": item.value["email"],
+                            "role": item.value["role"],
+                            "token_hash": hashlib.sha256(secrets.token_bytes(32)).hexdigest(),
+                            "created_by": "operator",
+                            "created_at": at,
+                            "expires_at": expires,
+                        },
+                    )
+                )
+        if entries:
+            assert prepared.store is not None
+            write_fixture_batch(
+                environment.hub_runtime,
+                prepared.store,
+                StoreBatch(rows, entries),
+                after_pending=collaborators.after_pending,
+                after_store_commit=collaborators.after_store_commit,
+            )
+        for item in plan.intentions:
+            if item.kind in {"person", "invitation"}:
+                continue
             if item.kind == "forge_repository":
                 continue
             if item.kind == "secret":
@@ -278,6 +522,14 @@ def apply_fixtures(
                         store="forge",
                         minted_id=f"{item.context['owner']}/{item.context['repo']}",
                     )
-    except (ValueError, OSError, sqlite3.Error) as exc:
+    except (
+        ValueError,
+        OSError,
+        sqlite3.Error,
+        SQLAlchemyError,
+        SchemaDriftError,
+        SeedIntegrityError,
+        RuntimeError,
+    ) as exc:
         raise ApplyFailure(str(exc)) from None
     return plan

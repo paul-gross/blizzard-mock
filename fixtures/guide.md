@@ -2,8 +2,8 @@
 
 Fixture documents are YAML data in this checkout, not commands. The library under
 [`env/`](env/) and [`starter/`](starter/) and the [JSON Schema](schema.json) are
-checkout-relative assets; they are not installed as wheel data. Application currently
-supports shell configuration only, not whole-world seeding.
+checkout-relative assets; they are not installed as wheel data. Application supports
+shell configuration, people and invitations, not whole-world seeding.
 
 ## Check and apply
 
@@ -23,8 +23,9 @@ come from `winter env --resolve` for that environment, not ambient database or
 first tenant selected by the hub is used; there is no `--tenant` option.
 
 `--prefix` rewrites declared keys and their references, allowing separate prefixed
-shells. `--seed` accepts an integer (default `1`); it currently has no effect on
-shell application. `--report text|json` selects output, defaulting to text.
+shells. `--seed` accepts an integer (default `1`); it has no effect on shell
+application and does not determine invitation tokens. `--report text|json`
+selects output, defaulting to text.
 `check` plans without writing, including without creating a ledger. `apply`
 creates missing records and adopts existing ones; it does not delete omitted
 records or overwrite ordinary differences. Declared differences are reported as
@@ -35,6 +36,26 @@ allowed; later applies compare them normally.
 Existing active secrets are adopted by name. Secret values are write-only, so an
 adopted secret's plaintext cannot be compared with the fixture; a successful
 report does not establish equality of those values.
+
+Shell `people` declare `key`, `username`, `display_name`, `email`, and `role`.
+They become hub users and tenant memberships with the declared role and `operator`
+as actor; they do not acquire sign-in credentials. A user already held under the
+username is adopted and compared, and a missing tenant membership is added. A
+different declared role is unreconciled, not overwritten. An email held by a
+different username is refused before writes, naming both usernames.
+
+Shell `invitations` declare `key`, `email`, `role`, `at`, and optionally `expires`
+(default `+7d`). They are created for the tenant with `operator` as creator and
+a token hash; the token is never issued. Their keys identify them across retries.
+Prefixing rewrites person keys, usernames and email local parts, and invitation
+keys and email local parts.
+
+For store records, apply commits chosen identities to the ledger as pending before
+the store batch, commits the batch, then marks those identities done. After an
+interruption, a retry reuses the pending identity: it adopts an already committed
+record or creates the missing one under that identity. `check` resolves pending
+identities without writing; an unchanged apply writes neither store nor ledger.
+Store rows are written in parameter-limited multi-row batches.
 
 Reports include created (prospective creates for `check`) and unchanged counts,
 field-level unreconciled differences, and elapsed seconds. Prefixed forge repository

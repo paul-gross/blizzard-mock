@@ -1,7 +1,7 @@
 """Interpret fixture times against an explicitly supplied instant."""
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 _TERM = re.compile(r"([+-]?)(\d+)([smhd])")
 _SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -31,3 +31,11 @@ def resolve_time(value: str, instant: datetime) -> datetime:
     if value.startswith(("+", "-")):
         return instant + parse_duration(value)
     return datetime.fromisoformat(value)
+
+
+def resolve_invitation_time(value: str, instant: datetime) -> datetime:
+    """Resolve invitation timestamps as timezone-aware UTC instants."""
+    parsed = resolve_time(value, instant)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"fixture time must include a timezone: {value!r}")
+    return parsed.astimezone(UTC)

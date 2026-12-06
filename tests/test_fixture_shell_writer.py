@@ -21,8 +21,8 @@ def test_write_order_and_retry_window(monkeypatch: pytest.MonkeyPatch, tmp_path:
         (),
     )
 
-    def prepare(*_args: object) -> SimpleNamespace:
-        return SimpleNamespace(environment=env, plan=plan, tenant="first", repositories=())
+    def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(environment=env, plan=plan, tenant="first", repositories=(), store=None, ledger={})
 
     monkeypatch.setattr(app, "_prepare", prepare)
     calls: list[tuple[str, str]] = []
@@ -50,8 +50,10 @@ def test_confirmed_forge_row_is_not_rewritten(monkeypatch: pytest.MonkeyPatch, t
     ledger = tmp_path / "fixtures" / "ledger.db"
     before = ledger.read_bytes()
 
-    def prepare(*_args: object) -> SimpleNamespace:
-        return SimpleNamespace(environment=env, plan=plan, tenant="first", repositories=((item, True, True),))
+    def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            environment=env, plan=plan, tenant="first", repositories=((item, True, True),), store=None, ledger={}
+        )
 
     monkeypatch.setattr(app, "_prepare", prepare)
 
@@ -72,13 +74,15 @@ def test_differing_adoption_records_identity_without_changing_hub(
         Intention("credential", "legacy", "unreconciled"),
     )
 
-    def prepare(*_args: object) -> SimpleNamespace:
+    def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
             environment=env,
             plan=ApplicationPlan(intentions, ()),
             tenant="first",
             identities={("credential", "legacy"): "cred-123"},
             repositories=(),
+            store=None,
+            ledger={},
         )
 
     def write(*_args: object) -> None:
@@ -108,8 +112,10 @@ def test_secrets_one_each_one_config_default_edit_and_no_repeat(
     )
     current = [plan]
 
-    def prepare(*_args: object) -> SimpleNamespace:
-        return SimpleNamespace(environment=env, plan=current[0], tenant="first", identities={}, repositories=())
+    def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            environment=env, plan=current[0], tenant="first", identities={}, repositories=(), store=None, ledger={}
+        )
 
     calls: list[tuple[str, str, object]] = []
 
@@ -159,13 +165,15 @@ def test_forge_missing_recreated_and_acknowledged_by_full_name(monkeypatch: pyte
     def forge(*_args: object) -> Forge:
         return Forge()
 
-    def prepare(*_args: object) -> SimpleNamespace:
+    def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(
             environment=env,
             plan=ApplicationPlan((item,), ()),
             tenant="first",
             identities={},
             repositories=((item, False, False),),
+            store=None,
+            ledger={},
         )
 
     monkeypatch.setattr(app, "_prepare", prepare)
