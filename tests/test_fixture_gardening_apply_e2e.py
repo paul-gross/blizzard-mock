@@ -153,6 +153,21 @@ routines: [{slug: prune, project: default, graph_name: not-a-packaged-graph, def
     assert command(target, "check", fixture, "--tenant", "new-garden").returncode == 2
 
 
+def test_named_tenant_packaged_graph_collision_is_replanned(target: FixtureApplyEnvironment) -> None:
+    fixture = target.scratch / "collision.yaml"
+    fixture.write_text("fixture: 1\nkind: graphs\nname: collision\ngraphs: [{definition: {name: garden-routine}}]\n")
+    prospective = report(command(target, "check", fixture, "--tenant", "new-garden"))
+    assert prospective["created"]["tenant"] == 1
+    assert prospective["created"]["graph"] == 1
+    assert not prospective["unreconciled"]
+
+    applied = report(command(target, "apply", fixture, "--tenant", "new-garden"), 3)
+    assert any(item["field"] == "definition_yaml" for item in applied["unreconciled"])
+    tenant = next(item["tenant_id"] for item in get(target, "/api/admin/tenants") if item["name"] == "new-garden")
+    graphs = get(target, "/api/graphs", tenant)
+    assert len([graph for graph in graphs if graph["name"] == "garden-routine"]) == 1
+
+
 def test_same_apply_garden_readback_and_closure_difference(target: FixtureApplyEnvironment) -> None:
     directory = documents(target)
     tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
