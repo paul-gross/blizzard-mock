@@ -18,6 +18,11 @@ def plan_forge_repositories(
     """
     intentions: list[Intention] = []
     repositories: list[tuple[Intention, bool, bool]] = []
+    stood_in = {
+        (str(item.context["owner"]), str(item.context["repo"]))
+        for item in plan.intentions
+        if item.kind == "codebase" and item.action == "create"
+    }
     blocked = {item.key for item in plan.intentions if item.kind == "repository" and item.action == "unreconciled"}
     for item in plan.intentions:
         intentions.append(item)
@@ -28,7 +33,8 @@ def plan_forge_repositories(
         acknowledged = (
             entry is not None and entry.state == "done" and found is not None and entry.minted_id == found.full_name
         )
-        exists = found is not None
+        # A codebase created in this apply holds the repository's history, so the initial commit is not made.
+        exists = found is not None or (str(item.context["owner"]), str(item.context["repo"])) in stood_in
         action = "unchanged" if acknowledged else "adopt" if exists else "create"
         intentions.append(Intention("forge_repository", item.key, action, context=item.context))
         repositories.append((item, exists, acknowledged))
