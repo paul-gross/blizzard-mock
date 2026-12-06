@@ -926,6 +926,9 @@ class _SeedForge:
             if item["op"] != "comment"
         ]
 
+    def seed_history(self, *_args: object, **_kwargs: object) -> Literal["same"]:
+        return "same"
+
 
 _SHELL_AND_BACKLOG = (
     "fixture: 1\nkind: shell\nname: s\n"

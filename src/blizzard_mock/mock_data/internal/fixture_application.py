@@ -630,7 +630,14 @@ def _load(
     instant = datetime.now(UTC)
     validate_application(
         documents,
-        _handlers(_Reader(environment, collaborators, None, {}, instant), documents, prefix, environment, collaborators, instant),
+        _handlers(
+            _Reader(environment, collaborators, None, {}, instant),
+            documents,
+            prefix,
+            environment,
+            collaborators,
+            instant,
+        ),
         prefix,
     )
     first = collaborators.read_identity(environment.hub_url)[0]
