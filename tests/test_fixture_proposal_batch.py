@@ -8,11 +8,15 @@ import pytest
 from sqlalchemy import Column, DateTime, ForeignKey, Integer, MetaData, String, Table, select
 
 from blizzard_mock.mock_data.domain.fixture.application import Intention
+from blizzard_mock.mock_data.domain.fixture.garden_records import GardenRecords
+from blizzard_mock.mock_data.domain.fixture.persistence import StoreInputs
 from blizzard_mock.mock_data.domain.fixture.records import compose_store_batch
 from blizzard_mock.mock_data.internal.fixture_ledger import read_ledger
 from blizzard_mock.mock_data.internal.fixture_persistence import write_fixture_batch
 from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore, create_seed_engine
 from tests.support.round_trips import SQLObserver
+
+CONTRIBUTORS = (GardenRecords(),)
 
 
 def test_proposals_and_closures_batch_after_pending_failure(tmp_path: Path) -> None:
@@ -76,7 +80,9 @@ def test_proposals_and_closures_batch_after_pending_failure(tmp_path: Path) -> N
         for i in range(7)
     ]
     identities = {("proposal", f"p{i}"): f"gprop_{i}" for i in range(7)}
-    initial = compose_store_batch(items, {}, "tenant", datetime(2026, 1, 3, tzinfo=UTC), identities, {})
+    initial = compose_store_batch(
+        CONTRIBUTORS, items, {}, StoreInputs("tenant", datetime(2026, 1, 3, tzinfo=UTC), identities, {}, {})
+    )
 
     def fail() -> None:
         raise RuntimeError("after pending")
@@ -85,7 +91,9 @@ def test_proposals_and_closures_batch_after_pending_failure(tmp_path: Path) -> N
         write_fixture_batch(tmp_path, store, initial, after_pending=fail)
     ledger = read_ledger(tmp_path, "tenant")
     assert all(entry.state == "pending" for entry in ledger.values())
-    retry = compose_store_batch(items, ledger, "tenant", datetime(2026, 2, 1, tzinfo=UTC), {}, {})
+    retry = compose_store_batch(
+        CONTRIBUTORS, items, ledger, StoreInputs("tenant", datetime(2026, 2, 1, tzinfo=UTC), {}, {}, {})
+    )
     assert retry.entries == initial.entries
     with SQLObserver(engine) as observed:
         write_fixture_batch(tmp_path, store, retry)

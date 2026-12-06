@@ -41,7 +41,7 @@ def test_write_order_and_retry_window(monkeypatch: pytest.MonkeyPatch, tmp_path:
     )
 
     def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(plan=plan, repositories=(), store=None)
+        return SimpleNamespace(plan=plan, identities={}, repositories=(), store=None)
 
     _stage(monkeypatch, env, prepare)
     calls: list[tuple[str, str]] = []
@@ -70,7 +70,7 @@ def test_confirmed_forge_row_is_not_rewritten(monkeypatch: pytest.MonkeyPatch, t
     before = ledger.read_bytes()
 
     def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(plan=plan, repositories=((item, True, True),), store=None)
+        return SimpleNamespace(plan=plan, identities={}, repositories=((item, True, True),), store=None)
 
     _stage(monkeypatch, env, prepare)
 
