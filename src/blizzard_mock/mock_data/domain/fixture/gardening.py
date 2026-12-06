@@ -1,5 +1,6 @@
 """Plan garden configuration and historical proposals without writing either."""
 
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -79,6 +80,7 @@ class GardeningSnapshot:
     ledger_times: Mapping[str, str] = field(default_factory=dict[str, str])
     instant: datetime = datetime(1970, 1, 1, tzinfo=UTC)
     users: Sequence[Mapping[str, object]] = ()
+    pending_routine_names: Mapping[tuple[str, str], str] = field(default_factory=dict[tuple[str, str], str])
 
 
 class GardeningReader(Protocol):
@@ -230,17 +232,35 @@ class GardeningHandler:
             current = held.get((kind, project, key))
             value = _declared(model)
             if current is None:
-                intentions.append(Intention(kind, key, "create", value, {"project": project}))
+                context: dict[str, object] = {"project": project}
+                if kind == "routine":
+                    routine = cast(Routine, model)
+                    if routine.has_synthetic_slug():
+                        context["synthetic_slug"] = True
+                    elif routine.slug is not None and not re.fullmatch(r"[a-z0-9-]+", routine.slug):
+                        raise ApplicationRefusal(
+                            f"{document.location((*path, 'slug'))}: invalid routine slug {routine.slug}"
+                        )
+                intentions.append(Intention(kind, key, "create", value, context))
             else:
                 # Project is identity, not a mutable field; the export can name it by id.
                 current = dict(current)
                 if "project" in value:
                     current["project"] = value["project"]
                 changes = list(_diffs(kind, key, model, current))
-                differences.extend(changes)
-                intentions.append(
-                    Intention(kind, key, "unreconciled" if changes else "unchanged", value, {"project": project})
+                pending_name = snapshot.pending_routine_names.get((project, key)) if kind == "routine" else None
+                recovering = (
+                    pending_name is not None
+                    and pending_name == value.get("name")
+                    and current.get("name") in (key, pending_name)
                 )
+                if recovering:
+                    changes = [change for change in changes if change.field != "name"]
+                differences.extend(changes)
+                action = "unreconciled" if changes else "unchanged"
+                if not changes and recovering:
+                    action = "recover" if current.get("name") != pending_name else "acknowledge"
+                intentions.append(Intention(kind, key, action, value, {"project": project}))
 
         for document, fixture in zip(documents, fixtures, strict=True):
             for index, proposal in enumerate(fixture.proposals):

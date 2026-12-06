@@ -259,3 +259,51 @@ def test_proposal_pending_recovery(target: FixtureApplyEnvironment, boundary: st
     report(command(target, "apply", directory))
     assert proposal_rows(target) == rows
     assert ledger.read_bytes() == ledger_before
+
+
+def test_name_only_mixed_case_retry_and_rerun(target: FixtureApplyEnvironment) -> None:
+    directory = documents(target)
+    garden = directory / "garden.yaml"
+    garden.unlink()
+    report(command(target, "apply", directory, "--prefix", "p-"))
+    garden.write_text("""fixture: 1
+kind: gardening
+name: garden
+scopes: [{slug: trees, project: orchard}]
+routines: [{name: Prune, graph_name: garden-routine, default_scope_slug: trees, project: orchard}]
+cadences:
+  - slug: yearly
+    name: Yearly
+    schedule: {cron: "0 0 1 1 *", zone: UTC}
+    chores: [{key: prune, routine: Prune, scopes: all, mode: delta}]
+    project: orchard
+""")
+    tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
+    ledger = Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db"
+    before = ledger.read_bytes()
+    report(command(target, "check", directory, "--prefix", "p-"))
+    assert ledger.read_bytes() == before
+    with target.failing_hub("/api/config/apply", after_effect=True) as requests:
+        failed = command(target, "apply", directory, "--prefix", "p-")
+        assert failed.returncode != 0
+        assert any(method == "POST" and path == "/api/config/apply" for method, path, _ in requests)
+        assert not any(method == "PATCH" for method, _, _ in requests)
+    routine = next(r for r in export(target, tenant)["routines"] if r["slug"] == "p-Prune")
+    assert routine["name"] == "p-Prune"
+    before = ledger.read_bytes()
+    report(command(target, "check", directory, "--prefix", "p-"))
+    assert ledger.read_bytes() == before
+    report(command(target, "apply", directory, "--prefix", "p-"))
+    state = export(target, tenant)
+    routine = next(r for r in state["routines"] if r["slug"] == "p-Prune")
+    assert routine["name"] == "Prune"
+    assert routine["graph_name"] == "p-garden-routine"
+    assert routine["default_scope_slug"] == "p-trees"
+    cadence = next(c for c in state["cadences"] if c["slug"] == "p-yearly")
+    assert cadence["chores"][0]["routine"] == "p-Prune"
+    before = ledger.read_bytes()
+    with target.failing_hub("/never") as requests:
+        report(command(target, "check", directory, "--prefix", "p-"))
+        report(command(target, "apply", directory, "--prefix", "p-"))
+        assert not any(method != "GET" for method, _, _ in requests)
+    assert ledger.read_bytes() == before

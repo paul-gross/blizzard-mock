@@ -1,7 +1,9 @@
 """Compose read-only fixture planning against a fenced feature environment."""
 
 import hashlib
+import json
 import random
+import re
 import secrets
 import sqlite3
 import tomllib
@@ -66,7 +68,7 @@ from .fixture_hub import (
     read_identity,
     write_hub,
 )
-from .fixture_ledger import ENV_GLOBAL, LedgerEntry, LedgerKey, acknowledge, migrate_ledger, read_ledger
+from .fixture_ledger import ENV_GLOBAL, LedgerEntry, LedgerKey, acknowledge, migrate_ledger, read_ledger, record_entries
 from .fixture_loader import FixtureRefusal, parse_fixture
 from .fixture_locations import fixture_locations
 from .fixture_persistence import write_fixture_batch
@@ -546,6 +548,11 @@ class _GardenReader:
             ledger_times={entry.key: entry.created_at for entry in proposal_entries},
             instant=reader.instant,
             users=users,
+            pending_routine_names={
+                tuple(json.loads(entry.key)): entry.minted_id
+                for entry in entries
+                if entry.kind == "routine-name" and entry.state == "pending" and entry.minted_id is not None
+            },
         )
 
 
@@ -1019,13 +1026,62 @@ def _write(
         if item.kind == "graph" and item.action == "create":
             collaborators.write_hub(environment.hub_url, tenant, "/api/graphs", dict(item.value))
     garden_document: dict[str, object] = {"version": 3}
+    routine_repairs: list[Intention] = []
     for item in plan.intentions:
         if item.kind in {"scope", "routine", "cadence"} and item.action == "create":
             value = dict(item.value)
             value.setdefault("project", item.context["project"])
+            if (
+                item.kind == "routine"
+                and item.context.get("synthetic_slug")
+                and not re.fullmatch(r"[a-z0-9-]+", item.key)
+            ):
+                if value.get("name", item.key) != item.key:
+                    routine_repairs.append(item)
+                value.pop("slug")
+                value["name"] = item.key
             cast(list[object], garden_document.setdefault(f"{item.kind}s", [])).append(value)
+        elif item.kind == "routine" and item.action in {"recover", "acknowledge"}:
+            routine_repairs.append(item)
+    reservations = [
+        LedgerEntry(
+            tenant,
+            "routine-name",
+            json.dumps([item.context["project"], item.key]),
+            "hub",
+            str(item.value["name"]),
+            None,
+            "pending",
+            instant.isoformat(),
+        )
+        for item in routine_repairs
+        if item.action == "create"
+    ]
+    if reservations:
+        migrate()
+        record_entries(environment.hub_runtime, reservations)
     if len(garden_document) > 1:
         collaborators.write_hub(environment.hub_url, tenant, "/api/config/apply", garden_document)
+    if routine_repairs:
+        repairs: list[dict[str, object]] = []
+        for item in routine_repairs:
+            if item.action == "acknowledge":
+                continue
+            value = {
+                "slug": item.key,
+                "name": item.value["name"],
+                "graph_name": item.value["graph_name"],
+                "default_scope_slug": item.value["default_scope_slug"],
+                "project": item.context["project"],
+            }
+            repairs.append(value)
+        if repairs:
+            collaborators.write_hub(
+                environment.hub_url, tenant, "/api/config/apply", {"version": 3, "routines": repairs}
+            )
+        for item in routine_repairs:
+            key = json.dumps([item.context["project"], item.key])
+            record(tenant, "routine-name", key, minted_id=str(item.value["name"]))
     if prepared.repositories:
         forge = collaborators.forge(environment, environment.forge_url)
         for item, exists, acknowledged in prepared.repositories:

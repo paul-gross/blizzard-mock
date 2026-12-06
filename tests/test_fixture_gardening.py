@@ -468,3 +468,73 @@ def test_timestamp_differences_are_cli_serializable(monkeypatch: pytest.MonkeyPa
     assert result.exit_code == 3
     assert NOW.isoformat() in result.output
     assert "2025-12-01T00:00:00+00:00" in result.output
+
+
+def test_pending_routine_name_recovery_requires_matching_project_and_temporary_name():
+    document = doc("""fixture: 1
+kind: gardening
+name: garden
+routines: [{slug: p-Prune, name: Prune, project: alpha, graph_name: review, default_scope_slug: src}]
+""")
+
+    def snapshot(name: str, pending: Mapping[tuple[str, str], str]) -> GardeningSnapshot:
+        return GardeningSnapshot(
+            config={
+                "projects": [{"slug": "alpha"}],
+                "scopes": [{"slug": "src", "project": "alpha"}],
+                "routines": [
+                    {
+                        "slug": "p-Prune",
+                        "name": name,
+                        "project": "alpha",
+                        "graph_name": "review",
+                        "default_scope_slug": "src",
+                    }
+                ],
+            },
+            graphs={"review": "x"},
+            pending_routine_names=pending,
+        )
+
+    assert plan([document], snapshot("p-Prune", {})).intentions[0].action == "unreconciled"
+    assert plan([document], snapshot("p-Prune", {("other", "p-Prune"): "Prune"})).intentions[0].action == "unreconciled"
+    assert plan([document], snapshot("p-Prune", {("alpha", "p-Prune"): "Prune"})).intentions[0].action == "recover"
+    assert plan([document], snapshot("Prune", {("alpha", "p-Prune"): "Prune"})).intentions[0].action == "acknowledge"
+    assert plan([document], snapshot("foreign", {("alpha", "p-Prune"): "Prune"})).intentions[0].action == "unreconciled"
+    changed = doc("""fixture: 1
+kind: gardening
+name: garden
+routines: [{slug: p-Prune, name: Prune, project: alpha, graph_name: review,
+            default_scope_slug: src, default_effort: high}]
+""")
+    result = plan([changed], snapshot("p-Prune", {("alpha", "p-Prune"): "Prune"}))
+    assert result.intentions[0].action == "unreconciled"
+    assert [difference.field for difference in result.differences] == ["default_effort"]
+
+
+@pytest.mark.parametrize("prefix", ["", "p-"])
+@pytest.mark.parametrize("name", ["", ", name: Prune", ", name: Other"])
+def test_invalid_explicit_routine_slug_refused_only_on_create(prefix: str, name: str) -> None:
+    document = doc(
+        "fixture: 1\nkind: gardening\nname: garden\n"
+        f"routines: [{{slug: Prune{name}, project: alpha, graph_name: review, default_scope_slug: src}}]\n"
+    )
+    config: dict[str, object] = {
+        "projects": [{"slug": "alpha"}],
+        "scopes": [{"slug": "src", "project": "alpha"}],
+    }
+    with pytest.raises(ApplicationRefusal, match="invalid routine slug"):
+        plan([document], GardeningSnapshot(config=config, graphs={"review": "x"}), prefix)
+    config["routines"] = [
+        {
+            "slug": prefix + "Prune",
+            "name": "Other" if name.endswith("Other") else "Prune",
+            "project": "alpha",
+            "graph_name": "review",
+            "default_scope_slug": "src",
+        }
+    ]
+    assert (
+        plan([document], GardeningSnapshot(config=config, graphs={"review": "x"}), prefix).intentions[0].action
+        == "unchanged"
+    )

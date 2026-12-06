@@ -105,6 +105,8 @@ apply after graph creation. Existing records with declared differences are repor
 not edited. References can resolve to records already held or declared in the same
 apply, including a routine's graph; missing required references are refused before
 writes. Garden records are resolved within their project.
+For a name-only routine, a prefix applies to its implicit slug, not its display
+name, including when that slug is not valid as an explicitly stated slug.
 
 Historical proposals and their optional closures are written to the hub store.
 Proposal class, title, and body must not be blank.
