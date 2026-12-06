@@ -124,6 +124,13 @@ is reported as `definition_yaml`, not written as a new version. Packaged graph
 declarations are references only: the named effective graph must already exist;
 application neither creates nor renames it.
 
+`check` validates the fixture document's shape, graph names and references, but does
+not perform the hub's semantic validation of a new graph definition. The hub
+validates it when `apply` posts the graph; a definition accepted by `check` can
+therefore be rejected during `apply`. The failure exits with status `4` and may
+follow earlier writes, such as shell configuration or codebase history. Correct
+the definition and retry; previously confirmed effects are reconciled on retry.
+
 Gardening scopes, routines, and cadences are created through public configuration
 apply after graph creation. Existing records with declared differences are reported,
 not edited. References can resolve to records already held or declared in the same
