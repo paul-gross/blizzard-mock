@@ -321,6 +321,62 @@ def test_declared_adopted_person_resolves_held_username_for_closure():
     assert result.intentions[-1].action == "unchanged"
 
 
+def test_declared_person_username_takes_precedence_over_ledger_identity():
+    shell = doc(
+        "fixture: 1\nkind: shell\nname: shell\n"
+        "people: [{key: op, username: alice, display_name: Alice, email: a@example.com, role: admin}]\n"
+    )
+    fixture = garden("""proposals:
+- key: p
+  routine: audit
+  class: issue
+  at: now
+  title: Hi
+  body: text
+  closure: {kind: passed, by: op, at: now}
+""")
+    snapshot = snap(
+        proposals={
+            "id": {
+                "routine_name": "audit",
+                "class": "issue",
+                "title": "Hi",
+                "body": "text",
+                "created_at": NOW,
+                "project_id": "prj-1",
+            }
+        },
+        closures={"id": {"closure": "passed", "item_outcome": None, "closed_by": "usr-current", "closed_at": NOW}},
+        person_ids={"op": "usr-old"},
+        users=[{"username": "alice", "id": "usr-current"}],
+        ledger_ids={"p": "id"},
+        ledger_times={"p": NOW.isoformat()},
+    )
+    result = plan([shell, fixture], snapshot)
+    assert not result.differences
+    assert result.intentions[-1].context["closure_actor_id"] == "usr-current"
+    assert result.intentions[-1].action == "unchanged"
+
+
+def test_new_declared_person_does_not_reuse_stale_ledger_actor():
+    shell = doc(
+        "fixture: 1\nkind: shell\nname: shell\n"
+        "people: [{key: op, username: newuser, display_name: New, email: new@example.com, role: admin}]\n"
+    )
+    fixture = garden("""proposals:
+- key: p
+  routine: audit
+  class: issue
+  at: now
+  title: Hi
+  body: text
+  closure: {kind: passed, by: op, at: now}
+""")
+    result = plan([shell, fixture], snap(person_ids={"op": "usr-old"}, users=[{"username": "old", "id": "usr-old"}]))
+    assert result.intentions[-1].context["closure_actor_id"] is None
+    assert result.intentions[-1].context["closure_actor_key"] == "op"
+
+
 def test_missing_done_proposal_discards_stale_id_but_pending_reuses_it():
     fixture = garden("proposals: [{key: p, routine: audit, class: issue, at: now, title: Hi, body: text}]\n")
     done = snap(ledger_ids={"p": "stale"}, ledger_times={"p": "2020-01-01T00:00:00+00:00"})

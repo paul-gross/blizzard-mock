@@ -147,8 +147,10 @@ class GardeningHandler:
         person_ids = dict(snapshot.person_ids)
         users = {str(user["username"]): str(user["id"]) for user in snapshot.users}
         for (kind, project, key), record in declarations.records.items():
-            if kind == "person" and project is None and isinstance(record, Person) and record.username in users:
-                person_ids.setdefault(key, users[record.username])
+            if kind == "person" and project is None and isinstance(record, Person):
+                person_ids.pop(key, None)
+                if record.username in users:
+                    person_ids[key] = users[record.username]
         project_names = set(snapshot.project_ids)
         project_names.update(
             str(row["slug"]) for row in cast(list[Mapping[str, object]], snapshot.config.get("projects", []))
