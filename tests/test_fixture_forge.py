@@ -96,3 +96,57 @@ def test_fence_redirect_and_proxy(
     with pytest.raises(ForgeRefusal, match="302"):
         client.lookup("org", "redirect")
     assert requests == [("GET", "/repos/org/redirect", None)]
+
+
+@pytest.fixture
+def lifecycle_forge() -> Iterator[tuple[int, dict[str, int], list[tuple[str, str, bytes]]]]:
+    """A forge answering ``/healthz`` and ``/_seed/reset`` with the status the test sets per path."""
+    statuses: dict[str, int] = {"/healthz": 200, "/_seed/reset": 204}
+    requests: list[tuple[str, str, bytes]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.reply("GET")
+
+        def do_POST(self) -> None:
+            self.reply("POST")
+
+        def reply(self, method: str) -> None:
+            requests.append((method, self.path, self.rfile.read(int(self.headers.get("Content-Length") or 0))))
+            self.send_response(statuses[self.path])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield server.server_port, statuses, requests
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_probe_and_reset_request_shape(
+    lifecycle_forge: tuple[int, dict[str, int], list[tuple[str, str, bytes]]],
+) -> None:
+    port, _statuses, requests = lifecycle_forge
+    client = FixtureForge(environment(port), f"http://127.0.0.1:{port}")
+    client.probe()
+    client.reset()
+    assert requests == [("GET", "/healthz", b""), ("POST", "/_seed/reset", b"")]
+
+
+@pytest.mark.parametrize(("path", "status"), [("/healthz", 204), ("/healthz", 503), ("/_seed/reset", 200)])
+def test_probe_and_reset_refuse_any_other_status(
+    lifecycle_forge: tuple[int, dict[str, int], list[tuple[str, str, bytes]]], path: str, status: int
+) -> None:
+    port, statuses, _requests = lifecycle_forge
+    statuses[path] = status
+    client = FixtureForge(environment(port), f"http://127.0.0.1:{port}")
+    with pytest.raises(ForgeRefusal, match=f"HTTP {status}"):
+        client.probe() if path == "/healthz" else client.reset()

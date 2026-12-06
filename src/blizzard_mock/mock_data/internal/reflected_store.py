@@ -9,11 +9,12 @@ then the drift guard runs; both rule sets live in the domain.
 
 from __future__ import annotations
 
+import importlib
 import random
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import groupby
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import (
     Column,
@@ -52,14 +53,19 @@ from blizzard_mock.mock_data.domain.schema_contract import (
 )
 from blizzard_mock.mock_data.domain.seeding import (
     CLEAR_EVERYTHING,
+    HUB_EVENT_LOG_TABLE,
+    HUB_GLOBAL_TABLES,
+    NEXT_REF_COLUMN,
     OUTBOX_COUNTERS_TABLE,
     OUTBOX_LANES,
     OUTBOX_SEQ_COLUMN,
     PROJECTS_TABLE,
     RUNNER_COLUMN,
     RUNNER_IDENTITY_TABLE,
+    RUNNER_REGISTRATIONS_TABLE,
     TENANT_COLUMN,
     TENANTS_TABLE,
+    WORK_ITEM_SEQUENCE_TABLE,
     ISeedStore,
     KeepRule,
     ProjectRecord,
@@ -124,6 +130,36 @@ def create_seed_engine(url: str) -> Engine:
     if is_sqlite:
         event.listen(engine, "connect", _enable_sqlite_foreign_keys)
     return engine
+
+
+#: The hub's schema module, read for its declared ``GLOBAL_TABLES`` when installed alongside.
+_HUB_SCHEMA_MODULE = "blizzard.hub.store.schema"
+
+
+def hub_global_tables() -> frozenset[str]:
+    """The hub's global tables: its schema module's ``GLOBAL_TABLES`` when that module is
+    importable and declares them, else the list this tool keeps in step by hand."""
+    try:
+        schema = importlib.import_module(_HUB_SCHEMA_MODULE)
+    except ImportError:
+        return HUB_GLOBAL_TABLES
+    declared = getattr(schema, "GLOBAL_TABLES", None)
+    if not isinstance(declared, (set, frozenset)):
+        return HUB_GLOBAL_TABLES
+    return frozenset(str(name) for name in cast("frozenset[object]", declared))
+
+
+def is_runner_registered(engine: Engine, runner_id: str) -> bool:
+    """Whether a hub store's ``runner_registrations`` holds ``runner_id`` as registered — read directly,
+    across every tenant, since a registration is not a tenant's row."""
+    meta = MetaData()
+    meta.reflect(bind=engine, only=[RUNNER_REGISTRATIONS_TABLE])
+    registrations = meta.tables[RUNNER_REGISTRATIONS_TABLE]
+    stmt = select(registrations.c.runner_id).where(
+        registrations.c.runner_id == runner_id, registrations.c.registered_at.is_not(None)
+    )
+    with engine.connect() as conn:
+        return conn.execute(stmt).first() is not None
 
 
 def _is_autoincrement_pk(column: Column[Any], table: Table) -> bool:
@@ -236,6 +272,18 @@ def _allocate_outbox_seqs(conn: Connection, meta: MetaData, rows: Sequence[FactR
         key = (counters.c.runner_id == runner_id) & (counters.c.lane == lane)
         conn.execute(update(counters).where(key).values(last_seq=last_seq))
     return assigned
+
+
+def _reset_to(conn: Connection, meta: MetaData, boundary: ResetBoundary) -> ResetSummary:
+    """Delete every row of ``meta``'s tables ``boundary`` does not keep, children before parents (FK-safe)."""
+    boundary = boundary.for_store(meta.tables.keys())
+    tables = [table for table in meta.sorted_tables if table.name != _MIGRATION_TRACKING_TABLE]
+    kept = [table for table in tables if table.name in boundary.kept_tables]
+    reset_tables = [table for table in tables if table.name not in boundary.kept_tables]
+    deleted = 0
+    for table in reversed(reset_tables):
+        deleted += conn.execute(_delete_outside(table, meta, boundary)).rowcount or 0
+    return ResetSummary(rows_deleted=deleted, table_count=len(reset_tables), tables_kept=len(kept))
 
 
 class ReflectedStore:
@@ -386,20 +434,31 @@ class ReflectedStore:
             ) from exc
 
     def reset(self, boundary: ResetBoundary = CLEAR_EVERYTHING) -> ResetSummary:
+        meta = self._reflected_for_reset()
+        with self._engine.begin() as conn:
+            return _reset_to(conn, meta, boundary)
+
+    def reset_hub_env(self, boundary: ResetBoundary) -> ResetSummary:
+        """``reset(boundary)``, and in the same transaction delete every ``hub_event_log`` row and set every
+        ``work_item_sequence.next_ref`` to 1, so a reset env's first hub item reads ``hub#1`` again."""
+        meta = self._reflected_for_reset()
+        for table, column in ((HUB_EVENT_LOG_TABLE, None), (WORK_ITEM_SEQUENCE_TABLE, NEXT_REF_COLUMN)):
+            if table not in meta.tables or (column is not None and column not in meta.tables[table].c):
+                raise SchemaDriftError(f"schema drift: the hub store has no {table!r}{f'.{column}' if column else ''}")
+        with self._engine.begin() as conn:
+            summary = _reset_to(conn, meta, boundary)
+            conn.execute(delete(meta.tables[HUB_EVENT_LOG_TABLE]))
+            sequence = meta.tables[WORK_ITEM_SEQUENCE_TABLE]
+            conn.execute(update(sequence).values({NEXT_REF_COLUMN: 1}))
+        return summary
+
+    def _reflected_for_reset(self) -> MetaData:
         meta = self._reflect()
         if not meta.tables:
             raise SchemaDriftError(
                 f"the store has no tables — is it migrated? (run the daemon's `migrate`) — see {GUIDE}"
             )
-        boundary = boundary.for_store(meta.tables.keys())
-        tables = [table for table in meta.sorted_tables if table.name != _MIGRATION_TRACKING_TABLE]
-        kept = [table for table in tables if table.name in boundary.kept_tables]
-        reset_tables = [table for table in tables if table.name not in boundary.kept_tables]
-        deleted = 0
-        with self._engine.begin() as conn:
-            for table in reversed(reset_tables):  # children before parents (FK-safe)
-                deleted += conn.execute(_delete_outside(table, meta, boundary)).rowcount or 0
-        return ResetSummary(rows_deleted=deleted, table_count=len(reset_tables), tables_kept=len(kept))
+        return meta
 
     def query(self, table: str, where: Mapping[str, object] | None = None) -> list[Mapping[str, object]]:
         meta = self._reflect()

@@ -32,6 +32,14 @@ class FixtureEnvironment:
         """Fence an endpoint supplied by a fixture or existing configuration."""
         _validate_origin(url, int(self.variables["BZ_FORGE_PORT"]), "forge")
 
+    def validate_runner_url(self, url: str) -> None:
+        """Fence the runner host's address against the environment's own runner port."""
+        try:
+            port = int(self.variables["BZ_RUNNER_PORT"])
+        except (KeyError, ValueError):
+            raise EnvironmentRefusal("environment has no valid runner port") from None
+        _validate_origin(url, port, "runner")
+
 
 def _validate_origin(url: str, port: int, target: str) -> None:
     try:

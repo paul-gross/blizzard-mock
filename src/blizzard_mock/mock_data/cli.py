@@ -7,7 +7,6 @@ the live store's schema at runtime rather than importing ``blizzard``.
 
 from __future__ import annotations
 
-import importlib
 import random
 import time
 from collections.abc import Callable
@@ -102,7 +101,6 @@ from blizzard_mock.mock_data.domain.runner.usage_seed import compose_usage as co
 from blizzard_mock.mock_data.domain.schema_contract import SchemaDriftError, require_column
 from blizzard_mock.mock_data.domain.seeding import (
     CLEAR_EVERYTHING,
-    HUB_GLOBAL_TABLES,
     ProjectResolutionError,
     RunnerResolutionError,
     SeedIntegrityError,
@@ -111,7 +109,7 @@ from blizzard_mock.mock_data.domain.seeding import (
     hub_reset_boundary,
 )
 from blizzard_mock.mock_data.domain.store_targets import HUB, RUNNER, STORE_TARGETS, store_mismatch_message
-from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore, create_seed_engine
+from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore, create_seed_engine, hub_global_tables
 from blizzard_mock.mock_data.internal.runtime_config import RuntimeConfigError, resolve_db_url, resolve_runner_id
 
 _STORE_CHOICES = click.Choice(["hub", "runner"])
@@ -237,23 +235,6 @@ def _named_tenant() -> str | None:
     ctx = click.get_current_context(silent=True)
     value = ctx.meta.get(_TENANT_META_KEY) if ctx is not None else None
     return str(value) if value is not None else None
-
-
-#: The hub's schema module, read for its declared ``GLOBAL_TABLES`` when installed alongside.
-_HUB_SCHEMA_MODULE = "blizzard.hub.store.schema"
-
-
-def _hub_global_tables() -> frozenset[str]:
-    """The hub's global tables: its schema module's ``GLOBAL_TABLES`` when that module is
-    importable and declares them, else the list this tool keeps in step by hand."""
-    try:
-        schema = importlib.import_module(_HUB_SCHEMA_MODULE)
-    except ImportError:
-        return HUB_GLOBAL_TABLES
-    declared = getattr(schema, "GLOBAL_TABLES", None)
-    if not isinstance(declared, (set, frozenset)):
-        return HUB_GLOBAL_TABLES
-    return frozenset(str(name) for name in cast("frozenset[object]", declared))
 
 
 def _seed_service(url: str, runner: str | None = None) -> SeedService:
@@ -470,17 +451,38 @@ _DIR_HELP = (
 
 
 @cli.command()
-@click.option("--store", "store", type=_STORE_CHOICES, required=True, help="Which store to reset (labels the target).")
+@click.option("--env", "env", default=None, help="Feature environment to reset whole: hub, forge, origins, runner.")
+@click.option("--store", "store", type=_STORE_CHOICES, default=None, help="Which store to reset (labels the target).")
 @click.option("--url", "url", envvar="DATABASE_URL", default=None, help=_URL_HELP)
 @click.option("--dir", "runtime_dir", default=None, help=_DIR_HELP)
-def reset(store: str, url: str | None, runtime_dir: str | None) -> None:
-    """Return a store to a known-clean state — delete its rows, FK-safe.
+@click.pass_context
+def reset(ctx: click.Context, env: str | None, store: str | None, url: str | None, runtime_dir: str | None) -> None:
+    """Return an environment or one store to a known-clean state.
 
-    A hub store with tenants keeps the global tables and each tenant's starting
-    state: its row, counter, settings, default project and urgency, and their
-    change history. Any other store is emptied whole."""
+    --env NAME resets a feature environment to what a fresh `up` gives it, and
+    re-joins its runner: see the fixture spec's Reset. Exits 0 done, 2 refused
+    before any write, 3 done with env-shell records unreconciled, 4 a step failed
+    (rerun to finish).
+
+    --store hub|runner deletes one store's rows, FK-safe. A hub store with
+    tenants keeps the global tables and each tenant's starting state: its row,
+    counter, settings, default project and urgency, and their change history.
+    Any other store is emptied whole."""
+    if (env is None) == (store is None):
+        raise click.UsageError("pass exactly one of --env or --store")
+    if env is not None:
+        given = [
+            flag
+            for name, flag in (("url", "--url"), ("runtime_dir", "--dir"))
+            if ctx.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE
+        ]
+        if given:
+            raise click.UsageError(f"{' and '.join(given)} name a store, which --env resolves itself — drop it")
+        _reset_env(env)
+        return
+    assert store is not None
     service = _seed_service(_resolve_url(store, url, runtime_dir))  # a reset stamps nothing
-    boundary = hub_reset_boundary(_hub_global_tables()) if store == HUB else CLEAR_EVERYTHING
+    boundary = hub_reset_boundary(hub_global_tables()) if store == HUB else CLEAR_EVERYTHING
     try:
         summary = service.reset(boundary)
     except SchemaDriftError as exc:
@@ -489,6 +491,23 @@ def reset(store: str, url: str | None, runtime_dir: str | None) -> None:
     click.echo(
         f"reset {store} store: cleared {summary.rows_deleted} row(s) across {summary.table_count} table(s){kept}"
     )
+
+
+def _reset_env(env: str) -> None:
+    from .internal.env_reset import EnvResetFailure, reset_env
+    from .internal.fixture_application import workspace_root
+
+    try:
+        code = reset_env(env, workspace_root(Path.cwd()))
+    except EnvResetFailure as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise click.exceptions.Exit(exc.code) from None
+    except ValueError as exc:
+        click.echo(f"Error: refused: {exc}", err=True)
+        raise click.exceptions.Exit(2) from None
+    click.echo(f"reset env {env}" + ("; some env-shell records unreconciled" if code == 3 else ""))
+    if code:
+        raise click.exceptions.Exit(code)
 
 
 @cli.group()
@@ -1865,20 +1884,25 @@ def _fixture_run(
     elapsed: Callable[[], float] = time.monotonic,
 ) -> None:
     import json
-    import sqlite3
 
-    from .internal.fixture_application import ApplyFailure, apply_fixtures, check_fixtures, workspace_root
+    from .internal.fixture_application import (
+        FixtureExit,
+        apply_fixtures,
+        check_fixtures,
+        run_fixture_operation,
+        workspace_root,
+    )
 
     started = elapsed()
     try:
-        operation = apply_fixtures if apply else check_fixtures
-        plan = operation(paths, env, workspace_root(Path.cwd()), prefix)
-    except ApplyFailure as exc:
+        workspace = workspace_root(Path.cwd())
+        plan = run_fixture_operation(apply_fixtures if apply else check_fixtures, paths, env, workspace, prefix)
+    except FixtureExit as exc:
+        if exc.code != 4:
+            raise click.UsageError(str(exc)) from None
         click.echo(f"Error: {exc}", err=True)
         raise click.exceptions.Exit(4) from None
-    except sqlite3.Error:
-        raise click.UsageError("cannot read fixture ledger") from None
-    except (ValueError, OSError) as exc:
+    except ValueError as exc:
         raise click.UsageError(str(exc)) from None
     created: dict[str, int] = {}
     unchanged: dict[str, int] = {}

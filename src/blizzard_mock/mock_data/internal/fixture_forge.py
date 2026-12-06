@@ -65,6 +65,18 @@ class FixtureForge:
         if response.status_code != 201:
             raise ForgeRefusal(f"forge seed failed (HTTP {response.status_code})")
 
+    def probe(self) -> None:
+        """Refuse unless the forge answers its liveness route; changes nothing."""
+        response = self._request("GET", "/healthz")
+        if response.status_code != 200:
+            raise ForgeRefusal(f"forge liveness failed (HTTP {response.status_code})")
+
+    def reset(self) -> None:
+        """Empty the forge's issue, pull request, and seed state, and its numbering; writes no git."""
+        response = self._request("POST", "/_seed/reset")
+        if response.status_code != 204:
+            raise ForgeRefusal(f"forge reset failed (HTTP {response.status_code})")
+
     def _request(self, method: str, path: str, *, json: dict[str, object] | None = None) -> httpx.Response:
         try:
             with httpx.Client(base_url=self._origin, trust_env=False, follow_redirects=False) as client:

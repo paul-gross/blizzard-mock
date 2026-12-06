@@ -21,6 +21,11 @@ def read_ledger(hub_runtime: Path) -> dict[tuple[str, str, str], LedgerEntry]:
     return {(entry.kind, entry.key, entry.store): entry for entry in entries}
 
 
+def delete_ledger(hub_runtime: Path) -> None:
+    """Delete the ledger file; an absent ledger is already deleted."""
+    (hub_runtime / "fixtures" / "ledger.db").unlink(missing_ok=True)
+
+
 def acknowledge(hub_runtime: Path, kind: str, key: str, created_at: str, store: str = "hub", *, minted_id: str) -> None:
     """Record one confirmed effect, in a transaction separate from the remote call."""
     record_entries(hub_runtime, [LedgerEntry(kind, key, store, minted_id, None, "done", created_at)])

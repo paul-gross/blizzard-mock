@@ -432,6 +432,31 @@ class ApplyFailure(RuntimeError):
     """A remote effect or its durable acknowledgement failed."""
 
 
+class FixtureExit(Exception):
+    """A fixture operation's failure as its exit code: 2 refused before any write, 4 failed after writes began."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+FixtureOperation = Callable[[Sequence[Path], str, Path, str], ApplicationPlan]
+
+
+def run_fixture_operation(
+    operation: FixtureOperation, paths: Sequence[Path], env: str, workspace: Path, prefix: str = ""
+) -> ApplicationPlan:
+    """Run a check or an apply, mapping each failure it raises to :class:`FixtureExit`."""
+    try:
+        return operation(paths, env, workspace, prefix)
+    except ApplyFailure as exc:
+        raise FixtureExit(4, str(exc)) from None
+    except sqlite3.Error:
+        raise FixtureExit(2, "cannot read fixture ledger") from None
+    except (ValueError, OSError) as exc:
+        raise FixtureExit(2, str(exc)) from None
+
+
 def apply_fixtures(
     paths: Sequence[Path],
     env: str,

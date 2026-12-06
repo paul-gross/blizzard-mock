@@ -13,9 +13,11 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from sqlalchemy import MetaData, create_engine, select
+from sqlalchemy import MetaData, create_engine, select, text
 
 from blizzard_mock.mock_data.cli import cli
+from blizzard_mock.mock_data.domain.seeding import hub_reset_boundary
+from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore, create_seed_engine, hub_global_tables
 
 #: Reads the sibling ``blizzard`` checkout's built hub binary; CI's sibling-less job deselects it.
 pytestmark = pytest.mark.needs_blizzard
@@ -69,3 +71,26 @@ def test_reset_keeps_every_row_a_fresh_hub_init_wrote(tmp_path: Path) -> None:
 
     seeded = CliRunner().invoke(cli, ["scenario", "board", "--url", url, "--seed", "1"])
     assert seeded.exit_code == 0, seeded.output
+
+
+def test_env_reset_keeps_a_fresh_init_less_its_event_log_and_restarts_every_sequence(tmp_path: Path) -> None:
+    """``reset_hub_env`` finds ``hub_event_log`` and ``work_item_sequence.next_ref`` on the real schema."""
+    url = _real_hub_store(tmp_path)
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO work_item_sequence (tenant_id, source, next_ref) SELECT tenant_id, 'hub', 7 FROM tenants")
+        )
+    before = _rows_by_table(url)
+    assert before["hub_event_log"], "a fresh init logs a hub event — an empty log would prove nothing"
+
+    ReflectedStore(create_seed_engine(url)).reset_hub_env(hub_reset_boundary(hub_global_tables()))
+
+    after = _rows_by_table(url)
+    assert not after["hub_event_log"]
+    with engine.connect() as conn:
+        assert list(conn.execute(text("SELECT DISTINCT next_ref FROM work_item_sequence")).scalars()) == [1]
+    untouched = {"hub_event_log", "work_item_sequence"}
+    assert {t: rows for t, rows in after.items() if t not in untouched} == {
+        t: rows for t, rows in before.items() if t not in untouched
+    }
