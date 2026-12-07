@@ -349,6 +349,7 @@ before.
   failure; check writes nothing, and an unchanged apply is a store and ledger no-op.
   Backlog fixtures write labels, issues, and threads to the forge in batches, and
   hub items one request each, with pending-row recovery after an interruption.
+  An activity fixture's `runner: self` also writes the env runner's store and session files.
   See the checkout's [fixture guide](../../../fixtures/guide.md) for usage and limits.
 
 ## Design
@@ -393,7 +394,10 @@ before.
   an older store leaves them `NULL`, for the tightening revision to stamp. Each
   `outbound_buffer`/`transcript_outbound_buffer` row of a store carrying
   `outbox_counters` takes its `seq` from that runner's lane (`outbound`/`transcript`),
-  advancing the counter in the same transaction, so no issued `seq` is reused. A hub store's
+  advancing the counter in the same transaction, so no issued `seq` is reused. Each row of a sequenced fact table
+  (`leases`, `env_bindings`, `binding_releases`, `pause_parks`, `pause_park_resumes`, `requeues`) of a store carrying
+  `fact_counters` takes its `seq` from that runner's counter, reserved once per write in the same transaction. A hub
+  store's
   `runner_id` columns are never stamped. Because all of these are conditional on the column, the same
   composers seed a store from before tenancy or projects and one after them unchanged.
 - **Referential integrity is enforced, not just column shape**: the drift guard above

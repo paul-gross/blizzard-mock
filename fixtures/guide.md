@@ -206,10 +206,40 @@ facts; a difference is unreconciled under its field path and nothing is written 
 its declared state onto it only while the chunk is as the hub minted it.
 
 Not yet applied, refused with exit 2 naming the field: pull requests, `git_commit` artifacts, bounces, `delivering` and
-`bounce-cap`; `runner: self`, `transcript` and `takeover`; a chunk's `usage` and the fixture's `events` and `generate`.
+`bounce-cap`; a chunk's `usage` and the fixture's `events` and `generate`.
 
-The env's own runner claims an applied `ready` chunk unless the chunk is `paused` or sits in a tenant that runner does
-not serve. Apply activity into a separate `--tenant` to keep chunks as declared.
+The env's own runner claims an applied `ready` chunk unless the chunk is `paused`, sits in a tenant that runner does
+not serve, or the apply names `self`. Otherwise apply activity into a separate `--tenant` to keep chunks as declared.
+
+### The env's own runner
+
+`runner: self` names the runner in `$BZ_RUNNER_RUNTIME`'s host file; `transcript` and `takeover` are accepted on its
+chunks only. It is refused at the chunk's line, before any write, when the env has no host file, runner id or runner
+store; when the runner has not registered with the target tenant (a tenant the apply would create included) or does not
+serve the chunk's project; when the host file binds that project no workspace; when a chunk with a `transcript` or
+`takeover` has no visit at a runner node; and, for a `transcript`, when `transcripts_root` is blank or outside
+`$BLIZZARD_MOCK_SCRATCH_ROOT/<env>/`. `takeover.by` must resolve to a person.
+
+An apply that names `self` and has something to write first engages the runner's local pause, before any other write.
+The pause stays engaged. Lifting it lets the runner act on the mirrored chunks and claim the ready ones.
+
+After the hub rows, each `self` chunk with a visit at a runner node is mirrored into the runner store as one lease at
+its newest such visit, with a session id and an env binding on an environment no workspace declares:
+
+| Status | Lease | Beside it | Env binding |
+| --- | --- | --- | --- |
+| `waiting_on_human`, questions | open | an ask and park per open question | held |
+| `waiting_on_human`, decision | closed `parked` | | held |
+| `needs_human` | closed `escalated` | the declared takeover, open | held |
+| `running`, `paused` | open, with no process | an open pause park | held |
+| `done` | closed `transitioned` | | released |
+| `stopped`, `ready`, `not_ready` | closed `released` | | released |
+
+A `transcript` is one session file under `transcripts_root`, which the runner panel reads, named by a
+`transcript_segments` row; a `finalized` one is closed. A held mirror that differs is unreconciled under
+`transcript.finalized`, `transcript`, `takeover` or `takeover.at`, and nothing is written for that chunk. A mirror or
+session file the env has lost is written again while the chunk's hub side matches. The ledger holds each mirror as a
+`runner` row naming its lease.
 
 ## Write and validate
 
