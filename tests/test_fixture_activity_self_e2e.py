@@ -35,7 +35,7 @@ issues:
     f"  - {{key: w{n}, repo: toy-api, title: 'Work {n}', body: B, author: dana"
     f"{', state: closed, state_reason: completed' if n == 6 else ''}"
     f"{', state: closed, state_reason: not_planned' if n == 7 else ''}}}\n"
-    for n in range(1, 20)
+    for n in range(1, 22)
 )
 
 ACTIVITY = f"""\
@@ -68,6 +68,21 @@ chunks:
     runner: self
     history: [{{node: build, at: -2d}}, {{node: signoff, at: -2d+40m}}, {{node: deliver, at: -2d+1h}}]
   - {{key: stp, work: [w7], status: stopped, node: build, runner: self, stopped: {{at: -4d, by: dana}}}}
+  - key: ship
+    work: [w20]
+    status: delivering
+    node: deliver
+    runner: self
+    history: [{{node: build, choice: built, at: -50m}}, {{node: signoff, choice: approve, at: -40m}}]
+    pull_requests: [{{repo: toy-api, branch: fixture/ship, state: open}}]
+  - key: bnc
+    work: [w21]
+    status: waiting_on_human
+    node: build
+    runner: self
+    history: [{{node: build, at: -5h}}, {{node: signoff, at: -4h}}, {{node: deliver, at: -3h, choice: conflict}}]
+    bounces: [{{cause: conflict, at: -2h50m}}]
+    questions: [{{text: 'Rebase or merge?', options: [rebase, merge], at: -5m}}]
 """
 
 EXPECTED = {
@@ -78,6 +93,8 @@ EXPECTED = {
     "toy-api#5": "waiting_on_human",
     "toy-api#6": "done",
     "toy-api#7": "stopped",
+    "toy-api#20": "delivering",
+    "toy-api#21": "waiting_on_human",
 }
 
 
@@ -179,7 +196,7 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
     host_url, runner_url = start_runner(target)
     tick(runner_url)
     applied = report(command(target, "apply", directory))
-    assert applied["created"]["chunk"] == 7 and applied["unreconciled"] == []
+    assert applied["created"]["chunk"] == 9 and applied["unreconciled"] == []
     before = (
         runner_store(target, "SELECT lease_id, reason FROM lease_closures"),
         runner_store(target, "SELECT chunk_id, environment_id FROM binding_releases"),
@@ -195,11 +212,12 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
     assert runner["locally_paused"] is True, runner
     ids = chunk_ids(target)
     claimed = {row[0] for row in runner_store(target, "SELECT chunk_id FROM leases")}
-    assert ids["toy-api#1"] not in claimed and len(claimed) == 6
+    assert ids["toy-api#1"] not in claimed and len(claimed) == 8
+    assert ids["toy-api#20"] not in {chunk for chunk, _ in before[1]}
     dashboard = runner_read(runner_url, "/api/dashboard")
-    assert [(ask["chunk_id"], ask["question"]) for ask in dashboard["asks"]["items"]] == [
-        (ids["toy-api#2"], "Which way?")
-    ]
+    assert sorted((ask["chunk_id"], ask["question"]) for ask in dashboard["asks"]["items"]) == sorted(
+        [(ids["toy-api#2"], "Which way?"), (ids["toy-api#21"], "Rebase or merge?")]
+    )
     assert [(item["chunk_id"], item["cause"]) for item in dashboard["escalations"]["items"]] == [
         (ids["toy-api#3"], "retries-exhausted")
     ]

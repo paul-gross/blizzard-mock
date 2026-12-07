@@ -37,6 +37,7 @@ from ..fillers.transcript import ExpandedTranscript
 from ..graph_structure import GraphNode, GraphStructure
 from ..models import (
     Chunk,
+    Delivering,
     Done,
     NeedsHuman,
     Paused,
@@ -47,6 +48,7 @@ from ..models import (
 )
 from ..persistence import LedgerEntry
 from ..time import is_relative, resolve_fixture_instant
+from .delivery import place_bounces
 from .timeline import HUB, Timeline, Visit, build_timeline, claimed_shape
 
 #: The reserved runner key naming the env's own runner.
@@ -319,6 +321,8 @@ def compose_mirror(source: MirrorSource) -> Mirror | None:
     """The rows and session file of one chunk's mirror, ``None`` for a chunk with no visit at a runner node."""
     chunk, chunk_id = source.chunk, source.chunk_id
     timeline = build_timeline(claimed_shape(chunk, source.graph), source.graph, source.anchor, None)
+    # The hub's rows take their epochs after bounce placement; a lease at any other epoch is superseded.
+    timeline, _ = place_bounces(chunk, source.graph, timeline)
     visit = mirrored_visit(timeline)
     if visit is None:
         return None
@@ -396,6 +400,9 @@ def compose_mirror(source: MirrorSource) -> Mirror | None:
     elif isinstance(chunk, Running | Paused):
         # With no worker to reap, only a pause park keeps the open lease through a tick.
         rows.append(compose_pause_park(lease_id=lease.lease_id, chunk_id=chunk_id, parked_at=entered))
+    elif isinstance(chunk, Delivering):
+        # The runner keeps the binding while the hub delivers, to re-enter a node the delivery sends the chunk back to.
+        rows.append(close(TRANSITIONED, visit.exit.at if visit.exit is not None else entered))
     elif isinstance(chunk, Done):
         release(TRANSITIONED, visit.exit.at if visit.exit is not None else entered)
     elif isinstance(chunk, Stopped):

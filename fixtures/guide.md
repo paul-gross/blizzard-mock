@@ -232,7 +232,7 @@ having left its runner lease; and, for a `transcript`, when `transcripts_root` i
 
 An apply that names `self` and has something to write first engages the runner's local pause, before any other write,
 and queues the report that tells the hub. The pause stays engaged. Lifting it lets the runner act on the mirrored chunks
-and claim the ready ones.
+and claim the ready ones; a mirrored chunk's working directory does not exist, so a spawn for it fails.
 
 After the hub rows, each `self` chunk with a visit at a runner node is mirrored into the runner store as one lease at
 its newest such visit, with a session id and an env binding on an environment no workspace declares:
@@ -243,6 +243,7 @@ its newest such visit, with a session id and an env binding on an environment no
 | `waiting_on_human`, decision    | closed `parked`       |                                   | held        |
 | `needs_human`                   | closed `escalated`    | the declared takeover, open       | held        |
 | `running`, `paused`             | open, with no process | an open pause park                | held        |
+| `delivering`                    | closed `transitioned` |                                   | held        |
 | `done`                          | closed `transitioned` |                                   | released    |
 | `stopped`, `ready`, `not_ready` | closed `released`     |                                   | released    |
 

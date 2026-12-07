@@ -45,7 +45,7 @@ from blizzard_mock.mock_data.domain.fixture.application import (
     validate_application,
 )
 from blizzard_mock.mock_data.domain.fixture.graph_structure import GraphStructure
-from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry, ReadFixtureStore
+from blizzard_mock.mock_data.domain.fixture.persistence import ForgePull, LedgerEntry, ReadFixtureStore
 from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord, TenantSelection
 from blizzard_mock.mock_data.domain.runner.env_binding_seed import compose_env_binding
 from blizzard_mock.mock_data.domain.schema_contract import SchemaDriftError
@@ -60,6 +60,7 @@ from blizzard_mock.mock_data.internal.fixture_self_runner import (
 from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore
 from tests.support.runner_store import RUNNER, keep_settings, runner_store, table_rows
 from tests.test_fixture_activity import NOW, Reader, document, fixture, line_of, world
+from tests.test_fixture_activity_delivery import DELIVERY
 from tests.test_fixture_activity_records import GRAPH, inputs
 
 CREATED = NOW.isoformat()
@@ -71,6 +72,16 @@ TRANSCRIPT = "transcript: {generate: {turns: 4, tool_use: 1.0}, then: [{role: as
 ESCALATED = "status: needs_human, node: build, runner: self, escalation: {cause: spend-cap, at: -1h}"
 ASKING = "status: waiting_on_human, node: build, runner: self, questions: [{text: 'Which?', options: [a, b]}]"
 RUNNING = "status: running, node: build, runner: self"
+DELIVERING = (
+    "status: delivering, node: deliver, runner: self, history: [{node: build, at: -3h}, {node: signoff, at: -2h}], "
+    "pull_requests: [{repo: r, branch: feat, state: open}]"
+)
+BOUNCED = (
+    "node: build, runner: self, history: [{node: build, at: -5h}, {node: signoff, at: -4h}, "
+    "{node: deliver, at: -3h, choice: conflict}], "
+    "bounces: [{cause: conflict, at: -2h50m}]"
+)
+TWICE_BOUNCED = BOUNCED.replace("at: -2h50m}]", "at: -2h50m}, {cause: conflict, at: -2h40m}]")
 
 
 def self_world(**changes: Any) -> Any:
@@ -91,7 +102,9 @@ def mirrors(planned: ApplicationPlan, ledger: Mapping[Any, LedgerEntry] | None =
     state = inputs()
     count = len(planned.intentions)
     ids = {**state.identities, **{("chunk", f"c{n}"): f"ch_c{n}" for n in range(1, count + 1)}}
-    state = replace(state, identities=ids, token_hashes={("chunk", f"c{n}"): "h" for n in range(1, count + 1)})
+    hashes = {("chunk", f"c{n}"): "h" for n in range(1, count + 1)}
+    pulls = {f"c{n}/o/r": ForgePull(n, "head") for n in range(1, count + 1)}
+    state = replace(state, identities=ids, token_hashes=hashes, pulls=pulls)
     hub = ActivityRecords().compose(planned.intentions, ledger or {}, state)
     return compose_mirrors(
         planned.intentions,
@@ -244,12 +257,13 @@ def test_the_brake_is_reported_to_the_hub_in_the_same_write() -> None:
             True,
             set[str](),
         ),
+        (DELIVERING, "transitioned", False, set[str]()),
         ("status: ready, node: build, runner: self", "released", True, set[str]()),
         ("status: not_ready, node: build, runner: self", "released", True, set[str]()),
     ],
 )
 def test_each_status_leaves_its_dormant_shape(body: str, closure: str | None, released: bool, parks: set[str]) -> None:
-    batch = mirrors(plan(chunks(body)))
+    batch = mirrors(plan(chunks(body), **DELIVERY))
     tables = {row.table for row in batch.rows}
     assert {row["reason"] for row in of(batch, "lease_closures")} == ({closure} if closure else set())
     assert ("binding_releases" in tables) is released
@@ -283,6 +297,23 @@ def test_a_lease_is_at_the_newest_runner_visit_and_an_open_ask_keeps_the_hubs_qu
     assert ask["question_id"] == asked["question_id"]
     [route] = [row.values for row in hub.rows if row.table == "route_created"]
     assert (route["runner_id"], route["workspace_id"]) == (RUNNER, "workspace-local")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"status: running, {BOUNCED}",
+        f"status: waiting_on_human, {BOUNCED}, questions: [{{text: 'Which?'}}]",
+        f"status: needs_human, {BOUNCED}, escalation: {{cause: spend-cap, at: -1h}}",
+        f"status: running, {TWICE_BOUNCED}",
+    ],
+)
+def test_a_bounced_chunks_lease_is_at_the_epoch_the_hub_holds_it_at(body: str) -> None:
+    planned = plan(chunks(body))
+    state = replace(inputs(), token_hashes={("chunk", "c1"): "h"}, identities={("chunk", "c1"): "ch_c1"})
+    hub = ActivityRecords().compose(planned.intentions, {}, state)
+    [lease] = of(mirrors(planned), "leases")
+    assert lease["epoch"] == max(cast(int, row.values["epoch"]) for row in hub.rows if row.table == "lease_facts")
 
 
 def test_an_escalation_closes_with_its_cause_under_the_declared_takeover_and_a_final_transcript() -> None:
