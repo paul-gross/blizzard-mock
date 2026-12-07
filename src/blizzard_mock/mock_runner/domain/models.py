@@ -55,7 +55,7 @@ class PeekMatchedBody(BaseModel):
 
 
 class ClaimBody(BaseModel):
-    """POST /_drive/claim — claim a chunk (its environments are cosmetic for the mock)."""
+    """POST /_drive/claim — claim a chunk using the supplied environment identities."""
 
     chunk_id: str
     environment_ids: list[str] = Field(default_factory=lambda: ["e1"])
@@ -69,6 +69,17 @@ class ClaimNextBody(BaseModel):
 
     environment_ids: list[str] = Field(default_factory=lambda: ["e1"])
     strict: bool = False
+
+
+class ReleaseIncompleteBindingBody(BaseModel):
+    chunk_id: str
+    epoch: int
+    route_token: str
+    route_id: str
+    workspace_id: str
+    environment_ids: list[str]
+    local_environment_ids: list[str]
+    local_workspace_ids: list[str | None]
 
 
 class CompleteBody(BaseModel):

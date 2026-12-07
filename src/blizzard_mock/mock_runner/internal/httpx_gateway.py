@@ -119,6 +119,9 @@ class HttpxHubGateway:
     def submit_completion(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return self._post(f"{_API}/chunks/{chunk_id}/completions", body)
 
+    def release_incomplete_binding(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        return self._post(f"{_API}/chunks/{chunk_id}/release-incomplete-binding", body)
+
     def get_chunk(self, chunk_id: str) -> tuple[int, dict[str, Any]]:
         return self._get(f"{_API}/chunks/{chunk_id}")
 

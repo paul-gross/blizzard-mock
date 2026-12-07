@@ -450,6 +450,7 @@ class ChunkSpec(BaseModel):
     #: The id of the project the chunk belongs to — the first tenant's ``default`` project when omitted.
     project_id: str | None = None
     graph_id: str = "gr_mock"
+    environments_wanted: int = Field(default=1, ge=1, strict=True)
     #: The pinned graph's name the envelope reports; ``None`` models a hub that omits it.
     graph_name: str | None = None
     # Both default to express no preference, pinned by
@@ -501,6 +502,7 @@ class ChunkState(BaseModel):
     #: The project the chunk belongs to, by id — a runner is offered and may claim it only while serving it.
     project_id: str = FIRST_PROJECT_ID
     graph_id: str
+    environments_wanted: int = Field(default=1, ge=1, strict=True)
     graph_name: str | None = None
     default_model: list[str] = Field(default_factory=list[str])
     default_effort: str | None = None
@@ -527,6 +529,7 @@ class ChunkState(BaseModel):
     latest_epoch: int = 0
     claimed: bool = False
     route_runner_id: str | None = None
+    route_id: str | None = None
     route_workspace_id: str | None = None
     route_environment_ids: list[str] = Field(default_factory=list[str])
     #: How many times the live route's capability token has been re-keyed,
@@ -591,11 +594,17 @@ class ChunkState(BaseModel):
     def release(self, *, runner_id: str, epoch: int, reason: str) -> int:
         """Give the route back, leaving the node where it is, and record the write; returns its id."""
         self.refuse_release(runner_id=runner_id, epoch=epoch)
+        return self.release_held_route(runner_id=runner_id, epoch=epoch, reason=reason)
+
+    def release_held_route(self, *, runner_id: str, epoch: int, reason: str) -> int:
+        """Record a release after the caller's operation has validated the live route."""
         self.claimed = False
         self.route_runner_id = None
+        self.route_id = None
         self.route_workspace_id = None
         self.route_environment_ids = []
-        self.status = ChunkStatus.READY
+        if self.status is ChunkStatus.RUNNING:
+            self.status = ChunkStatus.READY
         self.releases.append(ReleaseRecord(runner_id=runner_id, epoch=epoch, reason=reason))
         return len(self.releases)
 

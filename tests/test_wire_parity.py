@@ -490,6 +490,7 @@ _MIRRORED_BODIES: dict[str, tuple[str, frozenset[str]]] = {
     "HostReportBody": ("HostReportRequest", frozenset()),
     "HostRunnerAddBody": ("HostRunnerAddRequest", frozenset()),
     "HostWorkspaceBody": ("HostWorkspace", frozenset()),
+    "IncompleteBindingReleaseBody": ("IncompleteBindingReleaseRequest", frozenset()),
     "QueuePeekBody": ("QueuePeekRequest", frozenset()),
     "RunnerAddBody": ("RunnerAddRequest", frozenset()),
     "RunnerBindingBody": ("RunnerBinding", frozenset()),
@@ -634,11 +635,17 @@ def test_claim_denial_reasons_match_the_real_vocabulary() -> None:
     real = _enum_values(_sibling(_CLAIM_DENIALS_SOURCE), "ClaimDenialReason")
     # The mock never denies a claim on binding.
     omitted = {"binding"}
-    mirrored = {hub_service.CLAIM_DENIED_CAPABILITY, hub_service.CLAIM_DENIED_PROJECT, hub_service.CLAIM_DENIED_TARGETS}
+    mirrored = {
+        hub_service.CLAIM_DENIED_CAPABILITY,
+        hub_service.CLAIM_DENIED_PROJECT,
+        hub_service.CLAIM_DENIED_TARGETS,
+        hub_service.CLAIM_DENIED_ENVIRONMENT,
+    }
     assert mirrored | omitted == set(real.values()), "claim denial vocabulary differs"
     assert real["CAPABILITY"] == hub_service.CLAIM_DENIED_CAPABILITY
     assert real["PROJECT"] == hub_service.CLAIM_DENIED_PROJECT
     assert real["TARGETS"] == hub_service.CLAIM_DENIED_TARGETS
+    assert real["ENVIRONMENT"] == hub_service.CLAIM_DENIED_ENVIRONMENT
 
 
 @needs_blizzard

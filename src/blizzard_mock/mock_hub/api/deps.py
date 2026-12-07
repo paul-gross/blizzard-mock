@@ -244,6 +244,16 @@ class ReleaseBody(BaseModel):
     reason: str
 
 
+class IncompleteBindingReleaseBody(MirroredWireBody):
+    epoch: int
+    route_token: str
+    route_id: str
+    workspace_id: str
+    environment_ids: list[str]
+    local_environment_ids: list[str]
+    local_workspace_ids: list[str | None]
+
+
 class DecisionBody(BaseModel):
     from_node_id: str
     epoch: int

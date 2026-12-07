@@ -30,6 +30,7 @@ from blizzard_mock.mock_runner.domain.models import (
     PollAnswerBody,
     PushTranscriptBody,
     RegisterBody,
+    ReleaseIncompleteBindingBody,
     ReportEventBody,
     ReportExternalUsageBody,
     ReportExternalUsageMissBody,
@@ -103,6 +104,13 @@ def drive_claim_next(
     body: ClaimNextBody, service: Annotated[MockRunnerService, Depends(get_service)]
 ) -> dict[str, Any]:
     return service.claim_next(body.environment_ids, strict=body.strict)
+
+
+@drive_router.post("/release-incomplete-binding")
+def drive_release_incomplete_binding(
+    body: ReleaseIncompleteBindingBody, service: Annotated[MockRunnerService, Depends(get_service)]
+) -> dict[str, Any]:
+    return service.release_incomplete_binding(body.chunk_id, body.model_dump(exclude={"chunk_id"}))
 
 
 @drive_router.post("/complete")
