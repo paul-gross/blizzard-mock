@@ -255,7 +255,7 @@ def _claim(client: TestClient, body: dict[str, object]) -> httpx.Response:
     runner_id = body["runner_id"]
     assert isinstance(runner_id, str)
     register_runner(client.service, runner_id)
-    return client.post("/api/fleet/routes", json=body)
+    return client.post("/api/fleet/routes", json={"environment_ids": ["e1"], **body})
 
 
 def _claim_and_fence(client: TestClient, chunk_id: str, *, epoch: int = 1) -> None:

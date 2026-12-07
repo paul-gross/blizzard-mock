@@ -451,6 +451,8 @@ class ChunkSpec(BaseModel):
     project_id: str | None = None
     graph_id: str = "gr_mock"
     environments_wanted: int = Field(default=1, ge=1, strict=True)
+    #: Model an unresolved decision on the current visit independently of derived status.
+    current_visit_open_decision: bool = False
     #: The pinned graph's name the envelope reports; ``None`` models a hub that omits it.
     graph_name: str | None = None
     # Both default to express no preference, pinned by
@@ -503,6 +505,7 @@ class ChunkState(BaseModel):
     project_id: str = FIRST_PROJECT_ID
     graph_id: str
     environments_wanted: int = Field(default=1, ge=1, strict=True)
+    current_visit_open_decision: bool = False
     graph_name: str | None = None
     default_model: list[str] = Field(default_factory=list[str])
     default_effort: str | None = None

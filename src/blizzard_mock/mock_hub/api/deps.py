@@ -8,7 +8,7 @@ field-for-field including required-ness."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StringConstraints
@@ -245,6 +245,7 @@ class ReleaseBody(BaseModel):
 
 
 class IncompleteBindingReleaseBody(MirroredWireBody):
+    kind: Literal["incomplete-binding"] = "incomplete-binding"
     epoch: int
     route_token: str
     route_id: str
@@ -252,6 +253,14 @@ class IncompleteBindingReleaseBody(MirroredWireBody):
     environment_ids: list[str]
     local_environment_ids: list[str]
     local_workspace_ids: list[str | None]
+
+
+class ActiveDormantReleaseBody(MirroredWireBody):
+    kind: Literal["active-dormant"]
+    epoch: int
+    route_id: str
+    workspace_id: str
+    environment_ids: list[str]
 
 
 class DecisionBody(BaseModel):

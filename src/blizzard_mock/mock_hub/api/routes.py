@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from blizzard_mock.mock_hub.api.deps import (
+    ActiveDormantReleaseBody,
     ArtifactCheckBody,
     CompletionBody,
     DecisionBody,
@@ -469,14 +470,16 @@ def release_chunk(
 @fleet_router.post("/chunks/{chunk_id}/release-incomplete-binding")
 def release_incomplete_binding(
     chunk_id: str,
-    body: IncompleteBindingReleaseBody,
+    body: IncompleteBindingReleaseBody | ActiveDormantReleaseBody,
     runner_id: Principal,
     request: Request,
     service: Annotated[MockHubService, Depends(get_service)],
 ) -> object:
     try:
         service.refuse_foreign_runner_chunk(chunk_id, runner_id=runner_id)
-        return service.release_incomplete_binding(chunk_id, runner_id=runner_id, **body.model_dump())
+        if isinstance(body, ActiveDormantReleaseBody):
+            return service.release_active_dormant(chunk_id, runner_id=runner_id, **body.model_dump(exclude={"kind"}))
+        return service.release_incomplete_binding(chunk_id, runner_id=runner_id, **body.model_dump(exclude={"kind"}))
     except ChunkNotFound as exc:
         return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
     except ReleaseNotHolder as exc:

@@ -8,7 +8,7 @@ the driver which chunk to claim and which choice to complete with.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -78,6 +78,7 @@ class RecoveryRekeyBody(BaseModel):
 
 class ReleaseIncompleteBindingBody(BaseModel):
     chunk_id: str
+    kind: Literal["incomplete-binding"] = "incomplete-binding"
     epoch: int
     route_token: str
     route_id: str
@@ -85,6 +86,15 @@ class ReleaseIncompleteBindingBody(BaseModel):
     environment_ids: list[str]
     local_environment_ids: list[str]
     local_workspace_ids: list[str | None]
+
+
+class ReleaseActiveDormantBody(BaseModel):
+    chunk_id: str
+    kind: Literal["active-dormant"]
+    epoch: int
+    route_id: str
+    workspace_id: str
+    environment_ids: list[str]
 
 
 class CompleteBody(BaseModel):

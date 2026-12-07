@@ -122,7 +122,7 @@ class HttpxHubGateway:
     def release_incomplete_binding(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return self._post(f"{_API}/chunks/{chunk_id}/release-incomplete-binding", body)
 
-    def rekey_for_recovery(self, chunk_id: str, route_id: str) -> tuple[int, dict[str, Any]]:
+    def rekey_for_recovery(self, *, chunk_id: str, route_id: str) -> tuple[int, dict[str, Any]]:
         return self._post(f"{_API}/chunks/{chunk_id}/route-token/recovery", {}, params={"route_id": route_id})
 
     def get_chunk(self, chunk_id: str) -> tuple[int, dict[str, Any]]:

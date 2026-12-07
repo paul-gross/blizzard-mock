@@ -31,6 +31,7 @@ from blizzard_mock.mock_runner.domain.models import (
     PushTranscriptBody,
     RecoveryRekeyBody,
     RegisterBody,
+    ReleaseActiveDormantBody,
     ReleaseIncompleteBindingBody,
     ReportEventBody,
     ReportExternalUsageBody,
@@ -109,7 +110,8 @@ def drive_claim_next(
 
 @drive_router.post("/release-incomplete-binding")
 def drive_release_incomplete_binding(
-    body: ReleaseIncompleteBindingBody, service: Annotated[MockRunnerService, Depends(get_service)]
+    body: ReleaseIncompleteBindingBody | ReleaseActiveDormantBody,
+    service: Annotated[MockRunnerService, Depends(get_service)],
 ) -> dict[str, Any]:
     return service.release_incomplete_binding(body.chunk_id, body.model_dump(exclude={"chunk_id"}))
 
@@ -118,7 +120,7 @@ def drive_release_incomplete_binding(
 def drive_rekey_for_recovery(
     body: RecoveryRekeyBody, service: Annotated[MockRunnerService, Depends(get_service)]
 ) -> dict[str, Any]:
-    return service.rekey_for_recovery(body.chunk_id, body.route_id)
+    return service.rekey_for_recovery(chunk_id=body.chunk_id, route_id=body.route_id)
 
 
 @drive_router.post("/complete")

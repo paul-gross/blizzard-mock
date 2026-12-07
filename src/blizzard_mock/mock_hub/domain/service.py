@@ -583,6 +583,7 @@ class MockHubService:
             project_id=project_id,
             graph_id=spec.graph_id,
             environments_wanted=spec.environments_wanted,
+            current_visit_open_decision=spec.current_visit_open_decision,
             graph_name=spec.graph_name,
             default_model=list(spec.default_model),
             default_effort=spec.default_effort,
@@ -917,6 +918,37 @@ class MockHubService:
         ):
             raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="binding observation changed")
         released_id = chunk.release_held_route(runner_id=runner_id, epoch=epoch, reason="incomplete-binding")
+        chunk.live_route_token = None
+        self._state.put_chunk(chunk)
+        return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
+
+    def release_active_dormant(
+        self,
+        chunk_id: str,
+        *,
+        runner_id: str,
+        epoch: int,
+        route_id: str,
+        workspace_id: str,
+        environment_ids: list[str],
+    ) -> ReleaseResponse:
+        chunk = self._require(chunk_id)
+        if not chunk.claimed or chunk.route_runner_id != runner_id:
+            raise ReleaseNotHolder(chunk_id=chunk_id, runner_id=runner_id, detail="route not held")
+        if (
+            epoch != chunk.latest_epoch
+            or chunk.route_id != route_id
+            or chunk.route_workspace_id != workspace_id
+            or set(chunk.route_environment_ids) != set(environment_ids)
+        ):
+            raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="binding observation changed")
+        if (
+            chunk.status is not ChunkStatus.RUNNING
+            or chunk.status_before_pause is not None
+            or chunk.current_visit_open_decision
+        ):
+            raise ReleaseRefused(chunk_id=chunk_id, reason="not-running", detail="recovery refused")
+        released_id = chunk.release_held_route(runner_id=runner_id, epoch=epoch, reason="active-dormant")
         chunk.live_route_token = None
         self._state.put_chunk(chunk)
         return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
@@ -1585,6 +1617,7 @@ class MockHubService:
         incoherent = self._incoherent_attempt(chunk, from_node_id=from_node_id, epoch=epoch)
         if incoherent is not None:
             return self._fail(chunk, incoherent)
+        chunk.current_visit_open_decision = True
         chunk.status = ChunkStatus.NEEDS_HUMAN
         self._state.put_chunk(chunk)
         return ApplyResponse(outcome=ApplyOutcome.PARKED_AT_GATE, detail="parked at gate")
@@ -2588,12 +2621,14 @@ class MockHubService:
 
     def _advance(self, chunk: ChunkState, target: str) -> ApplyResponse:
         if target == TERMINAL:
+            chunk.current_visit_open_decision = False
             chunk.status = ChunkStatus.DONE
             chunk.current_node_id = TERMINAL
             return ApplyResponse(outcome=ApplyOutcome.DONE, detail="reached terminal")
         node = chunk.node(target)
         if node is None:
             return self._fail(chunk, f"choice points at unknown node {target!r}")
+        chunk.current_visit_open_decision = False
         chunk.current_node_id = target
         if node.executor is Executor.HUB:
             chunk.status = ChunkStatus.DONE

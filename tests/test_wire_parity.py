@@ -506,6 +506,7 @@ _UNSCHEMAED = {"RouteClaimConflict"}
 
 #: Request-body mirrors, invisible to ``_mirror_models`` since they live in ``mock_hub.api.deps``.
 _MIRRORED_BODIES: dict[str, tuple[str, frozenset[str]]] = {
+    "ActiveDormantReleaseBody": ("ActiveDormantReleaseRequest", frozenset()),
     "ArtifactCheckBody": ("ArtifactCheckRequest", frozenset()),
     "ClaimedRepositoryTargetBody": ("ClaimedRepositoryTarget", frozenset()),
     "HostAddBody": ("HostAddRequest", frozenset()),

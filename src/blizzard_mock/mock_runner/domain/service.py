@@ -194,8 +194,8 @@ class MockRunnerService:
             self._held.pop(chunk_id, None)
         return self._observed(status, response)
 
-    def rekey_for_recovery(self, chunk_id: str, route_id: str) -> dict[str, Any]:
-        status, response = self._gw.rekey_for_recovery(chunk_id, route_id)
+    def rekey_for_recovery(self, *, chunk_id: str, route_id: str) -> dict[str, Any]:
+        status, response = self._gw.rekey_for_recovery(chunk_id=chunk_id, route_id=route_id)
         return self._observed(status, response)
 
     @staticmethod

@@ -294,7 +294,7 @@ def test_a_claim_on_an_unserved_project_is_refused_with_the_project_reason(clien
     chunk_id = seed_chunk(client, web)
     register_runner(client.service, "r1")
 
-    denied = client.post("/api/fleet/routes", json={"chunk_id": chunk_id, "runner_id": "r1"})
+    denied = client.post("/api/fleet/routes", json={"chunk_id": chunk_id, "runner_id": "r1", "environment_ids": ["e1"]})
 
     assert denied.status_code == 409, denied.text
     body = denied.json()
@@ -324,7 +324,7 @@ def test_a_claim_refused_for_capabilities_names_the_capability_reason(client: Fl
     chunk_id = resp.json()["chunk_id"]
     register_runner(client.service, "r1")
 
-    denied = client.post("/api/fleet/routes", json={"chunk_id": chunk_id, "runner_id": "r1"})
+    denied = client.post("/api/fleet/routes", json={"chunk_id": chunk_id, "runner_id": "r1", "environment_ids": ["e1"]})
 
     assert denied.status_code == 409, denied.text
     assert denied.json()["reason"] == "capability"
@@ -350,6 +350,7 @@ def test_a_claim_echoing_targets_the_chunk_lacks_is_refused_with_the_targets_rea
         json={
             "chunk_id": chunk_id,
             "runner_id": "r1",
+            "environment_ids": ["e1"],
             "repository_targets": [{"repository_id": "rp_stale", "base_branch": "main"}],
         },
     )
@@ -363,7 +364,10 @@ def test_a_claim_echoing_the_chunk_targets_mints_the_route(client: FleetClient) 
     chunk_id = seed_chunk(client)
     register_runner(client.service, "r1")
 
-    claimed = client.post("/api/fleet/routes", json={"chunk_id": chunk_id, "runner_id": "r1", "repository_targets": []})
+    claimed = client.post(
+        "/api/fleet/routes",
+        json={"chunk_id": chunk_id, "runner_id": "r1", "environment_ids": ["e1"], "repository_targets": []},
+    )
 
     assert claimed.status_code == 201, claimed.text
 
@@ -374,6 +378,8 @@ def test_a_claim_on_a_served_project_mints_the_route(client: FleetClient) -> Non
     register_runner(client.service, "r1")
     assert client.put("/_seed/runners/r1/projects", json={"projects": ["web"]}).status_code == 200
 
-    claimed = client.post("/api/fleet/routes", json={"chunk_id": chunk_id, "runner_id": "r1"})
+    claimed = client.post(
+        "/api/fleet/routes", json={"chunk_id": chunk_id, "runner_id": "r1", "environment_ids": ["e1"]}
+    )
 
     assert claimed.status_code == 201, claimed.text

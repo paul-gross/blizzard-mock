@@ -61,3 +61,98 @@ def test_recovery_is_fenced(changes: dict[str, object], code: int, reason: str |
         client.get("/api/fleet/chunk-statuses", headers=headers, params={"chunk_id": chunk}).json()[0]["route_id"]
         != status["route_id"]
     )
+
+
+def test_active_dormant_release_fences_route_and_needs_no_token() -> None:
+    client = TestClient(create_app())
+    owner = client.post("/api/runners", json={"name": "owner"}).json()
+    other = client.post("/api/runners", json={"name": "other"}).json()
+    headers = {"Authorization": f"Bearer {owner['token']}"}
+    foreign = {"Authorization": f"Bearer {other['token']}"}
+    client.post(
+        "/api/fleet/runners",
+        headers=headers,
+        json={"workspace_id": "w", "capabilities": [{"harness_id": "claude_code", "default": True}]},
+    )
+    chunk = client.post("/_seed/chunk", json={"entry": "b", "nodes": {"b": {"executor": "runner"}}}).json()["chunk_id"]
+    claim_body = {"chunk_id": chunk, "workspace_id": "w", "environment_ids": ["e1"]}
+    assert client.post("/api/fleet/routes", headers=headers, json=claim_body).status_code == 201
+    statuses = "/api/fleet/chunk-statuses"
+    route = client.get(statuses, headers=headers, params={"chunk_id": chunk}).json()[0]
+    body = {
+        "kind": "active-dormant",
+        "epoch": 0,
+        "route_id": route["route_id"],
+        "workspace_id": "w",
+        "environment_ids": ["e1"],
+    }
+    path = f"/api/fleet/chunks/{chunk}/release-incomplete-binding"
+    assert client.post(path, headers=foreign, json=body).status_code == 403
+    changes_list: list[dict[str, object]] = [
+        {"epoch": 1},
+        {"route_id": "old"},
+        {"workspace_id": "other"},
+        {"environment_ids": []},
+    ]
+    for changes in changes_list:
+        refused = client.post(path, headers=headers, json={**body, **changes})
+        assert refused.status_code == 409 and refused.json()["reason"] == "stale"
+    assert client.post(path, headers=headers, json={**body, "kind": "incomplete-binding"}).status_code == 422
+    assert client.post(f"/api/fleet/chunks/{chunk}/pause", headers=headers).status_code == 202
+    refused = client.post(path, headers=headers, json=body)
+    assert refused.status_code == 409 and refused.json()["reason"] == "not-running"
+    assert client.post(f"/api/fleet/chunks/{chunk}/resume", headers=headers).status_code == 202
+    assert client.post(path, headers=headers, json=body).status_code == 200
+    assert client.post("/api/fleet/routes", headers=headers, json=claim_body).status_code == 201
+    next_route = client.get(statuses, headers=headers, params={"chunk_id": chunk}).json()[0]
+    assert next_route["route_id"] != route["route_id"]
+    stale = client.post(path, headers=headers, json=body)
+    assert stale.status_code == 409 and stale.json()["reason"] == "stale"
+    assert client.post(path, headers=headers, json={**body, "route_id": next_route["route_id"]}).status_code == 200
+
+
+def test_active_dormant_refuses_open_current_visit_decision_while_running() -> None:
+    client = TestClient(create_app())
+    owner = client.post("/api/runners", json={"name": "owner"}).json()
+    headers = {"Authorization": f"Bearer {owner['token']}"}
+    client.post(
+        "/api/fleet/runners",
+        headers=headers,
+        json={"workspace_id": "w", "capabilities": [{"harness_id": "claude_code", "default": True}]},
+    )
+    chunk = client.post(
+        "/_seed/chunk",
+        json={
+            "entry": "b",
+            "nodes": {"b": {"executor": "runner"}},
+            "current_visit_open_decision": True,
+        },
+    ).json()["chunk_id"]
+    claim = client.post(
+        "/api/fleet/routes", headers=headers, json={"chunk_id": chunk, "workspace_id": "w", "environment_ids": ["e1"]}
+    ).json()
+    route = client.get("/api/fleet/chunk-statuses", headers=headers, params={"chunk_id": chunk}).json()[0]
+    assert route["status"] == "running"
+    path = f"/api/fleet/chunks/{chunk}/release-incomplete-binding"
+    body = {
+        "kind": "active-dormant",
+        "epoch": 0,
+        "route_id": route["route_id"],
+        "workspace_id": "w",
+        "environment_ids": ["e1"],
+    }
+    refused = client.post(path, headers=headers, json=body)
+    assert refused.status_code == 409
+    assert refused.json()["reason"] == "not-running"
+    assert (
+        client.get("/api/fleet/chunk-statuses", headers=headers, params={"chunk_id": chunk}).json()[0]["route_id"]
+        == route["route_id"]
+    )
+    legacy = {
+        **body,
+        "kind": "incomplete-binding",
+        "route_token": claim["route_token"],
+        "local_environment_ids": [],
+        "local_workspace_ids": [],
+    }
+    assert client.post(path, headers=headers, json=legacy).status_code == 200
