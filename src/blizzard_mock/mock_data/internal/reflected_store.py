@@ -55,7 +55,6 @@ from blizzard_mock.mock_data.domain.schema_contract import (
 from blizzard_mock.mock_data.domain.seeding import (
     CLEAR_EVERYTHING,
     FACT_COUNTERS_TABLE,
-    FACT_SEQ_COLUMN,
     HUB_EVENT_LOG_TABLE,
     HUB_GLOBAL_TABLES,
     NEXT_REF_COLUMN,
@@ -79,6 +78,7 @@ from blizzard_mock.mock_data.domain.seeding import (
     SeedIntegrityError,
     TenantRecord,
     TenantResolutionError,
+    assign_fact_seqs,
     assign_outbox_seqs,
     needs_fact_seq,
     needs_project,
@@ -295,15 +295,7 @@ def _allocate_fact_seqs(
             conn.execute(insert(counters).values(runner_id=runner_id, last_seq=count))
         last = conn.execute(select(counters.c.last_seq).where(key)).scalar()
         following[runner_id] = int(last or 0) - count + 1
-    assigned: list[FactRow] = []
-    for row in rows:
-        if not needs_fact_seq(row, schema):
-            assigned.append(row)
-            continue
-        runner_id = str(row.values[RUNNER_COLUMN])
-        assigned.append(FactRow(table=row.table, values={**row.values, FACT_SEQ_COLUMN: following[runner_id]}))
-        following[runner_id] += 1
-    return assigned
+    return assign_fact_seqs(rows, schema, following)
 
 
 def _reset_to(conn: Connection, meta: MetaData, boundary: ResetBoundary) -> ResetSummary:
@@ -362,14 +354,18 @@ class ReflectedStore:
         check_drift(_snapshot(meta), rows)
 
     def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
-        """Preflight a runner store write's shape, stamped as :meth:`write` stamps it, without a write transaction."""
+        """Preflight a runner store write's shape, stamped and sequenced as :meth:`write` does it, without a write
+        transaction."""
         meta = self._reflect()
         if RUNNER_IDENTITY_TABLE not in meta.tables:
             raise ValueError("a runner mirror requires a runner store")
         schema = _snapshot(meta)
         stamped = stamp_rows(rows, schema, None, self._mint_scope_id, None, self._runner_for(meta))
         require_runner(stamped, schema)
-        check_drift(schema, assign_outbox_seqs(stamped, lambda _runner, _lane: 0)[0])
+        sequenced = assign_outbox_seqs(stamped, lambda _runner, _lane: 0)[0]
+        if FACT_COUNTERS_TABLE in meta.tables:
+            sequenced = assign_fact_seqs(sequenced, schema, {str(self._runner_for(meta)): 1})
+        check_drift(schema, sequenced)
 
     def _reflect(self) -> MetaData:
         if self._metadata is not None:

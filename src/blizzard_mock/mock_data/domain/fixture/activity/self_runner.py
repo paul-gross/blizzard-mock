@@ -8,7 +8,7 @@ import json
 import random
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol, cast
 
@@ -28,6 +28,7 @@ from ...runner.ask_seed import compose_ask_park
 from ...runner.env_binding_seed import compose_binding_release, compose_env_binding
 from ...runner.lease_seed import ESCALATED, PARKED, RELEASED, TRANSITIONED, compose_lease, compose_lease_closure
 from ...runner.local_pause_seed import compose_local_pause
+from ...runner.outbound_fact_seed import RUNNER_LOCALLY_PAUSED, compose_outbound_fact
 from ...runner.pause_park_seed import compose_pause_park
 from ...runner.takeover_seed import compose_takeover
 from ...runner.transcript_segment_seed import compose_final_marker, compose_transcript_segment
@@ -54,6 +55,7 @@ SELF = "self"
 RUNNER_STORE = "runner"
 
 _MODEL = "claude-mock-fixture"
+_PAUSED_BY = "mock-data"
 _NORMALIZER_VERSION = "mock-1"
 _RETRIES_MAX = 3
 #: The actions of an intention that writes something a runner could claim or read.
@@ -66,11 +68,36 @@ class SelfRunnerUnavailable(ValueError):
 
 @dataclass(frozen=True)
 class SelfIdentity:
-    """The env's runner as its host file declares it: its id, and the workspace each project it names runs in."""
+    """The env's runner as it is configured: its id, project bindings and transcripts root."""
 
     runner_id: str
-    #: Keyed by the project as the host file names it: its id or its slug.
+    #: Keyed by the project as the binding names it: its id or its slug.
     workspaces: Mapping[str, str]
+    transcripts_root: str
+
+
+@dataclass(frozen=True)
+class SelfRegistration:
+    """What the target tenant's registration row says of the runner."""
+
+    registered: bool
+    project_ids: frozenset[str]
+    gates: frozenset[str]
+
+
+@dataclass(frozen=True)
+class SelfFacts:
+    """What the env and the target tenant hold of the runner ``self`` names."""
+
+    identity: SelfIdentity | None = None
+    #: Why the env has no identity to give.
+    unavailable: str | None = None
+    #: ``None`` when the tenant holds no row for the runner.
+    registration: SelfRegistration | None = None
+    #: The tenant's project ids by slug.
+    project_ids: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: Why session files cannot be written, when a chunk declares a transcript and they cannot.
+    transcripts_refusal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,10 +105,30 @@ class SelfRunner:
     """What ``self`` resolves to in the target tenant."""
 
     runner_id: str
-    #: The workspace each served project runs in, by project slug; a served project the host binds none has no entry.
+    #: The workspace of each served project, by slug; a served project bound to none has no entry.
     workspaces: Mapping[str, str]
-    #: Why session files cannot be written, when a chunk declares a transcript and they cannot.
+    #: The slugs of the projects it serves, and the nodes it imposes a gate at.
+    projects: frozenset[str]
+    gates: frozenset[str] = frozenset()
     transcripts_refusal: str | None = None
+
+
+def resolve_self(facts: SelfFacts) -> SelfRunner:
+    """The runner ``self`` names. Raises :class:`SelfRunnerUnavailable` saying why it names none."""
+    identity, registration = facts.identity, facts.registration
+    if identity is None:
+        raise SelfRunnerUnavailable(facts.unavailable or "the env has no runner for self to name")
+    if registration is None:
+        raise SelfRunnerUnavailable(f"the env's runner {identity.runner_id} is not a runner of this tenant")
+    if not registration.registered:
+        raise SelfRunnerUnavailable(f"the env's runner {identity.runner_id} has not registered with the hub yet")
+    served = {slug: found for slug, found in facts.project_ids.items() if found in registration.project_ids}
+    workspaces = {
+        slug: workspace
+        for slug, found in served.items()
+        if (workspace := identity.workspaces.get(slug) or identity.workspaces.get(found))
+    }
+    return SelfRunner(identity.runner_id, workspaces, frozenset(served), registration.gates, facts.transcripts_refusal)
 
 
 @dataclass(frozen=True)
@@ -98,11 +145,11 @@ class HeldMirror:
 
 class SelfRunnerReader(Protocol):
     def identity(self) -> SelfIdentity:
-        """Raises :class:`SelfRunnerUnavailable` when the env has no host file, runner id or runner store."""
+        """Raises :class:`SelfRunnerUnavailable` when the env has no readable host file, runner id or runner store."""
         ...
 
     def transcripts_refusal(self) -> str | None:
-        """Why the host file's transcripts root is no place to write session files, if it is not."""
+        """Why the runner's transcripts root is no place to write session files, if it is not."""
         ...
 
     def paused(self) -> bool:
@@ -180,9 +227,22 @@ def _with(row: FactRow, **columns: object) -> FactRow:
     return FactRow(row.table, {**row.values, **columns})
 
 
+def imposed_by(chunk: Chunk) -> str | None:
+    """The runner imposing the gate a chunk waits at, if one does."""
+    if isinstance(chunk, WaitingOnHuman) and chunk.decision is not None:
+        return chunk.decision.imposed_by
+    return None
+
+
+def self_only_fields(chunk: Chunk) -> tuple[str, ...]:
+    """The fields the chunk sets that only the env's own runner serves."""
+    takeover = chunk.takeover if isinstance(chunk, NeedsHuman) else None
+    declared = {"transcript": chunk.transcript, "takeover": takeover}
+    return tuple(name for name, value in declared.items() if value is not None)
+
+
 def names_self(chunk: Chunk) -> bool:
-    decision = getattr(chunk, "decision", None)
-    return chunk.runner == SELF or (decision is not None and decision.imposed_by == SELF)
+    return SELF in (chunk.runner, imposed_by(chunk))
 
 
 def needs_brake(intentions: Sequence[Intention]) -> bool:
@@ -202,7 +262,15 @@ def _mirror_of(item: Intention) -> MirrorPlan | None:
 
 
 def brake_rows(at: datetime) -> list[FactRow]:
-    return [compose_local_pause(set_at=at)]
+    """The engaged brake and its unacknowledged report, one write as the runner's own pause makes them."""
+    report = compose_outbound_fact(
+        kind=RUNNER_LOCALLY_PAUSED,
+        chunk_id=None,
+        lease_id=None,
+        payload={"by": _PAUSED_BY, "at": at.astimezone(UTC).isoformat()},
+        created_at=at,
+    )
+    return [compose_local_pause(set_at=at, set_by=_PAUSED_BY), report]
 
 
 def session_id_of(chunk_id: str) -> str:
@@ -369,7 +437,10 @@ def mirror_differences(plan: MirrorPlan, held: HeldMirror, *, chunk_id: str, anc
             found.append(Difference("chunk", chunk.key, field, env, fixture))
 
     transcript = plan.transcript
-    if transcript is not None:
+    if transcript is None:
+        if "transcript" in chunk.model_fields_set:
+            differ("transcript", "a transcript" if held.segment else None, None)
+    else:
         if not held.segment:
             differ("transcript", None, "a transcript")
         else:

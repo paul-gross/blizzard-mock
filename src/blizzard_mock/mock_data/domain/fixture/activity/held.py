@@ -66,7 +66,7 @@ class HeldQuestion:
     options: tuple[str, ...]
     at: datetime
     answer: HeldAnswer | None
-    question_id: str = ""
+    question_id: str
 
 
 @dataclass(frozen=True)

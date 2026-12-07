@@ -1,5 +1,6 @@
 """A sqlite store shaped like the runner's, with every column an apply's mirror writes or reads."""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,12 @@ def runner_store(path: Path, *, counters: bool = True) -> Engine:
             if value is not None or name not in shape:
                 shape[name] = value
     shapes["takeover_ends"] = {"takeover_id": "", "ended_at": _AT}
+    shapes["runner_settings"] = {"revision": 0}
+    shapes["runner_setting_entries"] = {"key": "", "value": "", "at_default": False}
     # Nullable columns no sample row happens to give a value.
     shapes["lease_closures"]["escalation_cause"] = ""
     shapes["transcript_segments"]["finalized_at"] = _AT
+    shapes["outbound_buffer"]["acked_at"] = _AT
     engine = create_seed_engine(f"sqlite:///{path}")
     meta = MetaData()
     identity = Table(
@@ -41,7 +45,7 @@ def runner_store(path: Path, *, counters: bool = True) -> Engine:
     )
     for table, shape in shapes.items():
         columns = [Column(name, _kind(value)) for name, value in shape.items() if name != "seq"]
-        if table in FACT_SEQUENCED_TABLES or table == "transcript_outbound_buffer":
+        if table in FACT_SEQUENCED_TABLES or table in {"outbound_buffer", "transcript_outbound_buffer"}:
             columns.append(Column("seq", Integer))
         Table(table, meta, Column("id", Integer, primary_key=True), Column("runner_id", String), *columns)
     if counters:
@@ -50,6 +54,23 @@ def runner_store(path: Path, *, counters: bool = True) -> Engine:
     with engine.begin() as conn:
         conn.execute(insert(identity).values(runner_id=RUNNER))
     return engine
+
+
+def keep_settings(engine: Engine, **entries: object) -> None:
+    """Give the runner a settings record holding ``entries``; ``None`` is a key at its default."""
+    meta = MetaData()
+    meta.reflect(engine)
+    with engine.begin() as conn:
+        conn.execute(insert(meta.tables["runner_settings"]).values(runner_id=RUNNER, revision=1))
+        for key, value in entries.items():
+            conn.execute(
+                insert(meta.tables["runner_setting_entries"]).values(
+                    runner_id=RUNNER,
+                    key=key,
+                    value=None if value is None else json.dumps(value),
+                    at_default=value is None,
+                )
+            )
 
 
 def table_rows(engine: Engine, name: str) -> list[dict[str, object]]:

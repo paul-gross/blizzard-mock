@@ -1,7 +1,6 @@
 """The Claude Code session file: where it lives and the JSONL records it holds.
 
-Shared the way :mod:`blizzard_mock.harness_identity` is: the mock harness appends records as it runs and ``mock_data``
-writes a fixture's whole transcript, neither importing the other. The caller supplies every time and tool id.
+The caller supplies every time and tool id.
 """
 
 from __future__ import annotations

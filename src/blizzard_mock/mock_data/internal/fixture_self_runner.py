@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
-import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
 
 from blizzard_mock.claude_session import session_path
 
@@ -22,7 +22,14 @@ from ..domain.fixture.activity.self_runner import (
 )
 from .fixture_environment import EnvironmentRefusal, FixtureEnvironment
 from .reflected_store import ReflectedStore, create_seed_engine
-from .runtime_config import RuntimeConfigError, resolve_db_url, resolve_runner_id
+from .runtime_config import (
+    HostRunner,
+    RuntimeConfigError,
+    parse_bindings,
+    parse_transcripts_root,
+    read_host_runner,
+    resolve_db_url,
+)
 
 
 def _at(value: object) -> datetime:
@@ -38,31 +45,51 @@ class EnvSelfRunner:
         self._environment = environment
         self._writable = writable
         self._store: ReflectedStore | None = None
+        self._host: HostRunner | None = None
         self._identity: SelfIdentity | None = None
-        self._declared_root = ""
+
+    def _declared(self) -> HostRunner:
+        if self._host is None:
+            try:
+                host = read_host_runner(self._environment.runner_runtime)
+                self._database()
+            except (RuntimeConfigError, OSError) as exc:
+                raise SelfRunnerUnavailable(f"self names no runner: {exc}") from None
+            self._host = host
+        return self._host
 
     def identity(self) -> SelfIdentity:
-        if self._identity is not None:
-            return self._identity
-        runtime = self._environment.runner_runtime
-        try:
-            runner_id = resolve_runner_id(runtime)
-            self._database()
-            document = tomllib.loads((runtime / "blizzard-host.toml").read_text())
-        except (RuntimeConfigError, OSError) as exc:
-            raise SelfRunnerUnavailable(f"self names no runner: {exc}") from None
-        runner = cast("list[dict[str, object]]", document["runner"])[0]
-        workspaces = cast("list[dict[str, object]]", document.get("workspace", []))
-        first = str(workspaces[0].get("id", "")) if workspaces else ""
-        bound: dict[str, str] = {}
-        for entry in cast("list[object]", runner.get("projects") or []):
-            binding = cast("dict[str, object]", entry) if isinstance(entry, dict) else {"project": entry}
-            workspace = str(binding.get("workspace") or first)
-            if workspace:
-                bound.setdefault(str(binding.get("project")), workspace)
-        self._declared_root = str(runner.get("transcripts_root") or document.get("transcripts_root") or "")
-        self._identity = SelfIdentity(runner_id, bound)
+        """The host file's runner, its settings record replacing the file's projects and transcripts root once the
+        runner keeps one, as the runner itself reads them."""
+        if self._identity is None:
+            host = self._declared()
+            stored = self._settings(host.runner_id)
+            if stored is None:
+                self._identity = SelfIdentity(host.runner_id, host.bindings, host.transcripts_root)
+            else:
+                source = f"the settings record of runner {host.runner_id}"
+                try:
+                    self._identity = SelfIdentity(
+                        host.runner_id,
+                        parse_bindings(stored.get("projects"), source),
+                        parse_transcripts_root(stored.get("transcripts_root"), source),
+                    )
+                except RuntimeConfigError as exc:
+                    raise SelfRunnerUnavailable(f"self names no runner: {exc}") from None
         return self._identity
+
+    def _settings(self, runner_id: str) -> Mapping[str, object] | None:
+        """The values the runner's settings record sets, ``None`` while it keeps none; a key at its default is unset."""
+        store = self._opened()
+        records = store.query_keyed("runner_settings", "runner_id", {runner_id}, {"revision"})
+        if not records or not int(str(records[0]["revision"])):
+            return None
+        entries = store.query_keyed("runner_setting_entries", "runner_id", {runner_id}, {"key", "value", "at_default"})
+        return {
+            str(row["key"]): json.loads(str(row["value"]))
+            for row in entries
+            if not row["at_default"] and row["value"] is not None
+        }
 
     def _database(self) -> Path:
         url = resolve_db_url(self._environment.runner_runtime, store="runner")
@@ -73,15 +100,14 @@ class EnvSelfRunner:
 
     def _opened(self) -> ReflectedStore:
         if self._store is None:
-            runner_id = self.identity().runner_id
+            runner_id = self._declared().runner_id
             mode = "rw" if self._writable else "ro"
             engine = create_seed_engine(f"sqlite:///{self._database().as_uri()}?mode={mode}&uri=true")
             self._store = ReflectedStore(engine, runner=runner_id).prepare()
         return self._store
 
     def _root(self) -> Path:
-        self.identity()
-        return self._environment.transcripts_root(self._declared_root)
+        return self._environment.transcripts_root(self.identity().transcripts_root)
 
     def transcripts_refusal(self) -> str | None:
         try:
@@ -92,7 +118,7 @@ class EnvSelfRunner:
 
     def paused(self) -> bool:
         facts = self._opened().query_keyed(
-            "local_pause_facts", "runner_id", {self.identity().runner_id}, {"id", "paused"}
+            "local_pause_facts", "runner_id", {self._declared().runner_id}, {"id", "paused"}
         )
         newest = max(facts, key=lambda row: int(str(row["id"])), default=None)
         return newest is not None and bool(newest["paused"])
@@ -158,10 +184,24 @@ class EnvSelfRunner:
             self._store = None
 
 
-# Typecheck-time Protocol/adapter conformance sentinels (bzh:dependency-inversion).
-def _conforms_reader(x: EnvSelfRunner) -> SelfRunnerReader:  # pyright: ignore[reportUnusedFunction]
-    return x
+@dataclass(frozen=True)
+class ReadSelfRunnerAccess:
+    reader: SelfRunnerReader
+    close: Callable[[], None]
 
 
-def _conforms_writer(x: EnvSelfRunner) -> SelfRunnerWriter:  # pyright: ignore[reportUnusedFunction]
-    return x
+@dataclass(frozen=True)
+class SelfRunnerAccess:
+    reader: SelfRunnerReader
+    writer: SelfRunnerWriter
+    close: Callable[[], None]
+
+
+def open_read_self_runner(environment: FixtureEnvironment) -> ReadSelfRunnerAccess:
+    runner = EnvSelfRunner(environment)
+    return ReadSelfRunnerAccess(runner, runner.close)
+
+
+def open_write_self_runner(environment: FixtureEnvironment) -> SelfRunnerAccess:
+    runner = EnvSelfRunner(environment, writable=True)
+    return SelfRunnerAccess(runner, runner, runner.close)

@@ -4,6 +4,9 @@ from .handler import ActivityHandler, WorkRef
 from .records import ActivityRecords
 from .self_runner import (
     SELF,
+    SelfFacts,
+    SelfIdentity,
+    SelfRegistration,
     SelfRunner,
     SelfRunnerReader,
     SelfRunnerUnavailable,
@@ -19,6 +22,9 @@ __all__ = [
     "ActivitySnapshot",
     "HeldRunner",
     "References",
+    "SelfFacts",
+    "SelfIdentity",
+    "SelfRegistration",
     "SelfRunner",
     "SelfRunnerReader",
     "SelfRunnerUnavailable",

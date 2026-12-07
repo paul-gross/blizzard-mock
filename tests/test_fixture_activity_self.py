@@ -3,13 +3,16 @@ compared and repaired, and the one write that carries every mirror."""
 
 import json
 import math
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
+from sqlalchemy import Engine, event
 
 from blizzard_mock.harness.facades._transcript import ClaudeTranscriptWriter
 from blizzard_mock.mock_data.domain.facts import FactRow
@@ -20,11 +23,17 @@ from blizzard_mock.mock_data.domain.fixture.activity.self_runner import (
     MirrorBatch,
     MirrorInputs,
     MirrorPlan,
+    SelfFacts,
     SelfIdentity,
+    SelfRegistration,
     SelfRunner,
     SelfRunnerUnavailable,
+    SelfRunnerWriter,
+    brake_rows,
     compose_mirrors,
     needs_brake,
+    resolve_self,
+    sample_rows,
     session_content,
     session_id_of,
 )
@@ -35,63 +44,46 @@ from blizzard_mock.mock_data.domain.fixture.application import (
     plan_application,
     validate_application,
 )
-from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry, ReadFixtureStore, StoreBatch
+from blizzard_mock.mock_data.domain.fixture.graph_structure import GraphStructure
+from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry, ReadFixtureStore
+from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord, TenantSelection
 from blizzard_mock.mock_data.domain.runner.env_binding_seed import compose_env_binding
+from blizzard_mock.mock_data.domain.schema_contract import SchemaDriftError
+from blizzard_mock.mock_data.internal import fixture_application as app
 from blizzard_mock.mock_data.internal.fixture_activity import StoreActivityReader
 from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironment
-from blizzard_mock.mock_data.internal.fixture_persistence import write_fixture_batch
-from blizzard_mock.mock_data.internal.fixture_self_runner import EnvSelfRunner
+from blizzard_mock.mock_data.internal.fixture_self_runner import (
+    EnvSelfRunner,
+    ReadSelfRunnerAccess,
+    open_write_self_runner,
+)
 from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore
-from tests.support.round_trips import SQLObserver
-from tests.support.runner_store import RUNNER, runner_store, table_rows
+from tests.support.runner_store import RUNNER, keep_settings, runner_store, table_rows
 from tests.test_fixture_activity import NOW, Reader, document, fixture, line_of, world
 from tests.test_fixture_activity_records import GRAPH, inputs
 
 CREATED = NOW.isoformat()
-SERVED = SelfRunner(RUNNER, {"default": "workspace-local"})
+SERVED = SelfRunner(RUNNER, {"default": "workspace-local"}, frozenset({"default"}), frozenset({"build"}))
+IDENTITY = SelfIdentity(RUNNER, {"default": "workspace-local"}, "/scratch/transcripts")
+REGISTRATION = SelfRegistration(True, frozenset({"pj"}), frozenset({"build"}))
+FACTS = SelfFacts(IDENTITY, registration=REGISTRATION, project_ids={"default": "pj", "other": "pj_other"})
 TRANSCRIPT = "transcript: {generate: {turns: 4, tool_use: 1.0}, then: [{role: assistant, text: The end.}]}"
 ESCALATED = "status: needs_human, node: build, runner: self, escalation: {cause: spend-cap, at: -1h}"
 ASKING = "status: waiting_on_human, node: build, runner: self, questions: [{text: 'Which?', options: [a, b]}]"
 RUNNING = "status: running, node: build, runner: self"
 
 
-class Runner:
-    """The env runner's store as a plan reads it."""
-
-    def __init__(self, held: Mapping[str, HeldMirror] | None = None) -> None:
-        self.held = held or {}
-        self.asked: list[Mapping[str, str]] = []
-        self.validated: list[Sequence[FactRow]] = []
-
-    def identity(self) -> SelfIdentity:
-        return SelfIdentity(RUNNER, {"default": "workspace-local"})
-
-    def transcripts_refusal(self) -> str | None:
-        return None
-
-    def paused(self) -> bool:
-        return False
-
-    def mirrors(self, leases: Mapping[str, str]) -> Mapping[str, HeldMirror]:
-        self.asked.append(dict(leases))
-        return self.held
-
-    def validate_rows(self, rows: Sequence[FactRow]) -> None:
-        self.validated.append(rows)
-
-
 def self_world(**changes: Any) -> Any:
-    runners = {"self": HeldRunner(frozenset({"default"}), frozenset({"build"}))}
-    runners["box"] = HeldRunner(frozenset({"default"}), frozenset())
-    return world(**{"self_runner": SERVED, "runners": runners, **changes})
+    runners = {"box": HeldRunner(frozenset({"default"}), frozenset())}
+    return world(**{"self_facts": FACTS, "runners": runners, **changes})
 
 
 def chunks(*bodies: str) -> str:
     return fixture("".join(f"  - {{key: c{n}, work: [i{n}], {body}}}\n" for n, body in enumerate(bodies, start=1)))
 
 
-def plan(text: str, reader: Reader | None = None, runner: Runner | None = None, **changes: Any) -> ApplicationPlan:
-    handler = ActivityHandler(reader or Reader(self_world(**changes)), self_runner=runner or Runner())
+def plan(text: str, reader: Reader | None = None, **changes: Any) -> ApplicationPlan:
+    handler = ActivityHandler(reader or Reader(self_world(**changes)))
     return plan_application([document(text)], {"activity": handler})
 
 
@@ -124,32 +116,111 @@ def test_a_transcript_or_takeover_off_self_is_refused_at_its_line_before_any_rea
     assert reader.calls == 0
 
 
+def block(*fields: str) -> str:
+    """One chunk with a field to a line, so a refusal's line names the field it is about."""
+    return fixture("  - key: c1\n    work: [i1]\n" + "".join(f"    {field}\n" for field in fields))
+
+
+_RUNNING = ("status: running", "node: build", "runner: self")
+_ESCALATION = "escalation: {cause: spend-cap, at: -1h}"
+_HISTORY = "history: [{node: build, at: -3h}, {node: signoff, at: -2h}]"
+
+
 @pytest.mark.parametrize(
-    ("body", "changes", "match"),
+    ("fields", "changes", "line", "match"),
     [
-        (RUNNING, {"known": False, "self_runner": None}, "a tenant this apply would create"),
-        (RUNNING, {"self_runner": None, "self_refusal": "self names no runner: no host"}, "self names no runner"),
-        (RUNNING, {"self_runner": None, "self_refusal": "has not registered with the hub yet"}, "not registered"),
-        (f"project: other, {RUNNING}", {}, "runner self does not serve project other"),
-        (RUNNING, {"self_runner": SelfRunner(RUNNER, {})}, "binds no workspace for project default"),
+        (_RUNNING, {"known": False, "self_facts": None}, "runner: self", "a tenant this apply would create"),
         (
-            f"{RUNNING}, {TRANSCRIPT}",
-            {"self_runner": replace(SERVED, transcripts_refusal="transcripts_root is not inside the scratch root")},
+            _RUNNING,
+            {"self_facts": SelfFacts(unavailable="self names no runner: [[runner]] has no id")},
+            "runner: self",
+            "has no id",
+        ),
+        (_RUNNING, {"self_facts": replace(FACTS, registration=None)}, "runner: self", "not a runner of this tenant"),
+        (
+            _RUNNING,
+            {"self_facts": replace(FACTS, registration=replace(REGISTRATION, registered=False))},
+            "runner: self",
+            "has not registered",
+        ),
+        (("project: other", *_RUNNING), {}, "runner: self", "runner self does not serve project other"),
+        (
+            _RUNNING,
+            {"self_facts": replace(FACTS, identity=replace(IDENTITY, workspaces={}))},
+            "runner: self",
+            "binds no workspace for project default",
+        ),
+        (
+            (*_RUNNING, TRANSCRIPT),
+            {"self_facts": replace(FACTS, transcripts_refusal="transcripts_root is not inside the scratch root")},
+            "transcript:",
             "transcripts_root is not inside",
         ),
-        (f"status: done, runner: self, {TRANSCRIPT}", {}, "no visit at a runner node"),
+        (("status: done", "runner: self", TRANSCRIPT), {}, "transcript:", "no visit at a runner node"),
+        (
+            ("status: waiting_on_human", "node: build", "runner: box", "decision:", "  imposed_by: self"),
+            {"self_facts": replace(FACTS, registration=None)},
+            "imposed_by: self",
+            "not a runner of this tenant",
+        ),
+        (
+            ("status: needs_human", "node: deliver", "runner: self", _HISTORY, _ESCALATION),
+            {},
+            "node: deliver",
+            "at hub node deliver has left its runner lease",
+        ),
+        (
+            ("status: waiting_on_human", "node: deliver", "runner: self", _HISTORY, "questions: [{text: Which}]"),
+            {},
+            "node: deliver",
+            "at hub node deliver has left its runner lease",
+        ),
+        (
+            ("status: paused", "node: deliver", "runner: self", _HISTORY, "paused: {at: -1h, by: dana}"),
+            {},
+            "node: deliver",
+            "at hub node deliver has left its runner lease",
+        ),
     ],
 )
-def test_each_self_refusal_names_its_file_and_line(body: str, changes: dict[str, Any], match: str) -> None:
-    with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:\d+: .*{match}"):
-        plan(chunks(body), **changes)
+def test_each_self_refusal_names_its_file_and_line(
+    fields: tuple[str, ...], changes: dict[str, Any], line: str, match: str
+) -> None:
+    text = block(*fields)
+    number = next(n for n, found in enumerate(text.splitlines(), 1) if found.strip().startswith(line))
+    with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:{number}: .*{re.escape(match)}"):
+        plan(text, **changes)
+
+
+def test_a_gate_self_imposes_is_written_under_the_runners_id() -> None:
+    planned = plan(chunks("status: waiting_on_human, node: build, runner: self, decision: {imposed_by: self}"))
+    state = replace(inputs(), token_hashes={("chunk", "c1"): "h"}, identities={("chunk", "c1"): "ch_c1"})
+    hub = ActivityRecords().compose(planned.intentions, {}, state)
+    [decision] = [row.values for row in hub.rows if row.table == "decisions"]
+    assert decision["imposed_by_runner_id"] == RUNNER
 
 
 def test_the_runner_store_shape_is_checked_in_the_plan_only_when_a_chunk_names_self() -> None:
-    named, unnamed = Runner(), Runner()
-    plan(chunks(RUNNING), runner=named)
-    plan(chunks("status: ready"), runner=unnamed)
+    named, unnamed = Reader(self_world()), Reader(self_world())
+    plan(chunks(RUNNING), named)
+    plan(chunks("status: ready"), unnamed)
     assert named.validated and not unnamed.validated
+
+
+def test_a_runner_store_missing_a_column_a_mirror_writes_is_refused(tmp_path: Path) -> None:
+    target = environment(tmp_path)
+    engine = runner_store(target.runner_runtime / "data" / "host.db")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE takeovers DROP COLUMN session_id")
+    with pytest.raises(SchemaDriftError, match=r"takeovers.*session_id"):
+        EnvSelfRunner(target).validate_rows(sample_rows(NOW))
+
+
+def test_the_brake_is_reported_to_the_hub_in_the_same_write() -> None:
+    pause, report = brake_rows(NOW)
+    assert (pause.table, report.table) == ("local_pause_facts", "outbound_buffer")
+    assert (report.values["kind"], report.values["acked_at"]) == ("runner.locally_paused", None)
+    assert json.loads(str(report.values["payload"])) == {"by": pause.values["set_by"], "at": CREATED}
 
 
 @pytest.mark.parametrize(
@@ -283,7 +354,8 @@ def rerun(
     entry = entry or ledger("runner", "lease_1")
     reader = Reader(self_world(chunks={"c1": ledger("hub", "ch_c1")}, held=frozenset({"ch_c1"}), mirrors={"c1": entry}))
     reader.chunks = {"ch_c1": state or held_chunk()}
-    return plan(chunks(body), reader, Runner({} if held is None else {"lease_1": held}))
+    reader.held_mirrors = {} if held is None else {"lease_1": held}
+    return plan(chunks(body), reader)
 
 
 def written(planned: ApplicationPlan) -> tuple[str, str | None]:
@@ -323,6 +395,7 @@ def test_a_lost_mirror_a_lost_session_file_and_an_unacknowledged_mirror_are_each
             "takeover.at",
         ),
         (f"{ESCALATED}, takeover: null", HeldMirror(takeover_at=NOW), "takeover"),
+        (f"{ESCALATED}, transcript: null", HeldMirror(segment=True), "transcript"),
     ],
 )
 def test_each_difference_names_its_field_and_nothing_is_written(body: str, held: HeldMirror, field: str) -> None:
@@ -347,24 +420,48 @@ def test_a_held_chunks_open_questions_are_mirrored_under_the_ids_the_hub_holds()
     assert [row["question_id"] for row in of(batch, "asks")] == ["qn_held"]
 
 
-def environment(tmp_path: Path, transcripts: str | None = None, host: bool = True) -> FixtureEnvironment:
+def environment(
+    tmp_path: Path, transcripts: str | None = None, host: bool = True, projects: str | None = None
+) -> FixtureEnvironment:
     runtime = tmp_path / "runner"
     (runtime / "data").mkdir(parents=True)
     root = str(tmp_path / "scratch" / "env" / "transcripts") if transcripts is None else transcripts
     if host:
+        bound = projects or '[{ project = "default", workspace = "w1" }]'
         (runtime / "blizzard-host.toml").write_text(
-            f'[[runner]]\nid = "{RUNNER}"\ntranscripts_root = "{root}"\n'
-            'projects = [{ project = "default", workspace = "w1" }]\n'
+            f'[[runner]]\nid = "{RUNNER}"\ntranscripts_root = "{root}"\nprojects = {bound}\n'
         )
     variables = {"WINTER_ENV": "env", "BLIZZARD_MOCK_SCRATCH_ROOT": str(tmp_path / "scratch")}
     return FixtureEnvironment(variables, "http://hub", "http://forge", tmp_path / "hub", runtime)
 
 
-def test_self_needs_a_host_file_a_runner_id_and_a_runner_store(tmp_path: Path) -> None:
+def test_self_needs_a_host_file_a_runner_id_a_binding_shape_and_a_runner_store(tmp_path: Path) -> None:
     with pytest.raises(SelfRunnerUnavailable, match="self names no runner"):
         EnvSelfRunner(environment(tmp_path / "none", host=False)).identity()
     with pytest.raises(SelfRunnerUnavailable, match="does not exist"):
         EnvSelfRunner(environment(tmp_path / "storeless")).identity()
+    unjoined = environment(tmp_path / "unjoined")
+    (unjoined.runner_runtime / "blizzard-host.toml").write_text('[[runner]]\nname = "r"\n')
+    with pytest.raises(SelfRunnerUnavailable, match="has no id"):
+        EnvSelfRunner(unjoined).identity()
+    misshapen = environment(tmp_path / "misshapen", projects='["default"]')
+    runner_store(misshapen.runner_runtime / "data" / "host.db")
+    with pytest.raises(SelfRunnerUnavailable, match="must name a project and a workspace"):
+        EnvSelfRunner(misshapen).identity()
+
+
+def test_the_runners_settings_record_replaces_what_its_host_file_declares(tmp_path: Path) -> None:
+    target = environment(tmp_path)
+    engine = runner_store(target.runner_runtime / "data" / "host.db")
+    filed = EnvSelfRunner(target).identity()
+    assert (filed.workspaces, filed.transcripts_root) == (
+        {"default": "w1"},
+        str(tmp_path / "scratch" / "env" / "transcripts"),
+    )
+    keep_settings(engine, projects=[{"project": "default", "workspace": "w2"}], transcripts_root=None)
+    stored = EnvSelfRunner(target)
+    assert (stored.identity().workspaces, stored.identity().transcripts_root) == ({"default": "w2"}, "")
+    assert stored.transcripts_refusal() is not None
 
 
 @pytest.mark.parametrize("root", ["", "/home/someone/.claude/projects", "relative/transcripts", "{tmp}/scratch/other"])
@@ -384,52 +481,143 @@ def declared_chunks(count: int) -> str:
     return fixture("".join(f"  - {{key: c{n}, work: [i{n}], {kinds[n % 4]}}}\n" for n in range(1, count + 1)))
 
 
-def test_every_mirror_goes_in_one_insert_per_table_per_batch_and_round_trips(tmp_path: Path) -> None:
+class NoRows:
+    """A hub store holding nothing the write phase reads back."""
+
+    def query_keyed(self, table: str, column: str, keys: Collection[str], required: set[str]) -> list[Any]:
+        return []
+
+
+class RecordingRunner:
+    """The env runner's real writer, noting each write in the apply's order of effects."""
+
+    def __init__(self, writer: SelfRunnerWriter, effects: list[str]) -> None:
+        self.writer = writer
+        self.effects = effects
+
+    def write(self, rows: Sequence[FactRow]) -> None:
+        self.effects.append("runner store: " + ",".join(sorted({row.table for row in rows})))
+        self.writer.write(rows)
+
+    def write_session(self, session_id: str, content: str) -> None:
+        self.effects.append("session file")
+        self.writer.write_session(session_id, content)
+
+
+def test_an_apply_brakes_before_any_other_effect_and_writes_every_mirror_in_one_batch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     count = 40
     issues = {f"i{n}": f"o/r#{n}" for n in range(1, count + 1)}
-    planned = plan(declared_chunks(count), issues=issues)
-    state = replace(
-        inputs(),
-        identities={("chunk", f"c{n}"): f"ch_c{n}" for n in range(1, count + 1)},
-        token_hashes={("chunk", f"c{n}"): "h" for n in range(1, count + 1)},
-        issue_ids=issues,
-    )
-    hub = ActivityRecords().compose(planned.intentions, {}, state)
-    batch = compose_mirrors(
-        planned.intentions,
-        MirrorInputs("t", NOW, {}, hub.rows, hub.entries, {"review-gated": GRAPH}, state.hub_ids),
-    )
+    chunked = plan(declared_chunks(count), issues=issues)
+    secret = Intention("secret", "s", "create", {"name": "s", "value": "v"})
+    credential = Intention("credential", "legacy", "adopt")
+    forge = Intention("forge", "mock", "create", {"slug": "mock"})
+    planned = ApplicationPlan((secret, credential, forge, *chunked.intentions), ())
     target = environment(tmp_path)
     engine = runner_store(target.runner_runtime / "data" / "host.db")
-    runner = EnvSelfRunner(target, writable=True)
-    runner.validate_rows(batch.rows)
-    for session_id, content in batch.sessions.items():
-        runner.write_session(session_id, content)
-    reflected = runner._opened()  # pyright: ignore[reportPrivateUsage]
-    with SQLObserver(reflected._engine) as observed:  # pyright: ignore[reportPrivateUsage]
-        write_fixture_batch(target.hub_runtime, runner, StoreBatch(batch.rows, batch.entries))
-    per_table: dict[str, int] = {}
-    for row in batch.rows:
-        per_table[row.table] = per_table.get(row.table, 0) + 1
-    for table, rows in per_table.items():
-        columns = len(next(row for row in batch.rows if row.table == table).values) + 2
-        inserts = [text for text in observed.statements if text.startswith(f"INSERT INTO {table} ")]
-        assert len(inserts) == math.ceil(rows / (900 // columns)), table
-    assert len([text for text in observed.statements if text.startswith("UPDATE fact_counters")]) == 1
+    effects: list[str] = []
+    opened = open_write_self_runner(target)
+    hub_ids = {**inputs().hub_ids, ("credential", "legacy"): "cr", ("forge", "mock"): "fg"}
+
+    class HubStore:
+        def write(self, rows: Sequence[FactRow]) -> None:
+            effects.append("hub store")
+
+    prepared = SimpleNamespace(
+        plan=planned,
+        identities=hub_ids,
+        repositories=(),
+        store=None,
+        writer=HubStore(),
+        runner=ReadSelfRunnerAccess(opened.reader, opened.close),
+        runner_writer=RecordingRunner(opened.writer, effects),
+        close=opened.close,
+    )
+    loaded = SimpleNamespace(
+        environment=SimpleNamespace(hub_url="http://hub", hub_runtime=target.hub_runtime),
+        documents=[],
+        first=TenantRecord("t", ""),
+        ledger={
+            ("", "issue", key, "forge"): LedgerEntry("", "issue", key, "forge", found, None, "done", CREATED)
+            for key, found in issues.items()
+        },
+        selection=TenantSelection(None, "t", "first"),
+    )
+
+    def load(*_: object) -> SimpleNamespace:
+        return loaded
+
+    def prepare(*_: object, **__: object) -> SimpleNamespace:
+        return prepared
+
+    def post(_url: str, _tenant: str, path: str, _body: object) -> None:
+        effects.append(path)
+
+    def acknowledged(*_: object, **__: object) -> None:
+        effects.append("ledger")
+
+    def migrated(_runtime: Path, _tenant: str) -> None:
+        effects.append("ledger migration")
+
+    def ids(_url: str, _tenant: str, _kinds: set[str]) -> dict[tuple[str, str], str]:
+        return hub_ids
+
+    def graphs(_url: str, _tenant: str, _names: frozenset[str]) -> dict[str, GraphStructure]:
+        return {"review-gated": GRAPH}
+
+    def store(_environment: FixtureEnvironment, _tenant: str) -> app.ReadStoreAccess:
+        return app.ReadStoreAccess(cast(ReadFixtureStore, NoRows()), lambda: None)
+
+    monkeypatch.setattr(app, "_load", load)
+    monkeypatch.setattr(app, "_plan", prepare)
+    collaborators = replace(
+        app._collaborators(),  # pyright: ignore[reportPrivateUsage]
+        write_hub=post,
+        acknowledge=acknowledged,
+        migrate_ledger=migrated,
+        read_hub_ids=ids,
+        read_graph_structures=graphs,
+        open_store=store,
+    )
+    statements: list[str] = []
+
+    def observe(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", observe)
+    try:
+        app.apply_fixtures([], "env", tmp_path, now=lambda: NOW, collaborators=collaborators)
+    finally:
+        event.remove(Engine, "before_cursor_execute", observe)
+
+    brake = "runner store: local_pause_facts,outbound_buffer"
+    assert effects[0] == brake and "/api/secrets" in effects and "/api/config/apply" in effects, effects
+    runner_writes = [found for found in effects if found.startswith("runner store")]
+    assert len(runner_writes) == 2, runner_writes
+    assert effects.index("hub store") < effects.index("session file") < effects.index(runner_writes[1])
+    mirrored = {"leases", "lease_context", "env_bindings", "asks", "park_facts", "pause_parks", "takeovers"}
+    mirrored |= {"lease_closures", "binding_releases", "transcript_segments", "transcript_outbound_buffer"}
+    for table in mirrored:
+        rows = table_rows(engine, table)
+        inserts = [text for text in statements if text.startswith(f"INSERT INTO {table} ")]
+        assert rows and len(inserts) == math.ceil(len(rows) / (900 // len(rows[0]))), table
+    assert len([text for text in statements if text.startswith("UPDATE fact_counters")]) == 1
     seqs = sorted(
         int(str(row["seq"]))
         for table in ("leases", "env_bindings", "binding_releases", "pause_parks")
         for row in table_rows(engine, table)
     )
     assert seqs == list(range(1, len(seqs) + 1))
-    held = runner.mirrors({str(entry.minted_id): session_id_of(f"ch_{entry.key}") for entry in batch.entries})
-    assert len(held) == count
-    escalated = next(entry for entry in batch.entries if entry.key == "c4")
-    mirror = held[str(escalated.minted_id)]
-    assert (mirror.segment, mirror.finalized, mirror.takeover_at) == (True, True, NOW - timedelta(minutes=1))
-    assert mirror.session == batch.sessions[session_id_of("ch_c4")]
+    entries = [e for e in app.read_ledger(target.hub_runtime, "t").values() if e.store == "runner"]
+    assert len(entries) == count and {e.state for e in entries} == {"done"}
+    runner = EnvSelfRunner(target)
+    chunk_ids = {e.key: e.minted_id for e in app.read_ledger(target.hub_runtime, "t").values() if e.store == "hub"}
+    held = runner.mirrors({str(e.minted_id): session_id_of(str(chunk_ids[e.key])) for e in entries})
+    escalated = held[str(next(e for e in entries if e.key == "c4").minted_id)]
+    assert (escalated.segment, escalated.finalized, escalated.takeover_at) == (True, True, NOW - timedelta(minutes=1))
+    assert escalated.session is not None and runner.paused()
     assert not list((tmp_path / "scratch").rglob("*.partial"))
-    assert not runner.paused()
     runner.close()
 
 
@@ -446,6 +634,25 @@ def test_scenario_rows_in_a_runner_store_take_consecutive_seqs_and_a_store_witho
         store.write(list(bindings))
         store.write(list(bindings))
         assert [row["seq"] for row in table_rows(engine, "env_bindings")] == expected
+
+
+class Runner:
+    """The env runner as the snapshot reads it."""
+
+    def identity(self) -> SelfIdentity:
+        return IDENTITY
+
+    def transcripts_refusal(self) -> str | None:
+        return None
+
+    def paused(self) -> bool:
+        return False
+
+    def mirrors(self, leases: Mapping[str, str]) -> Mapping[str, HeldMirror]:
+        return {}
+
+    def validate_rows(self, rows: Sequence[FactRow]) -> None:
+        return None
 
 
 class RegistrationStore:
@@ -487,11 +694,12 @@ def test_self_resolves_to_the_tenants_registration_naming_its_projects_by_id(
         self_runner=Runner,
     )
     snapshot = reader.snapshot(frozenset(), References(runners=frozenset({"self"})))
+    assert snapshot.self_facts is not None
     if refusal is not None:
-        assert snapshot.self_runner is None and refusal in str(snapshot.self_refusal)
+        with pytest.raises(SelfRunnerUnavailable, match=refusal):
+            resolve_self(snapshot.self_facts)
         return
-    assert snapshot.self_runner == SelfRunner(RUNNER, {"default": "workspace-local"})
-    assert snapshot.runners["self"] == HeldRunner(frozenset({"default"}), frozenset({"build"}))
+    assert resolve_self(snapshot.self_facts) == SERVED
 
 
 def test_the_session_record_keeps_the_shape_the_mock_harness_writes(tmp_path: Path) -> None:

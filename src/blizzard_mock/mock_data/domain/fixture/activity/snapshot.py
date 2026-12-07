@@ -5,10 +5,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from ...facts import FactRow
 from ..graph_structure import GraphStructure
 from ..persistence import LedgerEntry
 from .held import HeldChunk
-from .self_runner import SelfRunner
+from .self_runner import HeldMirror, SelfFacts
 
 #: The graph a chunk is minted on when neither it nor its fixture's defaults name one.
 DEFAULT_GRAPH = "default-delivery"
@@ -62,37 +63,33 @@ class HeldRunner:
 
 @dataclass(frozen=True)
 class ActivitySnapshot:
-    """The tenant's records by the slug or key a fixture names them by.
-
-    ``chunks`` holds the tenant's ledger rows of the referenced chunks, and ``held`` the ids among them the store
-    still holds; ``runners`` and ``people`` hold the referenced ones.
-    ``projects`` maps a project slug to the work sources linked to it, ``sources`` a work source slug to its locator,
-    and ``repositories`` a repository slug to its ``owner/repo``. ``issues`` holds the ledger id of each issue an
-    earlier apply wrote, and ``hub_items`` the keys of the hub items it posted. ``known`` is false for a tenant the
-    apply has yet to create, whose graphs and runners are then unknown.
-
-    When the references name ``self``, ``self_runner`` is what it resolves to, or ``self_refusal`` says why it resolves
-    to nothing, and ``mirrors`` holds the tenant's runner-store ledger rows of the referenced chunks.
-    """
+    """The tenant's records by the slug or key a fixture names them by, ``runners`` and ``people`` only the referenced
+    ones. ``known`` is false for a tenant the apply has yet to create, whose graphs and runners are then unknown."""
 
     instant: datetime
     known: bool = True
+    #: The tenant's ledger rows of the referenced chunks.
     chunks: Mapping[str, LedgerEntry] = field(default_factory=dict[str, LedgerEntry])
+    #: The ids among those chunks the store still holds.
     held: frozenset[str] = frozenset()
     graphs: Mapping[str, GraphStructure] = field(default_factory=dict[str, GraphStructure])
+    #: The work sources linked to each project, by slug.
     projects: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    #: Each work source's locator, and each repository's ``owner/repo``, by slug.
     sources: Mapping[str, str] = field(default_factory=dict[str, str])
     repositories: Mapping[str, str] = field(default_factory=dict[str, str])
     urgencies: frozenset[str] = frozenset()
     default_urgency: str = "standard"
     runners: Mapping[str, HeldRunner] = field(default_factory=dict[str, HeldRunner])
     people: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: The ledger id of each issue an earlier apply wrote, and the keys of the hub items one posted.
     issues: Mapping[str, str] = field(default_factory=dict[str, str])
     hub_items: frozenset[str] = frozenset()
     #: The chunk the hub minted for each hub item an earlier apply posted, by the item's key.
     hub_item_chunks: Mapping[str, str] = field(default_factory=dict[str, str])
-    self_runner: SelfRunner | None = None
-    self_refusal: str | None = None
+    #: Set when the references name ``self`` in a known tenant.
+    self_facts: SelfFacts | None = None
+    #: The tenant's runner-store ledger rows of the referenced chunks, when they name ``self``.
     mirrors: Mapping[str, LedgerEntry] = field(default_factory=dict[str, LedgerEntry])
 
 
@@ -103,8 +100,9 @@ class ActivityReader(Protocol):
         """The tenant's records the references name, with the structure of each named effective graph."""
         ...
 
-    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
-        """What each of the given chunks the store holds says of itself, one read per fact table and batch."""
+    def held(self, chunk_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldChunk]:
+        """What each of the given chunks the store holds says of itself, one read per fact table and batch; the runner
+        ``self_id`` names reads back as ``self``."""
         ...
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
@@ -113,4 +111,12 @@ class ActivityReader(Protocol):
 
     def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
         """The ids of the chunks naming each ``(work source slug, ref)`` given, for the refs some chunk names."""
+        ...
+
+    def mirrors(self, leases: Mapping[str, str]) -> Mapping[str, HeldMirror]:
+        """What the env runner holds of each lease id given with its chunk's session id."""
+        ...
+
+    def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
+        """Refuse a runner store whose shape would not take ``rows``."""
         ...

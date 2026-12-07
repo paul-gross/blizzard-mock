@@ -11,6 +11,7 @@ import pytest
 from blizzard_mock.mock_data.domain.fixture import enums
 from blizzard_mock.mock_data.domain.hub.chunk_seed import ESCALATION_CAUSES, STATUSES
 from blizzard_mock.mock_data.domain.runner.lease_seed import PUBLISHED_REASONS
+from blizzard_mock.mock_data.domain.runner.outbound_fact_seed import RUNNER_LOCALLY_PAUSED
 
 pytestmark = pytest.mark.needs_blizzard
 
@@ -43,6 +44,8 @@ for name, path in symbols.items():
         result[name] = list(typing.get_args(getattr(value, "__value__", value)))
 from blizzard.foundation.event_log import EVENT_LOG_SEVERITY
 result["severity_map"] = {key: value.value for key, value in EVENT_LOG_SEVERITY.items()}
+from blizzard.foundation.fact_kinds import RUNNER_LOCALLY_PAUSED
+result["paused_report"] = RUNNER_LOCALLY_PAUSED
 print(json.dumps(result))
 """
 
@@ -87,6 +90,10 @@ def test_guard_detects_divergence() -> None:
     real["UsageKind"] = [*real["UsageKind"], "future"]
     with pytest.raises(AssertionError, match="UsageKind vocabulary differs"):
         _assert_parity(real)
+
+
+def test_the_brakes_report_is_the_fact_kind_the_runner_reports_its_pause_as() -> None:
+    assert _authoritative()["paused_report"] == RUNNER_LOCALLY_PAUSED
 
 
 def test_the_closure_reasons_a_mirror_writes_are_the_runners_published_ones() -> None:

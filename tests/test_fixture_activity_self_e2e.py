@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import subprocess
 import time
@@ -192,6 +191,8 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
         runner_store(target, "SELECT lease_id, reason FROM lease_closures"),
         runner_store(target, "SELECT chunk_id, environment_id FROM binding_releases"),
     )
+    [runner] = get(target, "/api/runners")["runners"]
+    assert runner["locally_paused"] is True, runner
     ids = chunk_ids(target)
     claimed = {row[0] for row in runner_store(target, "SELECT chunk_id FROM leases")}
     assert ids["toy-api#1"] not in claimed and len(claimed) == 6
@@ -207,10 +208,9 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
     asking = transcript(runner_url, ids["toy-api#2"])
     turns = asking["turns"]
     assert asking["final"] is False
-    rendered = json.dumps(turns)
-    assert "Please" in rendered or "Continue" in rendered or "Check" in rendered, rendered
-    assert "completed successfully." in rendered, rendered
-    assert LAST_TURN in json.dumps(turns[-1]), turns[-1]
+    assert {turn["kind"] for turn in turns} == {"env", "asst", "tool"}, turns
+    assert any(turn["kind"] == "tool" and turn["tool"]["output"] for turn in turns), turns
+    assert (turns[-1]["kind"], turns[-1]["text"]) == ("asst", LAST_TURN), turns[-1]
     assert transcript(runner_url, ids["toy-api#3"])["final"] is True
     invariants(target, host_url)
 
@@ -275,7 +275,7 @@ def _apply_with(target: FixtureApplyEnvironment, directory: Path, driver: str) -
     )
 
 
-def test_the_pause_precedes_every_write_and_a_stop_around_either_store_commit_is_finished_by_a_rerun(
+def test_the_pause_is_engaged_before_config_apply_and_a_stop_around_either_store_commit_is_finished_by_a_rerun(
     target: FixtureApplyEnvironment,
 ) -> None:
     directory = world(target)

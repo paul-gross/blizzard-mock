@@ -34,7 +34,7 @@ original = fixture_persistence.write_fixture_batch
 def fail():
     raise ValueError("injected persistence failure: {boundary}")
 def injected(runtime, target, batch, **kwargs):
-    found = "runner" if type(target).__name__ == "EnvSelfRunner" else "hub"
+    found = "runner" if batch.entries[0].store == "runner" else "hub"
     if {store!r} in (None, found):
         kwargs[{boundary!r}] = fail
     return original(runtime, target, batch, **kwargs)

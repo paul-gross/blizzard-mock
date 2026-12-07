@@ -11,7 +11,7 @@ from ..models import Chunk
 from ..persistence import EntropyNeed, LedgerEntry, StoreBatch, StoreInputs
 from .handler import WorkRef
 from .rows import Placement, compose_chunk_rows
-from .self_runner import SELF, SelfRunner
+from .self_runner import SELF, SelfRunner, imposed_by
 
 KIND = "chunk"
 #: The actions that record a chunk; ``create`` and ``adopt-write`` also write its rows.
@@ -137,14 +137,13 @@ class ActivityRecords:
                 raise ValueError(f"no id for chunk {key}")
             return found
 
-        decision = getattr(chunk, "decision", None)
         placement = Placement(
             chunk_id=ids[item.key],
             graph=structure,
             project_id=project_id,
             urgency_id=_hub_id(inputs, "urgency", urgency),
             runner_id=runner_id(chunk.runner),
-            imposer_id=runner_id(decision.imposed_by) if decision is not None else None,
+            imposer_id=runner_id(imposed_by(chunk)),
             refs=refs,
             prerequisites=[prerequisite(key) for key in cast(Sequence[str], context["after"])],
             token_hash=inputs.token_hashes.get((KIND, item.key)),
