@@ -27,6 +27,7 @@ class _SeedResult(BaseModel):
     created: bool
     number: int | None = None
     head_sha: str | None = None
+    merge_commit_sha: str | None = None
     differs: dict[str, object] | None = None
 
 
@@ -120,7 +121,10 @@ class FixtureForge:
             raise ForgeRefusal("invalid forge seed batch response") from None
         if len(answer.results) != sum(item.get("op") != "comment" for item in items):
             raise ForgeRefusal("invalid forge seed batch response")
-        return [SeedResult(r.key, r.created, r.number, r.differs or {}, r.head_sha) for r in answer.results]
+        return [
+            SeedResult(r.key, r.created, r.number, r.differs or {}, r.head_sha, r.merge_commit_sha)
+            for r in answer.results
+        ]
 
     def probe(self) -> None:
         """Refuse unless the forge answers its liveness route; changes nothing."""

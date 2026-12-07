@@ -1,16 +1,14 @@
 """Planning a chunk's delivery: the step-3 refusals, and each pull request expanded into its forge seed item.
 
-A *land node* is a graph node whose hub action is :data:`~...graph_structure.LAND_ACTION`. The rules that need no read
-are made in :func:`static_refusals`; those that need the chunk's graph and the env's repositories in
-:func:`expand`, which also builds each pull request's ``pull`` item. Every refusal yields the path of the field at
-fault in its chunk.
-"""
+A *land node* is a graph node whose hub action is :data:`~...graph_structure.LAND_ACTION`. Each refusal yields the path
+of the field at fault in its chunk."""
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Protocol
 
+from ....hub.artifact_seed import GIT_COMMIT
 from ...application import Difference
 from ...backlog import BATCH_ITEMS, ForgeItem, SeedResult, pack
 from ...fillers.text import generate_text
@@ -20,6 +18,8 @@ from ..timeline import Timeline, TimelineRefusal, instant
 
 Path = tuple[str | int, ...]
 
+#: A pull request's checks still running, and what the land node answers while it waits on them.
+PENDING = "pending"
 #: The cause a land node records when its poll times out, beside its own choices.
 POLL_TIMEOUT = "poll-timeout"
 #: The landing policy that lands through no pull request.
@@ -85,8 +85,9 @@ class PlannedPull:
     rows name; ``None`` for a pull request the forge lacks or whose repository the apply creates."""
 
     index: int
+    slug: str
+    #: ``owner/repo``.
     repo: str
-    full_name: str
     branch: str
     base: str
     state: str
@@ -115,7 +116,7 @@ def static_refusals(chunk: Chunk) -> Iterator[tuple[Path, str]]:
         if pull.repo in seen:
             yield (*base, "repo"), f"repository {pull.repo} already has pull request {seen[pull.repo]} of this chunk"
         seen.setdefault(pull.repo, index)
-        if pull.state != "open" and pull.checks == "pending":
+        if pull.state != "open" and pull.checks == PENDING:
             yield (*base, "checks"), f"a {pull.state} pull request has no pending checks"
         if pull.state == "closed" and isinstance(chunk, Delivering | Done):
             yield (*base, "state"), f"a {chunk.status} chunk holds no closed pull request"
@@ -125,7 +126,7 @@ def static_refusals(chunk: Chunk) -> Iterator[tuple[Path, str]]:
             yield (*base, "state"), "a done chunk holds no open pull request"
     branches = {(pull.repo, pull.branch) for pull in chunk.pull_requests}
     for index, artifact in enumerate(chunk.artifacts):
-        if artifact.kind != "git_commit":
+        if artifact.kind != GIT_COMMIT:
             continue
         if artifact.repo is None or artifact.branch is None:
             yield ("artifacts", index), f"git_commit artifact {artifact.name} names no repository and branch"
@@ -173,6 +174,17 @@ def graph_refusals(chunk: Chunk, structure: GraphStructure, timeline: Timeline) 
             yield (
                 ("escalation", "cause"),
                 f"a bounce-cap escalation follows more than {cap} bounces at node {current.node.name}, not {count}",
+            )
+
+
+def landing_refusals(chunk: Chunk, timeline: Timeline) -> Iterator[tuple[Path, str]]:
+    """Each merged pull request dated before its chunk first enters a land node, its bounces placed."""
+    entered = [visit.entered for visit in timeline.visits if visit.node.action == LAND_ACTION]
+    for index, pull in enumerate(chunk.pull_requests):
+        if pull.state == "merged" and pull.at is not None and entered and timeline.resolve(pull.at) < min(entered):
+            yield (
+                ("pull_requests", index, "at"),
+                f"a merged pull request lands no sooner than its chunk enters a node with action {LAND_ACTION}",
             )
 
 
@@ -232,7 +244,7 @@ def expand(
             )
         )
     if isinstance(chunk, Delivering):
-        covered = {item.full_name for item in pulls}
+        covered = {item.repo for item in pulls}
         missing = sorted(_repositories(chunk, places, work_repos) - covered)
         if missing:
             raise DeliveryRefusal(("status",), f"a delivering chunk has a pull request in {', '.join(missing)}")
@@ -307,7 +319,7 @@ def _item(
     }
     if pull.state == "open":
         # The forge's default is passed, which the land node would merge.
-        item["checks"] = "pending"
+        item["checks"] = PENDING
     elif pull.checks is not None:
         item["checks"] = pull.checks
     return item

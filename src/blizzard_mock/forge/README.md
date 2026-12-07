@@ -212,7 +212,9 @@ models in `domain/seed.py`, and the history and transaction ports in
   A pull's differing live commits report UTF-8 file contents as strings, deletions
   as `null`, and non-UTF-8 contents as `{"encoding": "base64", "content": "..."}`.
   Results identify created or existing objects; `check: true` previews the batch
-  without committing it. Pull seeds can write branch history and merge into the base.
+  without committing it. Pull seeds can write branch history and merge into the base;
+  a pull's result carries its branch's `head_sha` and, once merged, the
+  `merge_commit_sha` its merge put on the base, on a rerun or check too.
 - `POST /_seed/reset` clears the forge's metadata and seed bindings,
   levers, check and status data, and App registry, and invalidates the forge's
   opened-repository cache. It preserves the request journal, rate plumbing, and

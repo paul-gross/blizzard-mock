@@ -1,11 +1,8 @@
 """A chunk's delivery rows: each pull request's commit, marker and landing, and each bounce, as the land node leaves
 them.
 
-Every open or merged pull request gets a ``git_commit`` artifact, unless a declared one covers it, and its
-``delivery-pr/`` marker; a merged one also gets its ``merged/`` marker and its ``delivery_repo_landed`` row, with no
-``repository_id``, since its project's link to the repository may be newer than the landing. A chunk with a landing
-that is not ``done`` gets the closure outcome a hub with close writes off leaves: ``skipped`` for each forge issue.
-"""
+A landing carries no ``repository_id``, since its project's link to the repository may be newer. A chunk with a landing
+that is not ``done`` gets the closure outcome a hub with close writes off leaves."""
 
 import json
 import random
@@ -25,19 +22,17 @@ from ...models import Chunk, Done
 from ..snapshot import HUB_SOURCE
 from ..timeline import HUB, Timeline, Visit
 from .epochs import PlacedBounce
-from .planning import POLL_TIMEOUT
+from .planning import PENDING, POLL_TIMEOUT
 
 #: The reason the hub records on a closure it skips for a work source with no closer bound.
 NO_CLOSER_REASON = "no closer bound for source"
-#: What the land node answers while it waits on a pull request's checks.
-PENDING = "pending"
 BOUNCE_ENVELOPE = "bounce-envelope"
 
 
 @dataclass(frozen=True)
 class PullFacts:
-    """One declared pull request as the forge holds it: its repository's slug and ``owner/repo``, and the number and
-    branch head the forge returned."""
+    """One declared pull request as the forge holds it: its repository's slug and ``owner/repo``, and the number,
+    branch head and, once merged, merge commit the forge returned."""
 
     index: int
     slug: str
@@ -47,6 +42,7 @@ class PullFacts:
     number: int
     head_sha: str
     api_base: str
+    merge_commit_sha: str | None = None
 
     @property
     def origin(self) -> str:
@@ -82,12 +78,8 @@ def landed_at(chunk: Chunk, pull: PullFacts, timeline: Timeline) -> datetime | N
 
 
 def _land_visit(timeline: Timeline, at: datetime | None) -> Visit | None:
-    """The land visit a fact dated ``at`` was made in: the last entered by then, else the last of all."""
-    lands = _lands(timeline)
-    if at is not None:
-        before = [visit for visit in lands if visit.entered <= at]
-        if before:
-            return before[-1]
+    """The land visit a fact dated ``at`` was made in, the last entered by then; with no date, the last of all."""
+    lands = [visit for visit in _lands(timeline) if at is None or visit.entered <= at]
     return lands[-1] if lands else None
 
 
@@ -200,8 +192,9 @@ def delivery_rows(
         )
         seq += 1
         at = landings.get(pull.index)
-        if at is not None:
-            rows.append(_asset(chunk_id, node, land.epoch, f"merged/{pull.repo}", pull.head_sha, at, seq))
+        if at is not None and pull.merge_commit_sha is not None:
+            # The landed revision is the merge commit on the base, never the branch tip.
+            rows.append(_asset(chunk_id, node, land.epoch, f"merged/{pull.repo}", pull.merge_commit_sha, at, seq))
             seq += 1
             rows.append(
                 FactRow(
@@ -209,7 +202,7 @@ def delivery_rows(
                     {
                         "chunk_id": chunk_id,
                         "repo": pull.repo,
-                        "commit_hash": pull.head_sha,
+                        "commit_hash": pull.merge_commit_sha,
                         "repository_id": None,
                         "landed_at": at,
                     },

@@ -220,10 +220,12 @@ answers `pending` and polls in place until the node's `poll_timeout` (three hour
 
 The apply then writes, for every open or merged pull request whatever its chunk's status, a `git_commit` artifact at the
 last runner visit before its land visit (unless a declared one names its repository and branch) and its `delivery-pr/`
-marker; a merged one also gets its `merged/` marker and landing, with no `repository_id`. A merged pull request with no
-`at` lands when its chunk left the land visit, else when it entered it. A chunk with a landing that is not `done` gets a
-`skipped` closure per forge issue, as a hub with close writes off leaves it, and a pending close intent per hub item,
-which the hub drains. A `delivering` chunk keeps its route live.
+marker; a merged one also gets its `merged/` marker and landing, with no `repository_id`, each naming the merge commit
+the forge put on the base, as a real hub records the landed revision. A merged pull request with no `at` lands when its
+chunk left the land visit, else when it entered it; one with an `at` lands in the land visit entered by then, and a
+chunk with no history enters its current node no later than its earliest landing. A chunk with a landing that is not
+`done` gets a `skipped` closure per forge issue, as a hub with close writes off leaves it, and a pending close intent
+per hub item, which the hub drains. A `delivering` chunk keeps its route live.
 
 Each bounce is written with its `bounce-envelope` artifact at the land node, naming the pull requests not landed by
 then. A bounce the land node made leaving a declared visit by its choice (`failure` for `poll-timeout`) shares that
@@ -237,7 +239,8 @@ Delivery is refused at its line before any write when the hub would not hold it:
 - a `delivering` chunk off its land node, or without a pull request in each of its repositories and one open;
 - an open pull request whose chunk is `done` or not at its land node, whose `checks` is `passed`, or whose repository
   lands `fast-forward`;
-- a merged pull request whose chunk has not visited its land node, or a merged or closed one with `checks: pending`;
+- a merged pull request whose chunk has not visited its land node or that is dated before the chunk first enters it,
+  or a merged or closed one with `checks: pending`;
 - a closed pull request on a `delivering` or `done` chunk;
 - a pull request in a repository not linked to the chunk's project, a second in one repository, or a repository and
   branch another chunk of the apply declares;

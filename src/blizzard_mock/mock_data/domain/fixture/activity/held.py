@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import cast
 
+from ...hub.artifact_seed import GIT_COMMIT, git_commit_branch
 from ...hub.lease_seed import HUB_RUNNER_ID
 from .timeline import TERMINAL
 
@@ -35,8 +36,6 @@ FACT_TABLES = (
     "artifacts",
     "chunk_bounces",
 )
-#: The kind of an artifact that points at a pushed branch; its ``content`` here is the branch alone.
-GIT_COMMIT = "git_commit"
 
 
 @dataclass(frozen=True)
@@ -363,7 +362,7 @@ def held_chunk(chunk: Mapping[str, object], rows: Rows, names: Names) -> HeldChu
 
 
 def _entered(minted: Mapping[int, datetime], epoch: int | None) -> datetime | None:
-    """When the visit holding ``epoch`` began; a visit no transition left holds the newest epoch."""
+    """When the lease of ``epoch`` was minted, ``None`` for no epoch."""
     return None if epoch is None else minted.get(epoch)
 
 
@@ -374,7 +373,7 @@ def _artifact(row: Mapping[str, object], names: Names) -> HeldArtifact:
     return HeldArtifact(
         str(row["name"]),
         str(row["node_name"]),
-        data.partition(":")[0] if kind == GIT_COMMIT else data,
+        git_commit_branch(data) if kind == GIT_COMMIT else data,
         kind,
         node_id is not None and names.nodes.get(str(node_id), ("", ""))[1] == "hub",
     )

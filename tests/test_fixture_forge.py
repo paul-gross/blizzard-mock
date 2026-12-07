@@ -179,7 +179,7 @@ def test_seed_batch_request_shape_and_results() -> None:
             "results": [
                 {"key": "org/held/bug", "created": True},
                 {"key": "one", "created": False, "number": 4, "differs": {"title": "Old", "comments": 2}},
-                {"key": "pull", "created": True, "number": 5, "head_sha": "abc123"},
+                {"key": "pull", "created": True, "number": 5, "head_sha": "abc123", "merge_commit_sha": "def456"},
             ]
         },
     )
@@ -188,7 +188,7 @@ def test_seed_batch_request_shape_and_results() -> None:
     assert results == [
         SeedResult("org/held/bug", True),
         SeedResult("one", False, 4, {"title": "Old", "comments": 2}),
-        SeedResult("pull", True, 5, head_sha="abc123"),
+        SeedResult("pull", True, 5, head_sha="abc123", merge_commit_sha="def456"),
     ]
     [request] = requests
     assert (request.method, request.url.path) == ("POST", "/_seed/batch")

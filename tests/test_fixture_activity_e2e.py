@@ -539,13 +539,14 @@ def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second
     across = found["toy-api#1"]
     assert (across["status"], across["current_node_name"]) == ("delivering", "deliver")
     assert [(row["repo"], row["commit_hash"]) for row in across["landed_repos"]] == [
-        ("blizzard/toy-api", pulls["toy-api"]["across-api"]["head"]["sha"])
+        ("blizzard/toy-api", pulls["toy-api"]["across-api"]["merge_commit_sha"])
     ]
     assert [(row["repo"], row["number"]) for row in across["open_prs"]] == [
         ("blizzard/toy-web", pulls["toy-web"]["across-web"]["number"])
     ]
     done = found["toy-api#2"]
     assert done["status"] == "done"
+    assert done["landed_repos"][0]["commit_hash"] == pulls["ledger"]["landed"]["merge_commit_sha"]
     for repo, row in (("ledger", done["landed_repos"][0]), ("toy-api", across["landed_repos"][0])):
         on_base = git(target, repo, "merge-base", "--is-ancestor", row["commit_hash"], "refs/heads/main")
         assert on_base.returncode == 0, (repo, on_base.stderr)

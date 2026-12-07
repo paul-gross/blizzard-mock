@@ -8,10 +8,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from ...hub.artifact_seed import GIT_COMMIT
 from ..application import Difference
 from ..models import Chunk, Done, NeedsHuman, Paused, Question, Stopped, WaitingOnHuman
 from ..time import is_relative, resolve_fixture_instant
-from .held import GIT_COMMIT, HeldArtifact, HeldChunk, HeldQuestion, derive_status
+from .held import HeldArtifact, HeldChunk, HeldQuestion, derive_status
 
 
 @dataclass(frozen=True)

@@ -16,7 +16,7 @@ from blizzard_mock.mock_data.domain.fixture.activity.held import Names, held_chu
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan
 from blizzard_mock.mock_data.domain.fixture.backlog import BATCH_ITEMS, ForgeItem, SeedResult
 from blizzard_mock.mock_data.domain.fixture.graph_structure import GraphStructure, structure_of_definition
-from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
+from blizzard_mock.mock_data.domain.fixture.persistence import ForgePull, LedgerEntry
 from blizzard_mock.mock_data.internal.fixture_backlog_writer import write_pulls
 from tests.test_fixture_activity import GATED, NOW, Reader, fixture, held, plan, world
 from tests.test_fixture_activity_delivery import DELIVERY, delivery_reader, refused_at
@@ -28,7 +28,8 @@ BASE = "http://127.0.0.1:9000"
 
 
 class Forge:
-    """A forge that writes each pull request it is sent, answering a number and a branch head per key."""
+    """A forge that writes each pull request it is sent, answering a number, a branch head and a merged one's merge
+    commit per key."""
 
     def __init__(self) -> None:
         self.sent: list[list[ForgeItem]] = []
@@ -36,15 +37,28 @@ class Forge:
     def seed_batch(self, items: Sequence[Mapping[str, object]], *, check: bool) -> Sequence[SeedResult]:
         assert not check
         self.sent.append(list(items))
-        return [SeedResult(str(item["key"]), True, 40 + len(self.sent), {}, f"sha-{item['key']}") for item in items]
+        return [
+            SeedResult(
+                str(item["key"]),
+                True,
+                40 + len(self.sent),
+                {},
+                f"sha-{item['key']}",
+                f"merge-{item['key']}" if item["state"] == "merged" else None,
+            )
+            for item in items
+        ]
 
 
-def held_answers(written: Mapping[str, tuple[int, str]]) -> dict[str, SeedResult]:
+def held_answers(written: Mapping[str, ForgePull]) -> dict[str, SeedResult]:
     """What the forge's check answers for pull requests it already holds as declared."""
-    return {key: SeedResult(key, False, number, {}, head) for key, (number, head) in written.items()}
+    return {
+        key: SeedResult(key, False, pull.number, {}, pull.head_sha, pull.merge_commit_sha)
+        for key, pull in written.items()
+    }
 
 
-def compose(result: ApplicationPlan, written: Mapping[str, tuple[int, str]] | None = None) -> list[FactRow]:
+def compose(result: ApplicationPlan, written: Mapping[str, ForgePull] | None = None) -> list[FactRow]:
     keys = [item.key for item in result.intentions]
     state = inputs(
         identities={("runner", "box"): "rn_box", **{("chunk", key): f"ch_{key}" for key in keys}},
@@ -54,7 +68,7 @@ def compose(result: ApplicationPlan, written: Mapping[str, tuple[int, str]] | No
     return list(ActivityRecords().compose(result.intentions, {}, state).rows)
 
 
-def written_by(result: ApplicationPlan, forge: Forge) -> dict[str, tuple[int, str]]:
+def written_by(result: ApplicationPlan, forge: Forge) -> dict[str, ForgePull]:
     return write_pulls(result.intentions, lambda: forge)
 
 
@@ -82,13 +96,13 @@ def test_a_delivering_chunk_holds_each_commit_its_pr_markers_and_the_merged_repo
         "url": f"{BASE}/o/w/pull/41",
     }
     assert "delivery-pr/o/r/41" in markers
-    assert (markers["merged/o/r"]["data"], markers["merged/o/r"]["node_name"]) == ("sha-c/o/r", "deliver")
+    assert (markers["merged/o/r"]["data"], markers["merged/o/r"]["node_name"]) == ("merge-c/o/r", "deliver")
     assert "merged/o/w" not in markers
     [landed] = table(rows, "delivery_repo_landed")
     assert landed == {
         "chunk_id": "ch_c",
         "repo": "o/r",
-        "commit_hash": "sha-c/o/r",
+        "commit_hash": "merge-c/o/r",
         "repository_id": None,
         "landed_at": NOW - 90 * MINUTE,
     }
@@ -100,6 +114,28 @@ def test_a_delivering_chunk_holds_each_commit_its_pr_markers_and_the_merged_repo
     )
     assert not table(rows, "close_intents")
     assert not table(rows, "route_released")
+
+
+def test_a_landing_dated_before_an_undeclared_land_visit_enters_that_visit_by_then() -> None:
+    chunk = (
+        "  - key: c\n    work: [i1]\n    repositories: [r, w]\n    status: delivering\n    node: deliver\n"
+        "    runner: box\n    pull_requests:\n"
+        "      - {repo: r, branch: feat, state: merged, at: -3h}\n      - {repo: w, branch: feat, state: open}\n"
+    )
+    result = plan(fixture(chunk), delivery_reader())
+    rows = compose(result, written_by(result, Forge()))
+    [landed] = table(rows, "delivery_repo_landed")
+    [route] = table(rows, "route_created")
+    markers = {row["name"]: row for row in table(rows, "artifacts")}
+    assert landed["landed_at"] == route["created_at"] == NOW - 3 * HOUR
+    assert markers["merged/o/r"]["node_name"] == "deliver"
+
+
+def test_a_merged_pull_request_the_forge_names_no_merge_commit_for_writes_no_landing() -> None:
+    result = plan(fixture(TWO_REPOSITORIES), delivery_reader())
+    written = {key: pull._replace(merge_commit_sha=None) for key, pull in written_by(result, Forge()).items()}
+    with pytest.raises(ValueError, match="no merge commit for merged pull request c/o/r"):
+        compose(result, written)
 
 
 def test_a_declared_commit_takes_its_pull_requests_head_and_no_second_commit_is_added() -> None:
@@ -224,7 +260,7 @@ def extended(choices: Mapping[str, Mapping[str, Any]]) -> GraphStructure:
     return found
 
 
-def compose_on(result: ApplicationPlan, written: Mapping[str, tuple[int, str]], graph: GraphStructure) -> list[FactRow]:
+def compose_on(result: ApplicationPlan, written: Mapping[str, ForgePull], graph: GraphStructure) -> list[FactRow]:
     keys = [item.key for item in result.intentions]
     state = inputs(
         identities={("runner", "box"): "rn_box", **{("chunk", key): f"ch_{key}" for key in keys}},

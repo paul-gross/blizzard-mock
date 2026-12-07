@@ -165,6 +165,14 @@ def pulls_of(result: ApplicationPlan, key: str = "c") -> tuple[PlannedPull, ...]
             "a bounce-cap escalation is made at a node with action land",
             id="bounce-cap-off-land",
         ),
+        pytest.param(
+            "  - key: c\n    work: [i1]\n    repositories: [r, w]\n    status: delivering\n    node: deliver\n"
+            "    runner: box\n    history: [{node: build, at: -3h}, {node: signoff, at: -2h}]\n    pull_requests:\n"
+            "      - {repo: r, branch: feat, state: merged, at: -150m}\n      - {repo: w, branch: feat, state: open}\n",
+            "at: -150m",
+            "a merged pull request lands no sooner than its chunk enters a node with action land",
+            id="landing-before-land-visit",
+        ),
     ],
 )
 def test_each_delivery_refusal_names_its_line_before_the_forge_is_asked(chunk: str, needle: str, match: str) -> None:
@@ -220,7 +228,7 @@ def test_a_delivering_chunks_open_pull_request_is_sent_with_stable_defaults_and_
     [item] = result.intentions
     assert item.action == "create"
     [pull] = pulls_of(result)
-    assert (pull.key, pull.full_name, pull.base, pull.state, pull.held) == ("c/o/r", "o/r", "trunk", "open", None)
+    assert (pull.key, pull.repo, pull.base, pull.state, pull.held) == ("c/o/r", "o/r", "trunk", "open", None)
     sent = dict(pull.item)
     assert {name: sent[name] for name in ("op", "repo", "branch", "title", "body", "author", "checks")} == {
         "op": "pull",

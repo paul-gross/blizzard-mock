@@ -1,10 +1,8 @@
 """A chunk's bounces placed among its visits, each at the lease epoch the hub would have recorded it under.
 
-A bounce the land node made as it left a visit, by the choice the bounce names, shares that visit's epoch, and a
-``bounce-cap`` chunk's last bounce shares its escalation's. Every other bounce takes an epoch of its own, which a lease
-the hub owns holds, in date order among the visits. The visit a chunk stands at holds the newest epoch, or the hub never
-polls it, so it is entered after every bounce that does not share its epoch, later than declared where it must be.
-"""
+A bounce made as a land visit left by its choice shares that visit's epoch, and a ``bounce-cap`` chunk's last bounce its
+escalation's. Every other bounce takes its own epoch, held by a hub-owned lease, in date order among the visits; the
+visit the chunk stands at holds the newest, so it is entered after them."""
 
 from dataclasses import dataclass, replace
 from datetime import datetime

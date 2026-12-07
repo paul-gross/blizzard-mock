@@ -314,11 +314,11 @@ class ActivityHandler:
         pulls = [pull for item in resolved for pull in item.pulls]
         if not pulls:
             return list(resolved)
-        declared = {pull.full_name for pull in pulls if isinstance(world.declared("repository", pull.repo), Repository)}
+        declared = {pull.repo for pull in pulls if isinstance(world.declared("repository", pull.slug), Repository)}
         absent = self._reader.absent_repositories(declared) if declared else frozenset[str]()
         answers: dict[str, PlannedPull] = {}
         for batch in delivery.check_batches(pulls):
-            checked = [pull for pull in batch if pull.full_name not in absent]
+            checked = [pull for pull in batch if pull.repo not in absent]
             results = self._reader.check_pulls([pull.item for pull in checked]) if checked else ()
             for pull, result in zip(checked, results, strict=True):
                 if result.key != pull.key:
@@ -434,9 +434,11 @@ class ActivityHandler:
         for path, message in delivery.graph_refusals(chunk, structure, timeline):
             raise entry.refuse(path, message)
         try:
-            delivery.place_bounces(chunk, structure, timeline)
+            placed, _ = delivery.place_bounces(chunk, structure, timeline)
         except DeliveryRefusal as exc:
             raise entry.refuse(exc.path, str(exc)) from None
+        for path, message in delivery.landing_refusals(chunk, placed):
+            raise entry.refuse(path, message)
         return timeline
 
     def _check_decision(self, entry: _Entry, world: _World, node: str, judged_by: str) -> None:
@@ -645,6 +647,8 @@ class ActivityHandler:
             "contents": item.contents,
             "after": tuple(chunk.after),
             "pulls": item.pulls,
+            # Written only with its chunk, so one an earlier apply wrote is held and not sent again.
+            "send": tuple(pull for pull in item.pulls if pull.held is None),
         }
         if hub_item is not None:
             context["hub_item"] = hub_item

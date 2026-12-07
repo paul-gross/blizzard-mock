@@ -7,6 +7,7 @@ from typing import Protocol, cast
 from ..domain.fixture.activity.delivery import PlannedPull
 from ..domain.fixture.application import Intention
 from ..domain.fixture.backlog import FORGE_KINDS, ForgeItem, SeedResult, issue_ledger_id
+from ..domain.fixture.persistence import ForgePull
 from .fixture_ledger import ENV_GLOBAL
 
 
@@ -86,28 +87,22 @@ def write_forge_items(intentions: Sequence[Intention], forge: Callable[[], SeedF
             record(ENV_GLOBAL, item.kind, item.key, store="forge", minted_id=minted)
 
 
-def write_pulls(intentions: Sequence[Intention], forge: Callable[[], SeedForge]) -> dict[str, tuple[int, str]]:
-    """Send the pull requests of each chunk the plan writes that the forge does not hold, one request per check batch,
-    and answer each one's number and ``head_sha`` by its seed key.
-
-    A pull request is written only with its chunk, before the chunk's rows, so one an apply stopped after writing is
-    found by the next apply's check and not sent again."""
+def write_pulls(intentions: Sequence[Intention], forge: Callable[[], SeedForge]) -> dict[str, ForgePull]:
+    """Send the pull requests the plan names to send, one request per check batch, and answer each one as the forge
+    wrote it by its seed key."""
     batches: dict[int, list[PlannedPull]] = {}
     for item in intentions:
-        if item.kind != "chunk" or item.action not in {"create", "adopt-write"}:
-            continue
-        for pull in cast(Sequence[PlannedPull], item.context.get("pulls", ())):
-            if pull.held is None:
-                batches.setdefault(pull.batch, []).append(pull)
+        for pull in cast(Sequence[PlannedPull], item.context.get("send", ())):
+            batches.setdefault(pull.batch, []).append(pull)
     if not batches:
         return {}
     client = forge()
-    written: dict[str, tuple[int, str]] = {}
+    written: dict[str, ForgePull] = {}
     for index in sorted(batches):
         pulls = batches[index]
         results = client.seed_batch([pull.item for pull in pulls], check=False)
         for pull, result in zip(pulls, results, strict=True):
             if result.key != pull.key or result.number is None or result.head_sha is None:
                 raise ValueError(f"forge returned no number and head for pull request {pull.key}")
-            written[pull.key] = (result.number, result.head_sha)
+            written[pull.key] = ForgePull(result.number, result.head_sha, result.merge_commit_sha)
     return written
