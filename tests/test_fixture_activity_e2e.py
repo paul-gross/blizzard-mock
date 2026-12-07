@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -588,3 +589,175 @@ def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second
     ], differing
     assert writes.read_text() == ""
     assert forge(target, f"/repos/blizzard/toy-web/pulls/{pulls['toy-web']['capped']['number']}")["state"] == "open"
+
+
+USAGE_TENANT = "usage-proof"
+
+USAGE_ACTIVITY = """\
+fixture: 1
+kind: activity
+name: ledger
+defaults: {graph: review-gated, project: default, urgency: standard}
+chunks:
+  - key: live
+    work: [w1]
+    status: running
+    node: build
+    runner: box
+    usage: [{kind: spawn, node: build, model: m, input_tokens: 1000, output_tokens: 100, cost_usd: null}]
+  - key: asked
+    work: [w2]
+    status: running
+    node: build
+    runner: box
+    usage: {generate: {every: 1h, for: 7d, models: [m], cost_per_call: [0.02, 0.40]}}
+events:
+  - {kind: turn-interrupted, at: -1h, chunk: live}
+  - {key: noted, kind: flow-landed, at: -30m, message: 'Shipped the fix.'}
+generate: {count: 30, over: 2d, severities: {info: 0.5, warning: 0.5}}
+"""
+
+
+def usage_world(target: FixtureApplyEnvironment) -> Path:
+    directory = world(target)
+    (directory / "activity.yaml").write_text(USAGE_ACTIVITY)
+    return directory
+
+
+def fixture_events(target: FixtureApplyEnvironment, tenant: str) -> list[dict[str, Any]]:
+    """The tenant's events an apply wrote, told apart from the hub's own and open escalations by their ``detail``."""
+    rows = get(target, "/api/events?limit=200", tenant)["events"]
+    return [row for row in rows if isinstance(row["detail"], dict) and "fixture_event" in row["detail"]]
+
+
+def drawn_events(events: list[dict[str, Any]]) -> list[tuple[float, str]]:
+    """Each event's offset from its apply's instant, read off the ``noted`` event at ``-30m``, with its kind."""
+    [noted] = [row for row in events if row["message"] == "Shipped the fix."]
+    instant = datetime.fromisoformat(noted["recorded_at"]) + timedelta(minutes=30)
+    return sorted(
+        (round((datetime.fromisoformat(row["recorded_at"]) - instant).total_seconds()), row["kind"]) for row in events
+    )
+
+
+def tenant_named(target: FixtureApplyEnvironment, name: str) -> str:
+    return next(row["tenant_id"] for row in get(target, "/api/admin/tenants") if row["name"] == name)
+
+
+def usage_of(target: FixtureApplyEnvironment, tenant: str) -> dict[str, list[dict[str, Any]]]:
+    """Each chunk's usage rows, by the first issue it holds."""
+    return {
+        label: get(target, f"/api/chunks/{row['chunk_id']}", tenant)["usage"]
+        for label, row in chunks(target, tenant).items()
+    }
+
+
+def test_usage_and_events_read_back_a_rerun_writes_nothing_and_a_held_event_is_compared(
+    target: FixtureApplyEnvironment,
+) -> None:
+    directory = usage_world(target)
+    applied = report(command(target, "apply", directory, "--tenant", USAGE_TENANT))
+    assert (applied["created"]["chunk"], applied["created"]["event"]) == (2, 32), applied
+    tenant = tenant_named(target, USAGE_TENANT)
+    found = chunks(target, tenant)
+    assert found["toy-api#1"]["cost"]["cost_partial"] is True
+    assert found["toy-api#2"]["cost"]["cost_partial"] is False and found["toy-api#2"]["cost"]["cost_usd"] > 0
+    usage = usage_of(target, tenant)
+    assert len(usage["toy-api#2"]) == 168
+    assert all(0.02 <= row["cost_usd"] <= 0.40 for row in usage["toy-api#2"])
+    events = fixture_events(target, tenant)
+    assert len(events) == 32
+    generated = [row for row in events if row["kind"] not in {"turn-interrupted", "flow-landed"}]
+    assert {row["severity"] for row in generated} <= {"info", "warning"}
+    [interrupted] = [row for row in events if row["chunk_id"] == found["toy-api#1"]["chunk_id"]]
+    assert (interrupted["kind"], interrupted["message"]) == ("turn-interrupted", "Turn interrupted.")
+    held = invariants(target)
+    assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
+
+    writes = target.scratch / "observed-writes.log"
+    writes.write_text("")
+    again = report(observed_apply(target, directory, writes, "--tenant", USAGE_TENANT))
+    assert not any(again["created"].values()) and again["unreconciled"] == [], again
+    assert writes.read_text() == ""
+
+    (directory / "activity.yaml").write_text(USAGE_ACTIVITY.replace("Shipped the fix.", "Shipped it twice."))
+    differing = report(command(target, "apply", directory, "--tenant", USAGE_TENANT), 3)
+    assert [(d["kind"], d["key"], d["field"]) for d in differing["unreconciled"]] == [("event", "noted", "message")]
+    assert sorted(row["message"] for row in fixture_events(target, tenant)) == sorted(row["message"] for row in events)
+
+    grown = USAGE_ACTIVITY.replace(
+        "  - {key: noted,", "  - {kind: worker-no-progress, at: -20m}\n  - {key: noted,"
+    ).replace("\ngenerate: {count", "\n  - {kind: work-item-closed, at: -5m}\ngenerate: {count")
+    (directory / "activity.yaml").write_text(grown)
+    added = report(command(target, "apply", directory, "--tenant", USAGE_TENANT))
+    assert added["created"] == {"event": 2} and added["unreconciled"] == [], added
+    after = fixture_events(target, tenant)
+    assert len(after) == 34
+    assert [row["message"] for row in after].count("Shipped the fix.") == 1
+
+    log = target.scratch / "log"
+    log.mkdir()
+    (log / "events.yaml").write_text(
+        "fixture: 1\nkind: activity\nname: notes\nevents:\n"
+        "  - {kind: credential-check, at: -1h}\n  - {key: kept, kind: flow-landed, at: now, message: Copied.}\n"
+    )
+    for prefix in ("p1-", "p2-"):
+        copy = report(command(target, "apply", log, "--tenant", USAGE_TENANT, "--prefix", prefix))
+        assert copy["created"] == {"event": 2}, copy
+    copies = fixture_events(target, tenant)
+    assert len(copies) == 38
+    assert [row["message"] for row in copies].count("Copied.") == 2
+    held = invariants(target)
+    assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
+
+
+def test_another_seed_into_a_fresh_tenant_gives_as_many_rows_with_other_values(
+    target: FixtureApplyEnvironment,
+) -> None:
+    directory = usage_world(target)
+    report(command(target, "apply", directory, "--tenant", USAGE_TENANT))
+    report(command(target, "apply", directory, "--tenant", "usage-reseeded", "--seed", "2"))
+    first, second = (tenant_named(target, name) for name in (USAGE_TENANT, "usage-reseeded"))
+    usage = [usage_of(target, tenant)["toy-api#2"] for tenant in (first, second)]
+    assert len(usage[0]) == len(usage[1]) == 168
+    assert [row["cost_usd"] for row in usage[0]] != [row["cost_usd"] for row in usage[1]]
+    events = [fixture_events(target, tenant) for tenant in (first, second)]
+    assert len(events[0]) == len(events[1]) == 32
+    drawn = [drawn_events(rows) for rows in events]
+    assert drawn[0] != drawn[1]
+
+
+@pytest.mark.parametrize("boundary", ["after_pending", "after_store_commit"])
+def test_an_apply_stopped_around_the_store_commit_is_finished_by_a_rerun_with_no_row_doubled(
+    target: FixtureApplyEnvironment, boundary: str
+) -> None:
+    directory = usage_world(target)
+    failed = subprocess.run(
+        [
+            str(MOCK / ".venv/bin/python"),
+            "-c",
+            persistence_failure_driver(boundary),
+            "fixture",
+            "apply",
+            str(directory),
+            "--env",
+            "work",
+            "--report",
+            "json",
+            "--tenant",
+            USAGE_TENANT,
+        ],
+        cwd=target.layout.workspace,
+        env=target.env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert failed.returncode == 4, (failed.stdout, failed.stderr)
+    finished = report(command(target, "apply", directory, "--tenant", USAGE_TENANT))
+    assert finished["unreconciled"] == [], finished
+    tenant = tenant_named(target, USAGE_TENANT)
+    usage = usage_of(target, tenant)
+    assert (len(usage["toy-api#1"]), len(usage["toy-api#2"])) == (1, 168)
+    assert len(fixture_events(target, tenant)) == 32
+    again = report(command(target, "apply", directory, "--tenant", USAGE_TENANT))
+    assert not any(again["created"].values()), again

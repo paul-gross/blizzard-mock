@@ -35,6 +35,7 @@ FACT_TABLES = (
     "route_created",
     "artifacts",
     "chunk_bounces",
+    "usage_facts",
 )
 
 
@@ -83,6 +84,21 @@ class HeldArtifact:
 
 
 @dataclass(frozen=True)
+class HeldUsage:
+    """One held usage row, its node by name."""
+
+    kind: str
+    node: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_create_tokens: int
+    cost_usd: float | None
+    estimated_cost_usd: float | None
+
+
+@dataclass(frozen=True)
 class HeldChunk:
     """What a held chunk's rows say, by the names a fixture declares them under.
 
@@ -124,6 +140,8 @@ class HeldChunk:
     imposer: str | None = None
     #: Each bounce's cause and when it was recorded, oldest first.
     bounces: tuple[tuple[str, datetime], ...] = ()
+    #: Its usage rows in the order they were written.
+    usage: tuple[HeldUsage, ...] = ()
 
 
 def derive_status(held: HeldChunk) -> str:
@@ -360,6 +378,27 @@ def held_chunk(chunk: Mapping[str, object], rows: Rows, names: Names) -> HeldChu
                 key=lambda b: b[1],
             )
         ),
+        usage=tuple(
+            _usage(row, names) for row in sorted(rows.get("usage_facts", ()), key=lambda row: int(str(row["id"])))
+        ),
+    )
+
+
+def _cost(value: object) -> float | None:
+    return None if value is None else float(str(value))
+
+
+def _usage(row: Mapping[str, object], names: Names) -> HeldUsage:
+    return HeldUsage(
+        str(row["kind"]),
+        names.node(str(row["node_id"])),
+        str(row["model"]),
+        int(str(row["input_tokens"])),
+        int(str(row["output_tokens"])),
+        int(str(row["cache_read_tokens"])),
+        int(str(row["cache_create_tokens"])),
+        _cost(row["cost_usd"]),
+        _cost(row["estimated_cost_usd"]),
     )
 
 

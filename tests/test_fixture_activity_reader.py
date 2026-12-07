@@ -10,6 +10,7 @@ from sqlalchemy import Boolean, DateTime, Engine, Integer, MetaData, Table, crea
 
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityRecords, References
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldChunk, derive_status
+from blizzard_mock.mock_data.domain.fixture.activity.usage_events import HeldEvent
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal
 from blizzard_mock.mock_data.domain.fixture.backlog import BATCH_ITEMS, SeedResult
 from blizzard_mock.mock_data.domain.fixture.persistence import ReadFixtureStore
@@ -18,6 +19,7 @@ from blizzard_mock.mock_data.internal.fixture_activity import StoreActivityReade
 from blizzard_mock.mock_data.internal.fixture_ledger import read_ledger
 from blizzard_mock.mock_data.internal.fixture_persistence import write_fixture_batch
 from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore
+from tests.support.round_trips import SQLObserver
 from tests.test_fixture_activity import NOW, Reader, fixture, plan, structure, world
 from tests.test_fixture_activity_records import inputs
 from tests.test_fixture_persistence import _hub_store  # pyright: ignore[reportPrivateUsage]
@@ -278,3 +280,93 @@ def test_the_reader_probes_issue_states_a_batch_per_forge_request() -> None:
         (BATCH_ITEMS, True),
         (1, True),
     ]
+
+
+#: Usage written out and generated, and events in both logs: one naming a chunk and the runner, one hub-level.
+USAGE_EVENTS = """\
+fixture: 1
+kind: activity
+name: log
+defaults: {graph: review-gated}
+chunks:
+  - key: a
+    work: [i1]
+    status: running
+    node: build
+    runner: box
+    usage: [{kind: spawn, node: build, model: m, input_tokens: 10, output_tokens: 2, cost_usd: null}]
+  - key: b
+    work: [i2]
+    status: running
+    node: build
+    runner: box
+    usage: {generate: {every: 1h, for: 3h, models: [m], cost_per_call: [0.1, 0.2]}}
+events:
+  - {kind: worker-lost, at: -1h, chunk: a, runner: box, message: Gone.}
+  - {kind: trace-export-failed, at: '2026-06-01T10:00:00Z'}
+generate: {count: 3, over: 1d, severities: {info: 0.5, warning: 0.5}}
+"""
+
+
+class _HeldEvents(_Held):
+    def events(self, event_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldEvent]:
+        return self.adapter.events(event_ids, self_id)
+
+
+@pytest.mark.needs_blizzard
+def test_usage_and_events_read_back_as_declared_with_one_event_read_per_table(tmp_path: Path) -> None:
+    engine = _hub_store(tmp_path / "hub.db")
+    tenant = {"tenant_id": "ten_1"}
+    _insert(engine, "graphs", graph_id="gr_1", name="review-gated", entry_node_id="build", **tenant)
+    for node in structure().nodes:
+        _insert(engine, "graph_nodes", node_id=node.node_id, graph_id="gr_1", name=node.name, **tenant)
+    for table, column, value in (("projects", "project_id", "pj"), ("urgencies", "urgency_id", "ug")):
+        _insert(engine, table, **{column: value, "slug": "default" if table == "projects" else "standard"}, **tenant)
+    _insert(engine, "forges", forge_id="fg", **tenant)
+    _insert(engine, "work_sources", work_source_id="src", slug="gh", forge_id="fg", **tenant)
+    store = ReflectedStore(engine, tenant="ten_1").prepare()
+    intentions = plan(USAGE_EVENTS, Reader(_world())).intentions
+    events = [item.key for item in intentions if item.kind == "event"]
+    state = inputs(
+        tenant="ten_1",
+        identities={
+            ("runner", "box"): "rn_box",
+            ("chunk", "a"): "ch_a",
+            ("chunk", "b"): "ch_b",
+            **{("event", key): f"evt_{index}" for index, key in enumerate(events)},
+        },
+        graphs={"review-gated": replace(structure(), graph_id="gr_1")},
+    )
+    write_fixture_batch(tmp_path, store, compose_store_batch((ActivityRecords(),), intentions, {}, state))
+    ledger = read_ledger(tmp_path, "ten_1")
+    entry = ledger[("ten_1", "chunk", "a", "hub")]
+    ledger[("ten_1", "runner", "box", "hub")] = replace(entry, kind="runner", key="box", minted_id="rn_box")
+    adapter = StoreActivityReader(
+        instant=NOW,
+        tenant=lambda: "ten_1",
+        ledger=lambda: ledger,
+        store=lambda: store,
+        config=lambda: {},
+        graphs=lambda names: {},
+        sources=lambda: {"gh": "src"},
+        forge=lambda: pytest.fail("no forge read"),
+        projects=lambda: {},
+        self_runner=lambda: pytest.fail("no runner read"),
+    )
+    snapshot = adapter.snapshot(frozenset(), References(chunks=frozenset("ab"), events=frozenset(events)))
+    assert set(snapshot.events) == set(events)
+    with SQLObserver(engine) as observed:
+        held = adapter.events({f"evt_{index}" for index in range(len(events))}, None)
+    assert len(observed.statements) == 2
+    assert {(found.kind, found.chunk, found.runner) for found in held.values()} >= {
+        ("worker-lost", "a", "box"),
+        ("trace-export-failed", None, None),
+    }
+    as_self = adapter.events({f"evt_{index}" for index in range(len(events))}, "rn_box")
+    assert ("worker-lost", "a", "self") in {(found.kind, found.chunk, found.runner) for found in as_self.values()}
+    world = _world(chunks=snapshot.chunks, held=frozenset({"ch_a", "ch_b"}), events=snapshot.events)
+    result = plan(USAGE_EVENTS, _HeldEvents(world, adapter))
+    assert result.differences == ()
+    assert {item.action for item in result.intentions} == {"unchanged"}
+    usage = adapter.held(["ch_b"], None)["ch_b"].usage
+    assert (len(usage), {row.node for row in usage}) == (3, {"build"})

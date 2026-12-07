@@ -1,11 +1,12 @@
-"""The activity kind's store contribution: the chunks the plan creates, as rows and pending ledger reservations."""
+"""The activity kind's store contribution: the chunks and events the plan creates, as rows and pending ledger
+reservations."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import cast
 
 from ...facts import FactRow
-from ...ids import CHUNK_PREFIX
+from ...ids import CHUNK_PREFIX, EVENT_PREFIX
 from ..application import Intention
 from ..models import Chunk
 from ..persistence import EntropyNeed, ForgePull, LedgerEntry, StoreBatch, StoreInputs
@@ -13,6 +14,9 @@ from .delivery import PlannedPull, PullFacts
 from .handler import WorkRef
 from .rows import Placement, compose_chunk_rows
 from .self_runner import SELF, SelfRunner, imposed_by
+from .usage_events import PlannedEvent, PlannedUsage
+from .usage_events.events import KIND as EVENT
+from .usage_events.events import event_row
 
 KIND = "chunk"
 #: The actions that record a chunk; ``create`` and ``adopt-write`` also write its rows.
@@ -21,12 +25,15 @@ _ROWS = frozenset({"create", "adopt-write"})
 
 
 def _work(
-    intentions: Sequence[Intention], tenant: str, ledger: Mapping[tuple[str, str, str, str], LedgerEntry]
+    intentions: Sequence[Intention],
+    tenant: str,
+    ledger: Mapping[tuple[str, str, str, str], LedgerEntry],
+    kind: str = KIND,
 ) -> Iterator[tuple[Intention, LedgerEntry | None]]:
     for item in intentions:
-        if item.kind != KIND or item.action not in _WRITES:
+        if item.kind != kind or item.action not in _WRITES:
             continue
-        previous = ledger.get((tenant, KIND, item.key, "hub"))
+        previous = ledger.get((tenant, kind, item.key, "hub"))
         if previous is not None and previous.state == "done":
             previous = None
         yield item, previous
@@ -42,10 +49,10 @@ def _held_id(ledger: Mapping[tuple[str, str, str, str], LedgerEntry], tenant: st
 
 
 class ActivityRecords:
-    """Chunks the plan creates, as rows and pending ledger reservations; an adopted pending one is reserved again so
-    the batch marks it done."""
+    """Chunks and events the plan creates, as rows and pending ledger reservations; an adopted pending one is reserved
+    again so the batch marks it done."""
 
-    kinds = frozenset({KIND})
+    kinds = frozenset({KIND, EVENT})
 
     def entropy(
         self,
@@ -61,6 +68,11 @@ class ActivityRecords:
             token = _record(item).runner is not None
             if prefix or token:
                 needs.append(EntropyNeed(KIND, item.key, prefix, token))
+        needs += [
+            EntropyNeed(EVENT, item.key, EVENT_PREFIX, False)
+            for item, _ in _work(intentions, tenant, ledger, EVENT)
+            if item.action == "create" and not item.context.get("id")
+        ]
         return tuple(needs)
 
     def compose(
@@ -72,6 +84,8 @@ class ActivityRecords:
         timestamp = inputs.instant.isoformat()
         work = list(_work(intentions, inputs.tenant, ledger))
         ids = {item.key: self._id(item, inputs) for item, _ in work}
+        # A held chunk the apply leaves as it is is named by the id it holds, recorded or not.
+        named = {**_held_chunks(intentions), **ids}
         rows: list[FactRow] = []
         entries: list[LedgerEntry] = []
         for item, previous in work:
@@ -90,7 +104,13 @@ class ActivityRecords:
             if item.action not in _ROWS:
                 continue
             anchor = datetime.fromisoformat(previous.created_at) if previous else inputs.instant
-            rows += self._rows(item, ids, ledger, inputs, anchor)
+            rows += self._rows(item, named, ledger, inputs, anchor)
+        for item, previous in _work(intentions, inputs.tenant, ledger, EVENT):
+            event_id = str(item.context.get("id") or inputs.identities[(EVENT, item.key)])
+            created = previous.created_at if previous else timestamp
+            entries.append(LedgerEntry(inputs.tenant, EVENT, item.key, "hub", event_id, None, "pending", created))
+            if item.action == "create":
+                rows.append(_event_row(item, event_id, datetime.fromisoformat(created), named, ledger, inputs))
         return StoreBatch(rows, entries)
 
     @staticmethod
@@ -127,16 +147,10 @@ class ActivityRecords:
                 return None
             if key == SELF:
                 return cast(SelfRunner, context["self"]).runner_id
-            found = inputs.identities.get(("runner", key)) or _held_id(ledger, inputs.tenant, "runner", key)
-            if found is None:
-                raise ValueError(f"no id for runner {key}")
-            return found
+            return _runner_id(key, ledger, inputs)
 
         def prerequisite(key: str) -> str:
-            found = ids.get(key) or inputs.identities.get((KIND, key)) or _held_id(ledger, inputs.tenant, KIND, key)
-            if found is None:
-                raise ValueError(f"no id for chunk {key}")
-            return found
+            return _chunk_id(key, ids, ledger, inputs)
 
         placement = Placement(
             chunk_id=ids[item.key],
@@ -152,6 +166,7 @@ class ActivityRecords:
             source_linked=inputs.source_links.get((project_id, sources[0][0])) if sources else None,
             adopted=item.action == "adopt-write",
             pulls=_pulls(item, inputs),
+            usage=cast(Sequence[PlannedUsage], context.get("usage", ())),
         )
         return compose_chunk_rows(
             chunk,
@@ -163,6 +178,48 @@ class ActivityRecords:
             if chunk.runner == SELF
             else chunk.runner or "workspace",
         )
+
+
+def _held_chunks(intentions: Sequence[Intention]) -> dict[str, str]:
+    return {
+        item.key: str(item.context["id"])
+        for item in intentions
+        if item.kind == KIND and item.action not in _WRITES and item.context.get("id")
+    }
+
+
+def _runner_id(key: str, ledger: Mapping[tuple[str, str, str, str], LedgerEntry], inputs: StoreInputs) -> str:
+    found = inputs.identities.get(("runner", key)) or _held_id(ledger, inputs.tenant, "runner", key)
+    if found is None:
+        raise ValueError(f"no id for runner {key}")
+    return found
+
+
+def _chunk_id(
+    key: str, ids: Mapping[str, str], ledger: Mapping[tuple[str, str, str, str], LedgerEntry], inputs: StoreInputs
+) -> str:
+    found = ids.get(key) or inputs.identities.get((KIND, key)) or _held_id(ledger, inputs.tenant, KIND, key)
+    if found is None:
+        raise ValueError(f"no id for chunk {key}")
+    return found
+
+
+def _event_row(
+    item: Intention,
+    event_id: str,
+    anchor: datetime,
+    ids: Mapping[str, str],
+    ledger: Mapping[tuple[str, str, str, str], LedgerEntry],
+    inputs: StoreInputs,
+) -> FactRow:
+    """An event's row, its chunk resolved through the same ids a prerequisite is."""
+    event = cast(PlannedEvent, item.context["record"])
+    chunk_id = None if event.chunk is None else _chunk_id(event.chunk, ids, ledger, inputs)
+    if event.runner == SELF:
+        runner_id: str | None = cast(SelfRunner, item.context["self"]).runner_id
+    else:
+        runner_id = None if event.runner is None else _runner_id(event.runner, ledger, inputs)
+    return event_row(event, event_id, event.at(anchor), chunk_id, runner_id)
 
 
 def _pulls(item: Intention, inputs: StoreInputs) -> list[PullFacts]:

@@ -11,6 +11,7 @@ from ..graph_structure import GraphStructure
 from ..persistence import LedgerEntry
 from .held import HeldChunk
 from .self_runner import HeldMirror, SelfFacts
+from .usage_events import HeldEvent
 
 #: The graph a chunk is minted on when neither it nor its fixture's defaults name one.
 DEFAULT_GRAPH = "default-delivery"
@@ -22,7 +23,8 @@ HUB_SOURCE = "hub"
 
 @dataclass(frozen=True)
 class References:
-    """The keys an apply's activity declarations name: its chunks and their prerequisites, work, runners, and people."""
+    """The keys an apply's activity declarations name: its chunks and their prerequisites, work, runners, and people,
+    and its events with the chunks and runners they name."""
 
     chunks: frozenset[str] = frozenset()
     work: frozenset[str] = frozenset()
@@ -30,6 +32,7 @@ class References:
     people: frozenset[str] = frozenset()
     #: Whether a declared chunk has a transcript, so session files need somewhere safe to go.
     transcripts: bool = False
+    events: frozenset[str] = frozenset()
 
 
 def issue_ids(ledger: Iterable[LedgerEntry]) -> dict[str, str]:
@@ -101,6 +104,8 @@ class ActivitySnapshot:
     self_facts: SelfFacts | None = None
     #: The tenant's runner-store ledger rows of the referenced chunks, when they name ``self``.
     mirrors: Mapping[str, LedgerEntry] = field(default_factory=dict[str, LedgerEntry])
+    #: The tenant's ledger rows of the referenced events, by key.
+    events: Mapping[str, LedgerEntry] = field(default_factory=dict[str, LedgerEntry])
 
 
 class ActivityReader(Protocol):
@@ -112,6 +117,11 @@ class ActivityReader(Protocol):
 
     def held(self, chunk_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldChunk]:
         """What each of the given chunks the store holds says of itself, one read per fact table and batch; the runner
+        ``self_id`` names reads back as ``self``."""
+        ...
+
+    def events(self, event_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldEvent]:
+        """The held event of each given id, found by its ``detail``; one read per event table and batch. The runner
         ``self_id`` names reads back as ``self``."""
         ...
 

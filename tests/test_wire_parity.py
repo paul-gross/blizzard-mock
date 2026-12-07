@@ -32,7 +32,11 @@ import pytest
 from pydantic import BaseModel
 
 import blizzard_mock.mock_hub.domain.wire as mirror
-from blizzard_mock.mock_data.domain.hub.event_seed import EXPORT_EVENT_KINDS, HUB_EVENT_KINDS
+from blizzard_mock.mock_data.domain.hub.event_seed import (
+    EXPORT_EVENT_KINDS,
+    HUB_EVENT_KINDS,
+    PROJECTED_EVENT_KINDS,
+)
 from blizzard_mock.mock_data.domain.seeding import HUB_GLOBAL_TABLES
 from blizzard_mock.mock_hub.api import deps
 from blizzard_mock.mock_hub.domain import service as hub_service
@@ -51,6 +55,7 @@ _FACT_KINDS_SOURCE = _BLIZZARD / "src" / "blizzard" / "foundation" / "fact_kinds
 _EVENT_LOG_SOURCE = _BLIZZARD / "src" / "blizzard" / "foundation" / "event_log.py"
 _HUB_EVENTS_SOURCE = _BLIZZARD / "src" / "blizzard" / "hub" / "domain" / "observability" / "hub_events.py"
 _HUB_SCHEMA_SOURCE = _BLIZZARD / "src" / "blizzard" / "hub" / "store" / "schema.py"
+_CHUNK_MODEL_SOURCE = _BLIZZARD / "src" / "blizzard" / "hub" / "domain" / "chunk" / "model.py"
 _CLAIM_DENIALS_SOURCE = _BLIZZARD / "src" / "blizzard" / "foundation" / "claim_denials.py"
 
 
@@ -645,6 +650,31 @@ def test_hub_event_kinds_match_the_real_vocabulary() -> None:
     hub_kinds = _literal_values(_sibling(_HUB_EVENTS_SOURCE), "HubEventKind")
     assert set(HUB_EVENT_KINDS) == hub_kinds
     assert set(EXPORT_EVENT_KINDS) == hub_kinds & event_kinds, "shared event vocabulary differs"
+
+
+def _named_set(source: str, name: str) -> set[str]:
+    """A module-level ``name = frozenset({...})`` of string constants, each written out or named by one."""
+    assigned = {
+        target.id: node.value
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Name)
+    }
+    value = assigned.get(name)
+    assert isinstance(value, ast.Call) and len(value.args) == 1 and isinstance(value.args[0], ast.Set), (
+        f"unsupported {name} declaration"
+    )
+    return {
+        str(ast.literal_eval(assigned[item.id] if isinstance(item, ast.Name) else item)) for item in value.args[0].elts
+    }
+
+
+@needs_blizzard
+def test_projected_event_kinds_match_the_real_set() -> None:
+    """The event filler draws no projected kind, so one the mock never learned would be written as a row the hub
+    never records."""
+    assert set(PROJECTED_EVENT_KINDS) == _named_set(_sibling(_CHUNK_MODEL_SOURCE), "PROJECTED_EVENT_KINDS")
 
 
 @needs_blizzard

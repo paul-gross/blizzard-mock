@@ -1172,15 +1172,6 @@ def test_backlog_is_planned_beside_a_shell_resolving_its_references_in_the_same_
     assert not (tmp_path / "fixtures").exists()
 
 
-def test_an_unapplied_field_is_still_refused_before_any_read(tmp_path: Path) -> None:
-    fixture = tmp_path / "activity.yaml"
-    fixture.write_text("fixture: 1\nkind: activity\nname: g\nevents: [{kind: needs-human, at: now}]\n")
-    fleet = _Fleet(tmp_path, [_FIRST])
-    with pytest.raises(ApplicationRefusal, match=r"activity.yaml:\d+: events is not yet applied"):
-        app.check_fixtures([fixture], "work", tmp_path, collaborators=fleet.reads())
-    assert fleet.events == []
-
-
 def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_instants() -> None:
     created = datetime(2026, 1, 1, tzinfo=UTC)
     linked = datetime(2026, 1, 2, tzinfo=UTC)

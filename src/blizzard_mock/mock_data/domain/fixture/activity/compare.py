@@ -13,6 +13,7 @@ from ..application import Difference
 from ..models import Chunk, Done, NeedsHuman, Paused, Question, Stopped, WaitingOnHuman
 from ..time import is_relative, resolve_fixture_instant
 from .held import HeldArtifact, HeldChunk, HeldQuestion, derive_status
+from .usage_events.usage import PlannedUsage, usage_differences
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class Declared:
     work: Sequence[tuple[str, str, str | None]]
     usernames: Mapping[str, str]
     contents: Mapping[int, str]
+    usage: Sequence[PlannedUsage] = ()
 
 
 class _Found:
@@ -239,6 +241,7 @@ def differences(declared: Declared, held: HeldChunk) -> list[Difference]:
         found.check("after", sorted(held.after), sorted(chunk.after))
     _artifacts(found, declared, held)
     _bounces(found, chunk, held)
+    found.differences.extend(usage_differences(chunk, declared.usage, held.usage))
     if status == chunk.status:
         _status_facts(found, declared, held)
     return found.differences

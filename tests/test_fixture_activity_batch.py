@@ -1,4 +1,5 @@
-"""Writing N chunks takes one insert per table per batch, however their statuses and deliveries mix."""
+"""Writing N chunks, usage rows or events takes one insert per table per batch, however their statuses and deliveries
+mix."""
 
 import math
 import sqlite3
@@ -93,6 +94,32 @@ def test_delivery_rows_take_one_multi_row_insert_per_table_per_parameter_batch(t
     batch = compose_store_batch((ActivityRecords(),), result.intentions, {}, state)
     assert {"artifacts", "delivery_repo_landed", "chunk_bounces"} <= {row.table for row in batch.rows}
     assert_one_insert_per_table_per_batch(tmp_path, batch, keys)
+
+
+def test_usage_rows_and_events_take_one_multi_row_insert_per_table_per_parameter_batch(tmp_path: Path) -> None:
+    count = 48
+    text = fixture(
+        "  - {key: c0, work: [i0], status: running, node: build, runner: box, "
+        f"usage: {{generate: {{every: 1h, for: {count}h, models: [m], cost_per_call: [0.1, 0.2]}}}}}}\n",
+        "defaults: {graph: review-gated}\n"
+        "events: [{kind: trace-export-failed, at: -1h}, {kind: trace-export-recovered, at: now}]\n"
+        f"generate: {{count: {count}, over: 2d, severities: {{info: 0.6, warning: 0.3, critical: 0.1}}}}\n",
+    )
+    intentions = plan(text, issues={"i0": "o/r#0"}).intentions
+    events = [item.key for item in intentions if item.kind == "event"]
+    state = inputs(
+        identities={
+            ("runner", "box"): "rn_box",
+            ("chunk", "c0"): "ch_c0",
+            **{("event", key): f"evt_{index}" for index, key in enumerate(events)},
+        },
+        token_hashes={("chunk", "c0"): "hash_c0"},
+        issue_ids={"i0": "o/r#0"},
+    )
+    batch = compose_store_batch((ActivityRecords(),), intentions, {}, state)
+    tables = [row.table for row in batch.rows]
+    assert (tables.count("usage_facts"), tables.count("event_log"), tables.count("hub_event_log")) == (count, count, 2)
+    assert_one_insert_per_table_per_batch(tmp_path, batch, ["c0"])
 
 
 def assert_one_insert_per_table_per_batch(tmp_path: Path, batch: StoreBatch, keys: list[str]) -> None:
