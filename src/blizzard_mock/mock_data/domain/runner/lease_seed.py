@@ -80,6 +80,11 @@ TRANSITIONED = "transitioned"
 REAPED = "reaped"
 FAILED = "failed"
 ESCALATED = "escalated"
+PARKED = "parked"
+RELEASED = "released"
+PREEMPTED = "preempted"
+#: The runner's published closure reasons, mirrored by value; the two mint reasons are store-only.
+PUBLISHED_REASONS = (TRANSITIONED, REAPED, FAILED, ESCALATED, PARKED, RELEASED, PREEMPTED)
 OWNER_UNRESOLVABLE_MINT = "owner-unresolvable-mint"
 NO_ACCEPTABLE_HARNESS_MINT = "no-acceptable-harness-mint"
 ESCALATION_REASONS = (ESCALATED, OWNER_UNRESOLVABLE_MINT, NO_ACCEPTABLE_HARNESS_MINT)

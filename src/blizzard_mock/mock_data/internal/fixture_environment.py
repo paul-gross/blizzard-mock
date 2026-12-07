@@ -28,6 +28,19 @@ class FixtureEnvironment:
     hub_runtime: Path
     runner_runtime: Path
 
+    def transcripts_root(self, declared: str) -> Path:
+        """Fence the runner host file's ``transcripts_root`` to the env's own scratch directory: it is where session
+        files are written, and a blank one means the developer's own ``~/.claude/projects``."""
+        scratch = self.variables.get("BLIZZARD_MOCK_SCRATCH_ROOT", "")
+        if not scratch or not Path(scratch).is_absolute():
+            raise EnvironmentRefusal("environment has no BLIZZARD_MOCK_SCRATCH_ROOT to hold transcripts")
+        root = Path(scratch).resolve() / self.variables["WINTER_ENV"]
+        if not declared:
+            raise EnvironmentRefusal("the runner host file names no transcripts_root")
+        if not Path(declared).is_absolute() or not Path(declared).resolve().is_relative_to(root):
+            raise EnvironmentRefusal(f"transcripts_root {declared} is not inside {root}")
+        return Path(declared).resolve()
+
     def validate_forge_url(self, url: str) -> None:
         """Fence an endpoint supplied by a fixture or existing configuration."""
         _validate_origin(url, int(self.variables["BZ_FORGE_PORT"]), "forge")

@@ -167,16 +167,6 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
             "escalation: {cause: bounce-cap, at: -1h}}",
             "escalation cause bounce-cap",
         ),
-        ("{key: c, work: [i1], status: running, node: build, runner: self}", "runner self"),
-        (
-            "{key: c, work: [i1], status: running, node: build, runner: box, transcript: {generate: {turns: 2}}}",
-            "transcript",
-        ),
-        (
-            "{key: c, work: [i1], status: needs_human, node: build, runner: box, escalation: {cause: spend-cap, "
-            "at: -1h}, takeover: {by: dana, at: -1m}}",
-            "takeover",
-        ),
         (
             "{key: c, work: [i1], status: running, node: build, runner: box, usage: [{kind: spawn, node: build, "
             "model: m, input_tokens: 1, output_tokens: 1, cost_usd: 1.0}]}",

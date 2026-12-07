@@ -20,6 +20,7 @@ from blizzard_mock.clock import SystemClock
 
 from ..domain.facts import FactRow
 from ..domain.fixture.activity import ActivityHandler, ActivityRecords, WorkRef, hub_item_chunks, issue_ids
+from ..domain.fixture.activity.self_runner import MirrorInputs, brake_rows, compose_mirrors, needs_brake
 from ..domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -88,6 +89,7 @@ from .fixture_loader import FixtureRefusal, parse_fixture
 from .fixture_locations import fixture_locations
 from .fixture_persistence import write_fixture_batch
 from .fixture_runners import StoreRunnersReader
+from .fixture_self_runner import EnvSelfRunner
 from .reflected_store import ReflectedStore, create_seed_engine
 
 _STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (
@@ -220,6 +222,7 @@ class ReadCollaborators:
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
     read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
     read_graph_structures: Callable[[str, str, frozenset[str]], dict[str, GraphStructure]] = read_graph_structures
+    open_self_runner: Callable[[FixtureEnvironment, bool], EnvSelfRunner] = EnvSelfRunner
 
 
 @dataclass(frozen=True)
@@ -244,6 +247,7 @@ class Collaborators:
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
     read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
     read_graph_structures: Callable[[str, str, frozenset[str]], dict[str, GraphStructure]] = read_graph_structures
+    open_self_runner: Callable[[FixtureEnvironment, bool], EnvSelfRunner] = EnvSelfRunner
 
 
 def _collaborators() -> Collaborators:
@@ -281,6 +285,7 @@ def _reads(collaborators: Collaborators) -> ReadCollaborators:
         collaborators.read_graphs,
         collaborators.read_offline_cutoff,
         collaborators.read_graph_structures,
+        collaborators.open_self_runner,
     )
 
 
@@ -329,6 +334,8 @@ class _Reader:
         tenant_id: str | None,
         ledger: Ledger,
         instant: datetime,
+        *,
+        writable: bool = False,
     ) -> None:
         self.environment = environment
         self.collaborators = collaborators
@@ -338,6 +345,8 @@ class _Reader:
         self.store: ReadStoreAccess | None = None
         self.hub: HubSnapshot | None = None
         self.instant = instant
+        #: The env's runner, which reads nothing until a chunk names ``self``.
+        self.self_runner = collaborators.open_self_runner(environment, writable)
 
     def read_hub(self) -> HubSnapshot:
         """The selected tenant's snapshot, read once per plan."""
@@ -405,6 +414,8 @@ class _Reader:
             graphs=self.graph_structures,
             sources=source_ids,
             forge=forge,
+            projects=self.project_ids,
+            self_runner=lambda: self.self_runner,
         )
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
@@ -791,7 +802,7 @@ def _handlers(
     handlers: dict[str, KindHandler] = {
         "shell": ShellHandler(reader),
         "runners": RunnersHandler(reader.runners()),
-        "activity": ActivityHandler(reader.activity(), seed),
+        "activity": ActivityHandler(reader.activity(), seed, reader.self_runner),
         "graphs": GraphHandler(reader, inventory_unknown=reader.tenant_id is None),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
         "gardening": GardeningHandler(_GardenReader(reader), seed, graph_inventory_unknown=reader.tenant_id is None),
@@ -819,6 +830,12 @@ class _Prepared:
     repositories: tuple[tuple[Intention, bool, bool], ...]
     store: ReadStoreAccess | None
     writer: WriteFixtureStore | None
+    runner: EnvSelfRunner
+
+    def close(self) -> None:
+        if self.store is not None:
+            self.store.close()
+        self.runner.close()
 
 
 def _load(
@@ -877,7 +894,14 @@ def _plan(
             return ReadStoreAccess(access.reader, access.close)
 
         collaborators = replace(collaborators, open_store=open_for_apply)
-    reader = _Reader(loaded.environment, collaborators, tenant_id, loaded.ledger, instant)
+    reader = _Reader(
+        loaded.environment,
+        collaborators,
+        tenant_id,
+        loaded.ledger,
+        instant,
+        writable=open_write_store is not None,
+    )
     try:
         plan = plan_application(
             loaded.documents,
@@ -891,10 +915,18 @@ def _plan(
         tenant = loaded.selection.intention()
         if tenant is not None:
             plan = ApplicationPlan((tenant, *plan.intentions), plan.differences)
-        return _Prepared(plan, reader.identities, tuple(repositories), reader.store, writers[0] if writers else None)
+        return _Prepared(
+            plan,
+            reader.identities,
+            tuple(repositories),
+            reader.store,
+            writers[0] if writers else None,
+            reader.self_runner,
+        )
     except BaseException:
         if reader.store is not None:
             reader.store.close()
+        reader.self_runner.close()
         raise
 
 
@@ -918,8 +950,7 @@ def check_fixtures(
         try:
             return prepared.plan
         finally:
-            if prepared.store is not None:
-                prepared.store.close()
+            prepared.close()
     except (SchemaDriftError, SQLAlchemyError) as exc:
         raise ApplicationRefusal(str(exc)) from None
 
@@ -1038,8 +1069,7 @@ def apply_fixtures(
             raise ApplyFailure(str(exc)) from None
         return prepared.plan
     finally:
-        if prepared.store is not None:
-            prepared.store.close()
+        prepared.close()
 
 
 def _instant(value: object) -> datetime:
@@ -1116,6 +1146,9 @@ def _write(
 ) -> None:
     environment, plan = loaded.environment, prepared.plan
     written: dict[tuple[str, str], str] = {}
+    # Before any other effect, so a runner tick already past its brake check ends before there is work to claim.
+    if needs_brake(plan.intentions) and not prepared.runner.paused():
+        prepared.runner.write(brake_rows(instant))
 
     def record(
         tenant_id: str, kind: str, key: str, store: str = "hub", *, minted_id: str | None, after_ref: int | None = None
@@ -1328,19 +1361,15 @@ def _write(
             resolved.append(replace(item, context=context))
         intentions = tuple(resolved)
     # Store writes follow config writes, so a row may name a record the same apply created.
-    batch = compose_store_batch(
-        _STORE_CONTRIBUTORS,
-        intentions,
-        loaded.ledger,
-        _store_inputs(
-            StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
-            loaded,
-            tenant,
-            plan.intentions,
-            written,
-            collaborators,
-        ),
+    inputs = _store_inputs(
+        StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
+        loaded,
+        tenant,
+        plan.intentions,
+        written,
+        collaborators,
     )
+    batch = compose_store_batch(_STORE_CONTRIBUTORS, intentions, loaded.ledger, inputs)
     if batch.entries:
         assert prepared.writer is not None
         migrate()
@@ -1348,6 +1377,22 @@ def _write(
             environment.hub_runtime,
             prepared.writer,
             batch,
+            after_pending=collaborators.after_pending,
+            after_store_commit=collaborators.after_store_commit,
+        )
+    # The runner's mirrors follow the hub's rows; each session file lands before the rows naming it.
+    mirrors = compose_mirrors(
+        plan.intentions,
+        MirrorInputs(tenant, instant, loaded.ledger, batch.rows, batch.entries, inputs.graphs, inputs.hub_ids),
+    )
+    for session_id, content in mirrors.sessions.items():
+        prepared.runner.write_session(session_id, content)
+    if mirrors.entries:
+        migrate()
+        collaborators.write_batch(
+            environment.hub_runtime,
+            prepared.runner,
+            StoreBatch(mirrors.rows, mirrors.entries),
             after_pending=collaborators.after_pending,
             after_store_commit=collaborators.after_store_commit,
         )

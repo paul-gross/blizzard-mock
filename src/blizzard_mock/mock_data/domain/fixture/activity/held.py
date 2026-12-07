@@ -66,6 +66,7 @@ class HeldQuestion:
     options: tuple[str, ...]
     at: datetime
     answer: HeldAnswer | None
+    question_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -254,6 +255,7 @@ def _questions(rows: Rows) -> tuple[HeldQuestion, ...]:
                 None
                 if answer is None
                 else HeldAnswer(str(answer["answer"]), str(answer["answered_by"]), _at(answer, "answered_at")),
+                str(row["question_id"]),
             )
         )
     return tuple(found)

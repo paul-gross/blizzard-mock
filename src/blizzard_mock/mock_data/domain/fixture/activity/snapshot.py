@@ -8,6 +8,7 @@ from typing import Protocol
 from ..graph_structure import GraphStructure
 from ..persistence import LedgerEntry
 from .held import HeldChunk
+from .self_runner import SelfRunner
 
 #: The graph a chunk is minted on when neither it nor its fixture's defaults name one.
 DEFAULT_GRAPH = "default-delivery"
@@ -25,6 +26,8 @@ class References:
     work: frozenset[str] = frozenset()
     runners: frozenset[str] = frozenset()
     people: frozenset[str] = frozenset()
+    #: Whether a declared chunk has a transcript, so session files need somewhere safe to go.
+    transcripts: bool = False
 
 
 def issue_ids(ledger: Iterable[LedgerEntry]) -> dict[str, str]:
@@ -67,6 +70,9 @@ class ActivitySnapshot:
     and ``repositories`` a repository slug to its ``owner/repo``. ``issues`` holds the ledger id of each issue an
     earlier apply wrote, and ``hub_items`` the keys of the hub items it posted. ``known`` is false for a tenant the
     apply has yet to create, whose graphs and runners are then unknown.
+
+    When the references name ``self``, ``self_runner`` is what it resolves to, or ``self_refusal`` says why it resolves
+    to nothing, and ``mirrors`` holds the tenant's runner-store ledger rows of the referenced chunks.
     """
 
     instant: datetime
@@ -85,6 +91,9 @@ class ActivitySnapshot:
     hub_items: frozenset[str] = frozenset()
     #: The chunk the hub minted for each hub item an earlier apply posted, by the item's key.
     hub_item_chunks: Mapping[str, str] = field(default_factory=dict[str, str])
+    self_runner: SelfRunner | None = None
+    self_refusal: str | None = None
+    mirrors: Mapping[str, LedgerEntry] = field(default_factory=dict[str, LedgerEntry])
 
 
 class ActivityReader(Protocol):

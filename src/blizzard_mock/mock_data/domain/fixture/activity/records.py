@@ -11,6 +11,7 @@ from ..models import Chunk
 from ..persistence import EntropyNeed, LedgerEntry, StoreBatch, StoreInputs
 from .handler import WorkRef
 from .rows import Placement, compose_chunk_rows
+from .self_runner import SELF, SelfRunner
 
 KIND = "chunk"
 #: The actions that record a chunk; ``create`` and ``adopt-write`` also write its rows.
@@ -123,6 +124,8 @@ class ActivityRecords:
         def runner_id(key: str | None) -> str | None:
             if key is None:
                 return None
+            if key == SELF:
+                return cast(SelfRunner, context["self"]).runner_id
             found = inputs.identities.get(("runner", key)) or _held_id(ledger, inputs.tenant, "runner", key)
             if found is None:
                 raise ValueError(f"no id for runner {key}")
@@ -155,7 +158,9 @@ class ActivityRecords:
             anchor,
             usernames=cast(Mapping[str, str], context["usernames"]),
             contents=cast(Mapping[int, str], context["contents"]),
-            workspace=chunk.runner or "workspace",
+            workspace=cast(SelfRunner, context["self"]).workspaces[project]
+            if chunk.runner == SELF
+            else chunk.runner or "workspace",
         )
 
 

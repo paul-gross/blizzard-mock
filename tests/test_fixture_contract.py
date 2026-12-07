@@ -10,6 +10,7 @@ import pytest
 
 from blizzard_mock.mock_data.domain.fixture import enums
 from blizzard_mock.mock_data.domain.hub.chunk_seed import ESCALATION_CAUSES, STATUSES
+from blizzard_mock.mock_data.domain.runner.lease_seed import PUBLISHED_REASONS
 
 pytestmark = pytest.mark.needs_blizzard
 
@@ -30,6 +31,7 @@ symbols = {
     "VersionRefusal": "blizzard.foundation.runner_version:VersionRefusalReason",
     "EventKind": "blizzard.foundation.event_log:EventLogKind",
     "EventSeverity": "blizzard.foundation.event_log:EventLogSeverity",
+    "LeaseClosureReason": "blizzard.foundation.leases:LeaseClosureReason",
 }
 result = {}
 for name, path in symbols.items():
@@ -85,3 +87,7 @@ def test_guard_detects_divergence() -> None:
     real["UsageKind"] = [*real["UsageKind"], "future"]
     with pytest.raises(AssertionError, match="UsageKind vocabulary differs"):
         _assert_parity(real)
+
+
+def test_the_closure_reasons_a_mirror_writes_are_the_runners_published_ones() -> None:
+    assert sorted(PUBLISHED_REASONS) == sorted(_authoritative()["LeaseClosureReason"])

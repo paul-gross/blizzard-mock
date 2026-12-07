@@ -7,6 +7,13 @@ from datetime import UTC, datetime
 from typing import Protocol, cast
 
 from ..domain.fixture.activity.held import FACT_TABLES, HeldChunk, Names, held_chunk
+from ..domain.fixture.activity.self_runner import (
+    RUNNER_STORE,
+    SELF,
+    SelfRunner,
+    SelfRunnerReader,
+    SelfRunnerUnavailable,
+)
 from ..domain.fixture.activity.snapshot import (
     HUB_SOURCE,
     ActivitySnapshot,
@@ -79,6 +86,8 @@ class StoreActivityReader:
         graphs: Callable[[frozenset[str]], Mapping[str, GraphStructure]],
         sources: Callable[[], Mapping[str, str]],
         forge: Callable[[], ProbeForge],
+        projects: Callable[[], Mapping[str, str]] = lambda: {},
+        self_runner: Callable[[], SelfRunnerReader] | None = None,
     ) -> None:
         self._instant = instant
         self._tenant = tenant
@@ -88,6 +97,41 @@ class StoreActivityReader:
         self._graphs = graphs
         self._sources = sources
         self._forge = forge
+        self._projects = projects
+        self._self_runner = self_runner
+        #: The env runner's id, once a snapshot resolves ``self``, so a held chunk's runner reads back as ``self``.
+        self._self_id: str | None = None
+
+    def _resolve_self(
+        self, store: ReadFixtureStore, transcripts: bool
+    ) -> tuple[SelfRunner | None, HeldRunner | None, str | None]:
+        """What ``self`` resolves to in the tenant and what it serves, or why it resolves to nothing."""
+        assert self._self_runner is not None
+        reader = self._self_runner()
+        try:
+            identity = reader.identity()
+        except SelfRunnerUnavailable as exc:
+            return None, None, str(exc)
+        self._self_id = identity.runner_id
+        rows = store.query_keyed(
+            "runner_registrations", "runner_id", {identity.runner_id}, {"projects", "gates", "registered_at"}
+        )
+        if not rows:
+            return None, None, f"the env's runner {identity.runner_id} is not a runner of this tenant"
+        if rows[0]["registered_at"] is None:
+            return None, None, f"the env's runner {identity.runner_id} has not registered with the hub yet"
+        served_ids = {str(cast(dict[str, object], item).get("project_id")) for item in _json(rows[0]["projects"])}
+        ids = {slug: found for slug, found in self._projects().items() if found in served_ids}
+        workspaces = {
+            slug: workspace
+            for slug, found in ids.items()
+            if (workspace := identity.workspaces.get(slug) or identity.workspaces.get(found))
+        }
+        return (
+            SelfRunner(identity.runner_id, workspaces, reader.transcripts_refusal() if transcripts else None),
+            HeldRunner(frozenset(ids), frozenset(str(name) for name in _json(rows[0]["gates"]))),
+            None,
+        )
 
     def snapshot(self, graphs: frozenset[str], references: References) -> ActivitySnapshot:
         tenant = self._tenant()
@@ -124,6 +168,21 @@ class StoreActivityReader:
                 runners[runner_ids[str(row["runner_id"])]] = HeldRunner(
                     frozenset(served), frozenset(str(name) for name in _json(row["gates"]))
                 )
+        self_runner: SelfRunner | None = None
+        refusal: str | None = None
+        if SELF in references.runners:
+            self_runner, served_by_self, refusal = self._resolve_self(store, references.transcripts)
+            if served_by_self is not None:
+                runners[SELF] = served_by_self
+        mirrors = {
+            entry.key: entry
+            for entry in self._ledger().values()
+            if entry.store == RUNNER_STORE
+            and entry.tenant_id == tenant
+            and entry.kind == "chunk"
+            and entry.key in references.chunks
+            and SELF in references.runners
+        }
         people: dict[str, str] = {}
         if person_ids:
             for row in store.query_keyed("users", "id", set(person_ids), {"id", "username"}):
@@ -150,6 +209,9 @@ class StoreActivityReader:
             issues=issue_ids(self._ledger().values()),
             hub_items=frozenset(entry.key for entry in held if entry.kind == "hub_item"),
             hub_item_chunks=adoptable,
+            self_runner=self_runner,
+            self_refusal=refusal,
+            mirrors=mirrors,
         )
 
     def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
@@ -224,7 +286,10 @@ class StoreActivityReader:
             projects=slugs("projects", "project_id", column_of("project_id")),
             urgencies=slugs("urgencies", "urgency_id", column_of("urgency_id")),
             sources=slugs("work_sources", "work_source_id", sources - {HUB_SOURCE}),
-            runners={str(entry.minted_id): entry.key for entry in ledger if entry.kind == "runner"},
+            runners={
+                **{str(entry.minted_id): entry.key for entry in ledger if entry.kind == "runner"},
+                **({} if self._self_id is None else {self._self_id: SELF}),
+            },
             chunks={str(entry.minted_id): entry.key for entry in ledger if entry.kind == "chunk"},
         )
 
