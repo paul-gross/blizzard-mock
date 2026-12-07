@@ -158,6 +158,7 @@ _ITEMS: list[dict[str, object]] = [
     {"op": "label", "repo": "org/held", "name": "bug"},
     {"op": "issue", "key": "one", "repo": "org/held", "title": "T", "body": "B", "labels": ["bug"]},
     {"op": "comment", "issue_key": "one", "author": "dana", "at": "2026-01-01T00:00:00+00:00", "body": "C"},
+    {"op": "pull", "key": "pull", "repo": "org/held", "branch": "feat", "base": "main", "state": "open"},
 ]
 
 
@@ -178,6 +179,7 @@ def test_seed_batch_request_shape_and_results() -> None:
             "results": [
                 {"key": "org/held/bug", "created": True},
                 {"key": "one", "created": False, "number": 4, "differs": {"title": "Old", "comments": 2}},
+                {"key": "pull", "created": True, "number": 5, "head_sha": "abc123"},
             ]
         },
     )
@@ -186,6 +188,7 @@ def test_seed_batch_request_shape_and_results() -> None:
     assert results == [
         SeedResult("org/held/bug", True),
         SeedResult("one", False, 4, {"title": "Old", "comments": 2}),
+        SeedResult("pull", True, 5, head_sha="abc123"),
     ]
     [request] = requests
     assert (request.method, request.url.path) == ("POST", "/_seed/batch")
@@ -195,7 +198,8 @@ def test_seed_batch_request_shape_and_results() -> None:
 @pytest.mark.parametrize(
     ("status", "body", "message"),
     [
-        (422, {"detail": "comment must accompany its issue"}, "HTTP 422"),
+        (422, {"detail": "comment must accompany its issue"}, r"HTTP 422\)$"),
+        (422, {"message": "branch already exists"}, r"HTTP 422\): branch already exists$"),
         (200, {"results": [{"key": "org/held/bug", "created": "yes"}]}, "invalid forge seed batch response"),
         (200, {"results": [{"key": "org/held/bug", "created": True}]}, "invalid forge seed batch response"),
         (200, ["not", "an", "object"], "invalid forge seed batch response"),

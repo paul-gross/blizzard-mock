@@ -2,11 +2,13 @@
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import cast
 
 import httpx2 as httpx
+import yaml
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from ..domain.fixture.graph_structure import GraphEdge, GraphNode, GraphStructure
+from ..domain.fixture.graph_structure import GraphEdge, GraphNode, GraphStructure, bounce_caps
 from ..domain.fixture.tenant import TenantRecord
 
 
@@ -198,20 +200,32 @@ def _text(row: Mapping[str, object], field: str) -> str:
     return value
 
 
-def _node(row: Mapping[str, object]) -> GraphNode:
+def _node(row: Mapping[str, object], caps: Mapping[str, int]) -> GraphNode:
     choices = row.get("choices", [])
-    if not isinstance(choices, list):
+    action = row.get("action")
+    if not isinstance(choices, list) or not (action is None or isinstance(action, str)):
         raise HubRefusal("invalid hub graph detail")
+    name = _text(row, "name")
     return GraphNode(
         _text(row, "node_id"),
-        _text(row, "name"),
+        name,
         _text(row, "executor"),
         _text(row, "judged_by"),
         tuple(
             (_text(choice, "name"), _text(choice, "choice_id"))
             for choice in TypeAdapter(list[dict[str, object]]).validate_python(choices)
         ),
+        action,
+        caps.get(name),
     )
+
+
+def _declared_caps(detail: Mapping[str, object]) -> dict[str, int]:
+    """The node caps a held graph's source declares: the hub's node rows do not serve them."""
+    definition = yaml.safe_load(_text(detail, "definition_yaml"))
+    if not isinstance(definition, Mapping):
+        raise HubRefusal("invalid hub graph detail")
+    return bounce_caps(cast(Mapping[str, object], definition))
 
 
 def read_graph_structures(
@@ -232,12 +246,13 @@ def read_graph_structures(
                     _get(client, f"/api/graphs/{graph_id}", headers=headers)
                 )
                 nodes = TypeAdapter(list[dict[str, object]]).validate_python(detail.get("nodes", []))
+                caps = _declared_caps(detail)
                 edges = TypeAdapter(list[dict[str, object]]).validate_python(detail.get("edges", []))
                 result[str(name)] = GraphStructure(
                     graph_id,
                     str(name),
                     _text(detail, "entry_node_id"),
-                    tuple(_node(node) for node in nodes),
+                    tuple(_node(node, caps) for node in nodes),
                     tuple(
                         GraphEdge(
                             _text(edge, "from_node_id"),

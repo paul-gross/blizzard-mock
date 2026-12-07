@@ -195,10 +195,16 @@ def prefix_fixtures(fixtures: Sequence[Fixture], prefix: str) -> list[Fixture]:
                 if x.runner is not None:
                     x.runner = ref(x.runner, "runner")
                 x.after = refs(x.after, "chunk")
+                # Every copy shares the env's repositories, so a branch takes the prefix or two copies collide on it.
                 for item in x.pull_requests:
                     item.repo = ref(item.repo, "repository")
+                    item.branch = prefix + item.branch
+                    for c in item.commits:
+                        c.author = ref(c.author, "person")
                 for item in x.artifacts:
                     item.repo = ref(item.repo, "repository")
+                    if item.branch is not None:
+                        item.branch = prefix + item.branch
                 for field in ("paused", "stopped", "takeover"):
                     item = getattr(x, field, None)
                     if item:

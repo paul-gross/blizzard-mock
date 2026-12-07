@@ -1,8 +1,8 @@
 """Composes one ``chunk_bounces`` row (``bzh:facts-not-status``).
 
-A bounce is a coordinator kick-back of one attempt: its ``cause`` is one of the
-hub schema's three, and its ``envelope`` is the raw JSON kick-back payload,
-stored as text exactly as the hub stores it.
+A bounce is a coordinator kick-back of one attempt: its ``cause`` is the land
+node's choice name or ``poll-timeout``, and its ``envelope`` is the raw JSON
+kick-back payload, stored as text exactly as the hub stores it.
 """
 
 from __future__ import annotations
@@ -16,12 +16,12 @@ CAUSE_CONFLICT = "conflict"
 CAUSE_CHECKS = "checks"
 CAUSE_MASTER_MOVED = "master-moved"
 
-#: The causes ``compose_bounce`` accepts — the hub schema's ``chunk_bounces.cause`` set.
+#: The causes the ``create bounce`` verb offers.
 BOUNCE_CAUSES = (CAUSE_CONFLICT, CAUSE_CHECKS, CAUSE_MASTER_MOVED)
 
 
 class BounceCompositionError(Exception):
-    """A ``--cause`` or ``--envelope`` :func:`compose_bounce` cannot honor."""
+    """A cause or ``--envelope`` :func:`compose_bounce` cannot honor."""
 
 
 def compose_bounce(
@@ -35,10 +35,10 @@ def compose_bounce(
     """One ``chunk_bounces`` row.
 
     ``envelope`` left unset composes a minimal payload naming the cause; raises
-    :class:`BounceCompositionError` for an unknown ``cause`` or an ``envelope``
+    :class:`BounceCompositionError` for a blank ``cause`` or an ``envelope``
     that is not a JSON object."""
-    if cause not in BOUNCE_CAUSES:
-        raise BounceCompositionError(f"unknown cause {cause!r} — one of {BOUNCE_CAUSES}")
+    if not cause.strip():
+        raise BounceCompositionError("cause must not be blank")
     if envelope is None:
         envelope = json.dumps({"cause": cause})
     else:
