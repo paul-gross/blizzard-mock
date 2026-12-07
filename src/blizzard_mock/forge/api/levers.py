@@ -36,6 +36,7 @@ _CATALOG: dict[str, str] = {
     LeverKind.REF_CHECKS.value: "action: arm named check runs (pending/failed/success) against a ref, or none",
     LeverKind.BRANCH_PROTECTED.value: "state (per repo+branch): PATCH git/refs on the branch → 422 protected",
     LeverKind.RULESET.value: "state (per repo+pattern): POST git/refs and POST /merges on a matching branch → 422",
+    LeverKind.BRANCH_RULES.value: "state (per repo+branch): rules read on rules/branches and branches; merge → 405",
     LeverKind.REBASE_MERGE_DISALLOWED.value: "state (per repo): rebase disabled",
     LeverKind.SQUASH_MERGE_DISALLOWED.value: "state (per repo): squash disabled",
     LeverKind.MERGE_METHOD_REFUSED.value: "state (per repo and method): merge method refused",

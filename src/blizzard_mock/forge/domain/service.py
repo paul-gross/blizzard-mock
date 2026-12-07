@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from blizzard_mock.forge.domain.app_service import AppService
+from blizzard_mock.forge.domain.branch_rules import BranchRuleSpec, refusal, violations
 from blizzard_mock.forge.domain.checks import CHECK_STATUSES, CheckSpec, ICheckRunStore
 from blizzard_mock.forge.domain.clock import Clock
 from blizzard_mock.forge.domain.errors import (
+    BranchMissing,
     BranchNotFound,
     CompareRefNotFound,
     ForgeError,
@@ -426,6 +428,7 @@ class ForgeService:
         head_sha = self._git.resolve_ref(repo, pull.head)
         if sha is not None and sha != head_sha:
             raise HeadMismatch("Head branch was modified. Review and try the merge again.")
+        self._refuse_by_branch_rules(repo, pull, method)
         if method is MergeMethod.REBASE and self._git.carries_merge_commits(repo, pull.base, pull.head):
             raise NotRebaseable("This branch can't be rebased")
         new_sha = self._land(repo, pull, method, message)
@@ -536,6 +539,7 @@ class ForgeService:
             method=params.method,
             state=params.state,
             seconds=params.seconds,
+            rules=params.rules,
         )
         self._levers.arm(lever)
         return lever
@@ -841,6 +845,46 @@ class ForgeService:
     def _matching(self, kind: LeverKind, repo: Repo) -> list[Lever]:
         return [lever for lever in self._levers.active() if lever.kind is kind and lever.matches(repo.full_name, None)]
 
+    def branch_rules(self, owner: str, name: str, branch: str) -> BranchRuleSpec | None:
+        """The rules ``branch_rules`` armed on ``branch``, whether or not it exists yet."""
+        return self._branch_rules(self.get_repo(owner, name), branch)
+
+    def branch(self, owner: str, name: str, branch: str) -> tuple[str, BranchRuleSpec | None]:
+        """An existing branch's head sha and its armed rules."""
+        repo = self.get_repo(owner, name)
+        if not self._git.branch_exists(repo, branch):
+            raise BranchMissing("Branch not found")
+        return self._git.resolve_ref(repo, branch), self._branch_rules(repo, branch)
+
+    def _branch_rules(self, repo: Repo, branch: str) -> BranchRuleSpec | None:
+        for lever in self._matching(LeverKind.BRANCH_RULES, repo):
+            if lever.branch == branch:
+                return lever.rules
+        return None
+
+    def _refuse_by_branch_rules(self, repo: Repo, pull: PullRequest, method: MergeMethod) -> None:
+        spec = self._branch_rules(repo, pull.base)
+        if spec is None:
+            return
+        violated = violations(spec, method, self._head_check_states(repo, pull.head))
+        if violated:
+            raise MergeRejected(refusal(spec, violated))
+
+    def _head_check_states(self, repo: Repo, head: str) -> dict[str, str]:
+        """Each check run and status context on the head, as ``success``, ``pending``, or
+        ``failure``; a status context reads by its latest entry."""
+        owner, name = _split_full_name(repo.full_name)
+        states: dict[str, str] = {}
+        for run in self.list_check_runs(owner, name, head):
+            if run.status != "completed":
+                states[run.name] = "pending"
+            else:
+                states[run.name] = "success" if run.conclusion in ("success", "neutral", "skipped") else "failure"
+        sha = self._git.resolve_ref(repo, head)
+        for status in reversed(self._statuses.history(repo.full_name, sha)):
+            states[status.context] = "failure" if status.state == "error" else status.state
+        return states
+
     def _refuse_by_ruleset(self, repo: Repo, branch: str) -> None:
         for lever in self._matching(LeverKind.RULESET, repo):
             if lever.pattern is not None and fnmatch.fnmatchcase(branch, lever.pattern):
@@ -855,6 +899,8 @@ def _require_scope(kind: LeverKind, params: LeverParams) -> None:
         raise ValidationError("branch_protected requires repo and branch")
     if kind is LeverKind.RULESET and (params.repo is None or params.pattern is None):
         raise ValidationError("ruleset requires repo and pattern")
+    if kind is LeverKind.BRANCH_RULES and (params.repo is None or params.branch is None or params.rules is None):
+        raise ValidationError("branch_rules requires repo, branch, and rules")
     if kind is LeverKind.PRIVATE_REPOSITORY and params.repo is None:
         raise ValidationError("private_repository requires repo")
     if kind is LeverKind.MERGE_COMMITS_DISALLOWED and params.repo is None:

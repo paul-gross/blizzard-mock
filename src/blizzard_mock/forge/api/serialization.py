@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from blizzard_mock.forge.domain.apps import MockInstallation, MockToken
+from blizzard_mock.forge.domain.branch_rules import BranchRuleSpec
 from blizzard_mock.forge.domain.git import GitCommit, GitCompare
 from blizzard_mock.forge.domain.levers import Lever
 from blizzard_mock.forge.domain.models import CheckRun, Comment, Issue, Label, Repo
@@ -207,6 +208,7 @@ def lever_json(lever: Lever) -> dict[str, Any]:
         "method": lever.method.value if lever.method is not None else None,
         "state": lever.state.value if lever.state is not None else None,
         "seconds": lever.seconds,
+        "rules": lever.rules.model_dump() if lever.rules is not None else None,
     }
 
 
@@ -226,4 +228,65 @@ def access_token_json(token: MockToken) -> dict[str, Any]:
         "token": token.value,
         "expires_at": _ts(expires) if expires is not None else None,
         "permissions": token.permissions,
+    }
+
+
+#: The ruleset every armed ``branch_rules`` reports its rules under.
+_RULESET_ID = 1
+
+
+def branch_rules_json(repo_full: str, spec: BranchRuleSpec) -> list[dict[str, Any]]:
+    """GitHub's ``GET …/rules/branches/{branch}``: one entry per active rule."""
+    source = {"ruleset_source_type": "Repository", "ruleset_source": repo_full, "ruleset_id": _RULESET_ID}
+    rules: list[dict[str, Any]] = []
+    if spec.linear_history:
+        rules.append({"type": "required_linear_history", **source})
+    if spec.required_signatures:
+        rules.append({"type": "required_signatures", **source})
+    if spec.required_approving_review_count:
+        rules.append(
+            {
+                "type": "pull_request",
+                "parameters": {
+                    "required_approving_review_count": spec.required_approving_review_count,
+                    "dismiss_stale_reviews_on_push": False,
+                    "require_code_owner_review": False,
+                    "require_last_push_approval": False,
+                    "required_review_thread_resolution": False,
+                },
+                **source,
+            }
+        )
+    if spec.required_checks:
+        rules.append(
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "required_status_checks": [{"context": name} for name in spec.required_checks],
+                    "strict_required_status_checks_policy": False,
+                },
+                **source,
+            }
+        )
+    return rules
+
+
+def branch_json(repo_full: str, branch: str, sha: str, spec: BranchRuleSpec | None, base_url: str) -> dict[str, Any]:
+    """GitHub's ``GET …/branches/{branch}``. Classic protection shows as ``protected`` with
+    its required checks; a ruleset leaves the branch unprotected here."""
+    classic = spec is not None and spec.source == "classic"
+    contexts = list(spec.required_checks) if spec is not None and classic else []
+    return {
+        "name": branch,
+        "commit": {"sha": sha, "url": f"{base_url}/repos/{repo_full}/commits/{sha}"},
+        "protected": classic,
+        "protection": {
+            "enabled": classic,
+            "required_status_checks": {
+                "enforcement_level": "non_admins" if contexts else "off",
+                "contexts": contexts,
+                "checks": [{"context": name, "app_id": None} for name in contexts],
+            },
+        },
+        "protection_url": f"{base_url}/repos/{repo_full}/branches/{branch}/protection",
     }

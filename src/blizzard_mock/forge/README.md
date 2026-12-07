@@ -85,6 +85,8 @@ armed.
 | `GET /repos/{o}/{r}/git/commits/{sha}` | Immutable commit, tree SHA, parents, author and message |
 | `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1` | Tree entries, including modes, object types, SHA and sizes; `truncated: false` |
 | `GET /repos/{o}/{r}/git/blobs/{sha}` | Immutable blob with base64 content |
+| `GET /repos/{o}/{r}/rules/branches/{branch}` | The ruleset rules on a branch, armed by `branch_rules`: one entry each for `required_linear_history`, `required_signatures`, `pull_request` (`parameters.required_approving_review_count`), `required_status_checks` (`parameters.required_status_checks: [{context}]`), each with `ruleset_source_type`, `ruleset_source`, `ruleset_id`; `[]` when unarmed or armed as classic protection |
+| `GET /repos/{o}/{r}/branches/{branch}` | A branch: `name`, `commit.sha`, `protected`, `protection.required_status_checks` (`enforcement_level`, `contexts`, `checks: [{context, app_id}]`) — classic protection's required checks when `branch_rules` is armed as `classic`, else unprotected and empty; 404 `Branch not found` |
 | `GET /repos/{o}/{r}/git/ref/{ref}` | Resolve a ref (e.g. `heads/main`) → sha |
 | `POST /repos/{o}/{r}/git/refs` | Create a branch (`{"ref": "refs/heads/x", "sha"}`) → 201; 422 `Reference already exists` |
 | `PATCH /repos/{o}/{r}/git/refs/{ref}` | Fast-forward a ref (`force` skips the check); 422 when not a fast-forward |
@@ -144,10 +146,10 @@ Each `/repos/…` route declares its permission (`write` covers `read`):
 
 | Permission | Routes |
 |------------|--------|
-| `metadata: read` | `GET /repos/{o}/{r}` |
+| `metadata: read` | `GET /repos/{o}/{r}`, `GET …/rules/branches/{branch}` |
 | `issues: read` / `write` | `GET` / `POST`, `PATCH` on issues, comments, repo labels, an issue's labels |
 | `pull_requests: read` / `write` | `GET` pulls, a pull, `GET …/merge` / `POST`, `PATCH` pulls, `PUT …/update-branch` |
-| `contents: read` / `write` | `GET` commits, compare, `git/ref` / `PUT …/merge`, `git/refs` writes, `POST merges` |
+| `contents: read` / `write` | `GET` commits, compare, `git/ref`, `branches/{branch}` / `PUT …/merge`, `git/refs` writes, `POST merges` |
 | `checks: read` / `write` | `GET …/check-runs` / `POST …/rerequest` |
 | `actions: write` | `POST …/actions/jobs/{id}/rerun` |
 
@@ -252,6 +254,7 @@ clear one it armed.
 | `status_read_error` | action (repo, ref, status_code) | Status reads for the resolved revision return 401, 403, 500, or 503; null clears the error. Other revisions and check-run reads are unaffected. |
 | `branch_protected` | state (repo, branch) | `PATCH git/refs` on the branch → 422 `Protected branch update failed…`. Scoped by branch, so several coexist; clear with `?branch=` |
 | `ruleset` | state (repo, pattern) | `POST git/refs` and `POST /merges` (by base) on a branch matching the glob → 422 `Repository rule violations found…`. Scoped by pattern; clear with `?pattern=` |
+| `branch_rules` | state (repo, branch, `rules`) | `rules` is `{source?, linear_history?, required_signatures?, required_approving_review_count?, required_checks?}`; `source` is `ruleset` (default) or `classic`. Served on the two branch reads above, and enforced by `PUT .../merge` into the branch as 405, one paragraph per broken rule — under `Repository rule violations found` for a ruleset, bare for classic: `This branch must not contain merge commits.` (the `merge` method only; `squash` and `rebase` never by itself), `Commits must have verified signatures.` and `At least N approving review(s) is/are required by reviewers with write access.` (always: the mock neither signs nor reviews), `Required status check "x" is expected.` / `is in progress.` / `is failing.` by the head's check run or latest status of that name. Scoped by repo and branch; clear with `?repo=&branch=` |
 | `rebase_merge_disallowed`, `squash_merge_disallowed` | state (per repo) | Disable the respective method in repository settings and merge enforcement |
 | `merge_method_refused` | state (repo, optional number, `method`, optional `message`) | Refuse only that otherwise enabled method; clear all methods for the scope with DELETE |
 | `merge_commits_disallowed` | state (per repo) | Repository settings report `allow_merge_commit: false`; `PUT .../merge` with the `merge` method → 405 `Merge commits are not allowed on this repository`; `squash` and `rebase` are admitted |
