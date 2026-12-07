@@ -4,7 +4,28 @@ import pytest
 from fastapi.testclient import TestClient
 
 from blizzard_mock.mock_hub.app import create_app
+from blizzard_mock.mock_hub.domain.models import MAX_ENVIRONMENTS_WANTED, ChunkState
 from blizzard_mock.mock_runner.domain.service import MockRunnerService
+
+
+@pytest.mark.parametrize(
+    ("demand", "expected"),
+    [(1, 201), (MAX_ENVIRONMENTS_WANTED, 201), (0, 422), (MAX_ENVIRONMENTS_WANTED + 1, 422), (True, 422), (1.0, 422)],
+)
+def test_seed_demand_bounds(demand: object, expected: int) -> None:
+    client = TestClient(create_app())
+    response = client.post(
+        "/_seed/chunk",
+        json={"entry": "b", "nodes": {"b": {"executor": "runner"}}, "environments_wanted": demand},
+    )
+    assert response.status_code == expected
+
+
+def test_state_demand_enforces_the_same_bounds() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ChunkState(chunk_id="ch", graph_id="g", entry="b", nodes={}, environments_wanted=MAX_ENVIRONMENTS_WANTED + 1)
 
 
 def test_demand_peek_and_refusals() -> None:

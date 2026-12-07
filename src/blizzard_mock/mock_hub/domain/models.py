@@ -428,6 +428,7 @@ class ChunkCostSpec(BaseModel):
 FIRST_PROJECT_ID = "proj_00000000000000000000000000"
 DEFAULT_PROJECT_SLUG = "default"
 DEFAULT_PROJECT_NAME = "Default"
+MAX_ENVIRONMENTS_WANTED = 2_147_483_647
 
 
 class TransitionRecord(BaseModel):
@@ -450,7 +451,7 @@ class ChunkSpec(BaseModel):
     #: The id of the project the chunk belongs to — the first tenant's ``default`` project when omitted.
     project_id: str | None = None
     graph_id: str = "gr_mock"
-    environments_wanted: int = Field(default=1, ge=1, strict=True)
+    environments_wanted: int = Field(default=1, ge=1, le=MAX_ENVIRONMENTS_WANTED, strict=True)
     #: Model an unresolved decision on the current visit independently of derived status.
     current_visit_open_decision: bool = False
     #: The pinned graph's name the envelope reports; ``None`` models a hub that omits it.
@@ -504,7 +505,7 @@ class ChunkState(BaseModel):
     #: The project the chunk belongs to, by id — a runner is offered and may claim it only while serving it.
     project_id: str = FIRST_PROJECT_ID
     graph_id: str
-    environments_wanted: int = Field(default=1, ge=1, strict=True)
+    environments_wanted: int = Field(default=1, ge=1, le=MAX_ENVIRONMENTS_WANTED, strict=True)
     current_visit_open_decision: bool = False
     graph_name: str | None = None
     default_model: list[str] = Field(default_factory=list[str])

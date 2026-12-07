@@ -41,7 +41,7 @@ from blizzard_mock.mock_data.domain.seeding import HUB_GLOBAL_TABLES
 from blizzard_mock.mock_hub.api import deps
 from blizzard_mock.mock_hub.domain import service as hub_service
 from blizzard_mock.mock_hub.domain import state as hub_state
-from blizzard_mock.mock_hub.domain.models import TransitionRecord
+from blizzard_mock.mock_hub.domain.models import ChunkSpec, ChunkState, TransitionRecord
 from blizzard_mock.mock_runner.domain import gateway as runner_gateway
 from blizzard_mock.mock_runner.domain import service as runner_service
 
@@ -553,6 +553,18 @@ def _deps_mirror_bodies() -> dict[str, type[BaseModel]]:
 
 def _hub_schemas() -> dict[str, Any]:
     return json.loads(_sibling(_HUB_SPEC))["components"]["schemas"]
+
+
+@needs_blizzard
+def test_environment_demand_bounds_match_hub_patch_schema() -> None:
+    real = _hub_schemas()["ChunkPatchRequest"]["properties"]["environments_wanted"]
+    for model in (ChunkSpec, ChunkState):
+        mock = model.model_json_schema()["properties"]["environments_wanted"]
+        assert (mock["minimum"], mock["maximum"], mock["default"]) == (
+            real["minimum"],
+            real["maximum"],
+            real["default"],
+        )
 
 
 def _wire_field_names(model: type[BaseModel]) -> set[str]:
