@@ -31,7 +31,9 @@ def test_a_chunk_with_no_facts_is_untouched_and_rests_not_ready() -> None:
     assert (held.touched, held.node, derive_status(held)) == (False, "build", "not_ready")
 
 
-def test_the_hubs_precedence_orders_stopped_over_done_over_escalation_over_questions_over_pause() -> None:
+def test_the_hubs_precedence_orders_completed_over_stopped_over_done_over_escalation_over_questions_over_pause() -> (
+    None
+):
     base: dict[str, list[dict[str, Any]]] = {
         "chunk_promoted": [{"promoted_at": T0}],
         "chunk_pause_facts": [{"paused": True, "set_at": T0, "set_by": "dana"}],
@@ -45,7 +47,9 @@ def test_the_hubs_precedence_orders_stopped_over_done_over_escalation_over_quest
     assert read(escalated) == "needs_human"
     done = {**escalated, "transitions": [move("n1", "done", 0)]}
     assert read(done) == "done"
-    assert read({**done, "chunk_stopped": [{"stopped_at": T0, "stopped_by": "dana"}]}) == "stopped"
+    stopped = {**done, "chunk_stopped": [{"stopped_at": T0, "stopped_by": "dana"}]}
+    assert read(stopped) == "stopped"
+    assert read({**stopped, "chunk_completed": [{"completed_at": T0}]}) == "done"
 
 
 def test_a_later_lease_supersedes_an_escalation_and_a_later_pause_fact_lifts_a_pause() -> None:

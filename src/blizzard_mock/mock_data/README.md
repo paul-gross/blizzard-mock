@@ -30,7 +30,8 @@ own: `board`, `fleet`), and the `fixture` subgroup (`schema`, `check`, `apply`).
 
 **Fourteen `create` verbs plus `scenario board`/`scenario fleet` live.**
 `fixture schema` is offline; `fixture check` and `fixture apply` support shell,
-runners, codebase history, backlogs, graphs, and gardening. The service tier seeds and cleans the real hub/runner stores.
+runners, codebase history, backlogs, graphs, gardening, and activity chunks. The service tier seeds and cleans the
+real hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is
 a `UsageError`; which store(s) serve a concept is `domain/store_targets.py`'s
@@ -341,7 +342,7 @@ before.
   Never clear the mirrored runner's local pause from the panel afterward.
 - `fixture schema` — **implemented**, prints the fixture JSON Schema without a
   target. `fixture check` and `fixture apply` operate on the supported shell,
-  graph, and gardening fixture files. People are adopted by username; conflicting
+  runners, codebase, backlog, graph, gardening, and activity fixture files. People are adopted by username; conflicting
   declared fields are reported, and an email held by another username is refused.
   Missing tenant memberships use the declared role. Invitations have unissued
   tokens. Store batches use pending ledger identities to recover safely after a

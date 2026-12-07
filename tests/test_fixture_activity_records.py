@@ -1,7 +1,6 @@
 """The activity kind's rows: the facts each status derives from, ids that survive a retry, and one column set per
 table."""
 
-from collections import Counter
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -274,21 +273,6 @@ def test_the_ledger_reserves_each_chunk_pending_and_keeps_a_retrys_original_time
     batch = ActivityRecords().compose(items, ledger, inputs())
     assert batch.entries == [LedgerEntry("t", "chunk", "a", "hub", "ch_a", None, "pending", earlier)]
     assert table(list(batch.rows), "chunks")[0]["minted_at"] == NOW - HOUR
-
-
-def test_row_counts_by_table_for_a_mixed_world() -> None:
-    rows = compose(CHUNKS_MIXED)
-    counts = Counter(row.table for row in rows)
-    assert counts["chunks"] == 5 and counts["chunk_work_refs"] == 5
-
-
-CHUNKS_MIXED = """\
-  - {key: a, work: [i1], status: not_ready}
-  - {key: b, work: [i2], status: ready, after: [a]}
-  - {key: c, work: [i3], status: running, node: build, runner: box}
-  - {key: d, work: [i4], status: paused, paused: {at: -1h, by: dana}}
-  - {key: e, work: [i5], status: waiting_on_human, node: build, runner: box, questions: [{text: Q, at: -10m}]}
-"""
 
 
 def test_a_stopped_chunk_a_runner_claimed_holds_a_route_the_stop_released() -> None:

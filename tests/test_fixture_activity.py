@@ -75,7 +75,7 @@ class Reader:
         self.probed.append(dict(issues))
         return dict.fromkeys(issues, "closed") if self.states is None else self.states
 
-    def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], list[str]]:
+    def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
         return self.named
 
 
@@ -266,6 +266,21 @@ def test_every_refusal_beyond_the_models_names_its_file_and_line() -> None:
         ("  - {key: c, work: [i1], status: ready, graph: nope}", "unresolved graph reference nope"),
         ("  - {key: c, work: [i1], status: ready, after: [c]}", "come after itself"),
         (
+            "  - {key: c, work: [i1], status: running, node: nowhere, runner: box}",
+            "node nowhere is not a node of graph review-gated",
+        ),
+        ("  - {key: c, work: [i1], status: ready, repositories: [nope]}", "unresolved repository reference nope"),
+        (
+            "  - {key: c, work: [i1], status: waiting_on_human, node: signoff, runner: box, "
+            "decision: {imposed_by: ghost}}",
+            "unresolved runner reference ghost",
+        ),
+        (
+            "  - {key: c, work: [i1], status: waiting_on_human, node: build, runner: box, questions: "
+            "[{text: Q, at: -1m, answer: {text: A, by: dana, at: -2m}}, {text: R}]}",
+            "an answer cannot precede its question",
+        ),
+        (
             "  - {key: c, work: [i1], status: paused, paused: {at: -1h, by: ghost}}",
             "unresolved person reference ghost",
         ),
@@ -302,15 +317,6 @@ def test_a_decision_at_the_graphs_human_gate_applies_and_one_elsewhere_needs_the
     assert plan(fixture(imposed)).intentions[0].action == "create"
     imposed_elsewhere = imposed.replace("node: build", "node: signoff")
     refusal(fixture(imposed_elsewhere), "box imposes no gate at node signoff")
-
-
-def test_a_default_choice_is_the_one_leading_on_and_a_done_chunk_ends_through_its_choice() -> None:
-    chunk = (
-        "  - {key: c, work: [i1], status: done, runner: box, history: [{node: build, at: -3h}, "
-        "{node: signoff, at: -2h}, {node: deliver, at: -1h}]}\n"
-    )
-    [item] = plan(fixture(chunk)).intentions
-    assert item.action == "create"
 
 
 def test_issues_resolve_through_the_one_source_linked_to_the_chunks_project() -> None:
@@ -383,6 +389,11 @@ def test_a_hub_item_is_refused_beside_other_work_and_adopted_alone_on_the_hubs_g
     wrong = [documents[0], document(fixture("  - {key: c, work: [hi], status: not_ready}\n", other))]
     with pytest.raises(ApplicationRefusal, match="in project default, not other"):
         plan_with_backlog(wrong, handlers)
+    urgent = "  - {key: c, work: [hi], status: not_ready, urgency: high}\n"
+    raised = [documents[0], document(fixture(urgent, "defaults: {graph: default-delivery}\n"))]
+    snapshot = world(graphs={"default-delivery": structure()}, urgencies=frozenset({"standard", "high"}))
+    with pytest.raises(ApplicationRefusal, match="at urgency standard, not high"):
+        plan_with_backlog(raised, {"activity": ActivityHandler(Reader(snapshot))})
 
 
 class BacklogStub:

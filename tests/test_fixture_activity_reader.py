@@ -1,6 +1,6 @@
 """The activity reader against the real hub schema: what it reads back of the rows the kind writes."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -10,6 +10,7 @@ from sqlalchemy import Boolean, DateTime, Engine, Integer, MetaData, Table
 
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityRecords, References
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldChunk, derive_status
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal
 from blizzard_mock.mock_data.domain.fixture.records import compose_store_batch
 from blizzard_mock.mock_data.internal.fixture_activity import StoreActivityReader
 from blizzard_mock.mock_data.internal.fixture_ledger import read_ledger
@@ -125,6 +126,9 @@ class _Held(Reader):
     def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
         return self.adapter.held(chunk_ids)
 
+    def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
+        return self.adapter.holders(refs)
+
 
 @pytest.mark.needs_blizzard
 def test_every_chunk_the_kind_writes_reads_back_as_declared(
@@ -147,3 +151,19 @@ def test_the_snapshot_reads_only_the_referenced_chunks_and_a_ref_names_every_chu
     snapshot = adapter.snapshot(frozenset(), References(chunks=frozenset({"a"})))
     assert (set(snapshot.chunks), snapshot.held) == ({"a"}, frozenset({ids["a"]}))
     assert adapter.holders({("gh", "3"), ("gh", "99")}) == {("gh", "3"): [ids["c"]]}
+
+
+@pytest.mark.needs_blizzard
+def test_only_a_live_held_chunk_keeps_another_from_its_issue(
+    written: tuple[StoreActivityReader, dict[str, str]],
+) -> None:
+    adapter, ids = written
+
+    def claim(issue: str) -> str:
+        chunk = f"  - {{key: x, work: [{issue}], status: ready}}\n"
+        [item] = plan(fixture(chunk), _Held(_world(), adapter)).intentions
+        return item.action
+
+    with pytest.raises(ApplicationRefusal, match=f"held by live chunk {ids['a']}"):
+        claim("i1")
+    assert (claim("i3"), claim("i6")) == ("create", "create")  # held by the done and the stopped chunk

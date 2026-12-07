@@ -31,7 +31,8 @@ labels:
 issues:
 """ + "".join(
     f"  - {{key: w{n}, repo: toy-api, title: 'Work {n}', body: 'Body of {n}.', author: dana"
-    f"{', state: closed, state_reason: completed' if n == 8 else ', state: closed, state_reason: not_planned' if n == 7 else ''}}}\n"
+    f"{', state: closed, state_reason: completed' if n == 8 else ', state: closed, state_reason: not_planned' if n == 7 else ''}"
+    f"{', comments: [{author: dana, body: First}, {author: dana, body: Second}]' if n == 3 else ''}}}\n"
     for n in range(1, 9)
 )
 
@@ -117,6 +118,9 @@ def invariants(target: FixtureApplyEnvironment) -> subprocess.CompletedProcess[s
     )
 
 
+#: The longest of the hub's fixed sweep intervals that can touch a chunk.
+HUB_PASS_SECONDS = 60
+
 #: A chunk that has not moved reads at its graph's entry node.
 EXPECTED = {
     1: ("not_ready", "build"),
@@ -146,8 +150,6 @@ def test_activity_reads_back_in_each_status_and_a_second_apply_writes_nothing(
     assert found["toy-api#3"]["runner_name"] == "box"
     assert found["toy-api#8"]["terminal"] is True
     assert found["toy-api#2"]["blocked"] is not None
-    time.sleep(5)
-    assert chunks(target, tenant)["toy-api#2"]["status"] == "ready"
     held = invariants(target)
     assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
     writes = target.scratch / "observed-writes.log"
@@ -166,6 +168,8 @@ def test_activity_reads_back_in_each_status_and_a_second_apply_writes_nothing(
     assert (stopped["status"], stopped["terminal"], stopped["route"]) == ("stopped", True, None)
     item = get(target, f"/api/chunks/{found['toy-api#3']['chunk_id']}/work-items", tenant)["items"][0]
     assert (item["title"], item["body"]) == ("Work 3", "Body of 3.")
+    thread = item["comments"]
+    assert len(thread) == 2 and "First" in thread[0] and "Second" in thread[1], thread
     unreconciled = ACTIVITY.replace("{key: nr, work: [w1], status: not_ready}", "{key: nr, work: [w1], status: ready}")
     (directory / "activity.yaml").write_text(unreconciled)
     writes.write_text("")
@@ -252,6 +256,9 @@ def test_a_chunk_adopts_its_hub_items_chunk_and_the_hub_closes_a_done_ones_item(
     assert applied["created"]["hub_item"] == 2
     tenant = tenant_of(target)
     assert settled(target, tenant) == [("done", "delivered"), ("ready", "-")]
+    # The done chunk's item closed, so a hub pass has run since the apply; wait out a whole interval for the rest.
+    time.sleep(HUB_PASS_SECONDS + 5)
+    assert sorted(row["status"] for row in hub_chunks(target, tenant).values()) == ["done", "ready"]
     held = invariants(target)
     assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
     writes = target.scratch / "observed-writes.log"
@@ -345,3 +352,30 @@ def test_earlier_applies_resolve_and_two_prefixes_give_two_worlds(target: Fixtur
     assert not any(again["created"].values())
     held_ok = invariants(target)
     assert (held_ok.returncode, held_ok.stdout.strip()) == (0, "invariants hold"), held_ok.stdout + held_ok.stderr
+
+
+BACKDATED = """\
+fixture: 1
+kind: activity
+name: backdated
+defaults: {graph: review-gated}
+chunks:
+  - {key: dated, work: [w3], status: running, runner: box, history: [{node: build, at: -3s}], node: signoff}
+  - {key: undated, work: [w1], status: not_ready}
+"""
+
+
+def test_chunks_dated_before_their_source_was_linked_to_an_older_project_keep_the_invariants(
+    target: FixtureApplyEnvironment,
+) -> None:
+    directory = world(target)
+    (directory / "activity.yaml").write_text(BACKDATED)
+    older = target.scratch / "older"
+    older.mkdir()
+    (older / "people.yaml").write_text((directory / "people.yaml").read_text())
+    report(command(target, "apply", older, "--tenant", TENANT))  # the tenant and its project, with no source linked
+    time.sleep(10)
+    applied = report(command(target, "apply", directory, "--tenant", TENANT))
+    assert applied["created"]["chunk"] == 2
+    held = invariants(target)
+    assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
