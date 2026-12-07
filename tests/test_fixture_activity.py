@@ -1,17 +1,19 @@
 """Activity planning against read-only snapshots: the step-3 refusals at their line, creation, and the later
 slices' fields refused as not yet applied before any read."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 import pytest
 
-from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler, ActivitySnapshot, HeldRunner
-from blizzard_mock.mock_data.domain.fixture.activity.held import HeldChunk
+from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler, ActivitySnapshot, HeldRunner, References
+from blizzard_mock.mock_data.domain.fixture.activity.held import HeldArtifact, HeldChunk
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
+    DeclarationView,
     Document,
     plan_application,
     validate_application,
@@ -56,11 +58,12 @@ class Reader:
         self.calls = 0
         self.probed: list[Mapping[str, str]] = []
         self.states: Mapping[str, str] | None = None
-        self.holders: Mapping[tuple[str, str], str] = {}
+        self.named: Mapping[tuple[str, str], list[str]] = {}
         self.chunks: Mapping[str, HeldChunk] = {}
         self.asked: list[Collection[str]] = []
 
-    def snapshot(self, graphs: frozenset[str]) -> ActivitySnapshot:
+    def snapshot(self, graphs: frozenset[str], references: References) -> ActivitySnapshot:
+        self.references = references
         self.calls += 1
         return self.value
 
@@ -72,8 +75,8 @@ class Reader:
         self.probed.append(dict(issues))
         return dict.fromkeys(issues, "closed") if self.states is None else self.states
 
-    def live_holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], str]:
-        return self.holders
+    def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], list[str]]:
+        return self.named
 
 
 def structure() -> GraphStructure:
@@ -344,7 +347,7 @@ def test_an_issue_two_live_chunks_hold_is_refused_in_the_apply_and_in_the_env() 
     twice = "  - {key: a, work: [i1], status: ready}\n  - {key: b, work: [i1], status: ready}\n"
     refusal(fixture(twice), "issue i1 is already held by chunk a")
     reader = Reader(world())
-    reader.holders = {("gh", "1"): "ch_other"}
+    reader.named = {("gh", "1"): ["ch_other"]}
     refusal(fixture("  - {key: c, work: [i1], status: ready}\n"), "held by live chunk ch_other", reader)
 
 
@@ -380,6 +383,16 @@ def test_a_hub_item_is_refused_beside_other_work_and_adopted_alone_on_the_hubs_g
     wrong = [documents[0], document(fixture("  - {key: c, work: [hi], status: not_ready}\n", other))]
     with pytest.raises(ApplicationRefusal, match="in project default, not other"):
         plan_with_backlog(wrong, handlers)
+
+
+class BacklogStub:
+    """A backlog kind that plans nothing: the activity handler reads its declarations from the apply's view."""
+
+    def validate(self, documents: Sequence[Document]) -> None:
+        return None
+
+    def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan:
+        return ApplicationPlan((), ())
 
 
 def plan_with_backlog(documents: list[Document], handlers: Any) -> ApplicationPlan:
@@ -421,19 +434,12 @@ def held(**changes: Any) -> HeldChunk:
     """A ready chunk at the entry node, as the hub would leave one."""
     defaults: dict[str, Any] = {
         "chunk_id": "ch_1",
-        "graph_id": structure().graph_id,
-        "project_id": "pj",
-        "urgency_id": "ug",
+        "graph": "review-gated",
+        "project": "default",
+        "urgency": "standard",
         "promoted": True,
-        "stopped": False,
-        "completed": False,
-        "paused": False,
-        "escalated": False,
-        "asking": False,
-        "gated": False,
-        "live_route": False,
-        "node_id": None,
-        "runner": None,
+        "node": "build",
+        "work": (("gh", "1"),),
         "touched": True,
     }
     return HeldChunk(**{**defaults, **changes})
@@ -464,11 +470,11 @@ def test_a_held_chunk_that_reads_as_declared_is_unchanged_and_one_that_reads_oth
 def test_a_held_chunk_is_compared_on_status_as_the_hub_derives_it_in_its_precedence() -> None:
     asked = comparing("  - {key: c, work: [i1], status: ready}\n", held(asking=True, paused=True))
     assert asked.differences[0].env == "waiting_on_human"
-    hubbed = comparing(READY, held(node_id="deliver"))
+    hubbed = comparing(READY, held(node="deliver", hub_node=True))
     assert hubbed.differences[0].env == "delivering"
-    done = comparing(READY, held(node_id="done", stopped=True))
+    done = comparing(READY, held(node="done", terminal=True, stopped=True))
     assert done.differences[0].env == "stopped"
-    ended = comparing(READY, held(node_id="done"))
+    ended = comparing(READY, held(node="done", terminal=True))
     assert ended.differences[0].env == "done"
     resting = comparing(READY, held(promoted=False))
     assert resting.differences[0].env == "not_ready"
@@ -479,7 +485,7 @@ def test_a_held_chunk_is_compared_on_status_as_the_hub_derives_it_in_its_precede
 def test_a_held_chunk_is_compared_on_its_declared_node_and_runner() -> None:
     running = "  - {key: c, work: [i1], status: running, node: build, runner: box}\n"
     assert comparing(running, held(live_route=True, runner="box")).intentions[0].action == "unchanged"
-    other = comparing(running, held(live_route=True, node_id="signoff", runner="away"))
+    other = comparing(running, held(live_route=True, node="signoff", runner="away"))
     assert [(d.field, d.env, d.fixture) for d in other.differences] == [
         ("node", "signoff", "build"),
         ("runner", "away", "box"),
@@ -515,7 +521,7 @@ def _adopting(
             hub_item_chunks={"hi": "ch_1"} if state is not None else {},
         )
     )
-    reader.chunks = {} if state is None else {"ch_1": state}
+    reader.chunks = {} if state is None else {"ch_1": replace(state, graph="default-delivery", work=(("hub", "7"),))}
     text = fixture(f"  - {{key: c, work: [hi], status: {status}}}\n", "defaults: {graph: default-delivery}\n")
     return plan(text, reader)
 
@@ -550,3 +556,111 @@ def test_a_hub_items_chunk_the_store_no_longer_holds_is_refused() -> None:
     del state, entry
     with pytest.raises(ApplicationRefusal, match="ch_1 the hub minted for hub item hi is gone"):
         plan(fixture("  - {key: c, work: [hi], status: not_ready}\n", "defaults: {graph: default-delivery}\n"), reader)
+
+
+def test_a_held_chunk_is_compared_on_every_declared_field_naming_its_path() -> None:
+    chunk = (
+        "  - {key: c, work: [i1], status: running, node: build, runner: box, project: default, urgency: standard, "
+        "after: [p], artifacts: [{name: n, kind: asset, node: build, content: new}]}\n  - {key: p, work: [i2], "
+        "status: ready}\n"
+    )
+    state = held(
+        live_route=True,
+        runner="box",
+        graph="other",
+        project="other",
+        urgency="high",
+        work=(("gh", "9"),),
+        artifacts=(HeldArtifact("n", "build", "old"),),
+    )
+    assert [d.field for d in comparing(chunk, state).differences] == [
+        "graph",
+        "project",
+        "urgency",
+        "work",
+        "after",
+        "artifacts.0.content",
+    ]
+
+
+def test_a_held_chunks_absolute_times_are_compared_and_its_relative_ones_are_not() -> None:
+    paused = "  - {{key: c, work: [i1], status: paused, paused: {{at: {at}, by: dana}}}}\n"
+    state = held(paused=True, pause=("dana", NOW))
+    assert comparing(paused.format(at="-3h"), state).differences == ()
+    [difference] = comparing(paused.format(at="'2020-01-01T00:00:00Z'"), state).differences
+    assert difference.field == "paused.at"
+
+
+def test_a_held_done_chunk_is_compared_on_the_node_it_ended_from() -> None:
+    done = (
+        "  - {key: c, work: [i1], status: done, runner: box, node: deliver, "
+        "history: [{node: build, at: -3h}, {node: signoff, at: -2h}]}\n"
+    )
+    state = held(
+        node="done",
+        terminal=True,
+        done_from="deliver",
+        runner="box",
+        path=("build", "signoff", "deliver"),
+        choices=("built", "approve", "landed"),
+        entered=(NOW, NOW, NOW),
+    )
+    assert comparing(done, state).differences == ()
+    [difference] = comparing(done, replace(state, done_from="signoff")).differences
+    assert (difference.field, difference.env, difference.fixture) == ("node", "signoff", "deliver")
+
+
+@pytest.mark.parametrize(
+    ("chunk", "match"),
+    [
+        ("{key: c, work: [i1, i1], status: ready}", "work names i1 more than once"),
+        ("{key: c, work: [i1], status: ready, after: [d, d]}", "after names d more than once"),
+        (
+            "{key: c, work: [i1], status: paused, node: build, paused: {at: -1h, by: dana}, artifacts: "
+            "[{name: n, kind: asset, node: build, content: x}]}",
+            "holds no visit to record it",
+        ),
+        ("{key: c, work: [i1], status: ready, runner: box}", "nothing records runner box"),
+        ("{key: c, work: [i1], status: done, runner: box, node: deliver}", "nothing records runner box"),
+    ],
+)
+def test_a_declaration_the_write_phase_could_not_hold_is_refused_at_its_line(chunk: str, match: str) -> None:
+    refusal(fixture(f"  - {chunk}\n"), rf"activity.yaml:\d+: .*{match}")
+
+
+def test_a_declared_issue_held_as_a_bare_number_is_probed_under_its_repository() -> None:
+    backlog = document(
+        "fixture: 1\nkind: backlog\nname: b\nissues: [{key: i1, repo: r, title: T, body: B, author: dana, "
+        "state: closed}]\n",
+        "backlog.yaml",
+    )
+    reader = Reader(world(issues={"i1": "7"}))
+    handlers = {"activity": ActivityHandler(reader), "backlog": BacklogStub()}
+    plan_application([document(fixture("  - {key: c, work: [i1], status: done}\n")), backlog], handlers)
+    assert reader.probed == [{"i1": "o/r#7"}]
+
+
+@pytest.mark.parametrize(("state", "live"), [({}, True), ({"completed": True}, False), ({"stopped": True}, False)])
+def test_another_chunk_holds_an_issue_only_while_it_derives_live(state: dict[str, Any], live: bool) -> None:
+    reader = Reader(world())
+    reader.named = {("gh", "1"): ["ch_other"]}
+    reader.chunks = {"ch_other": held(**state)}
+    text = fixture("  - {key: c, work: [i1], status: ready}\n")
+    if live:
+        refusal(text, "held by live chunk ch_other", reader)
+    else:
+        assert plan(text, reader).intentions[0].action == "create"
+
+
+def test_the_snapshot_is_asked_only_for_what_the_declarations_name() -> None:
+    reader = Reader(world())
+    plan(
+        fixture(
+            "  - {key: c, work: [i1], status: stopped, stopped: {at: -1h, by: dana}, after: [p]}\n"
+            "  - {key: p, work: [i2], status: ready}\n"
+        ),
+        reader,
+    )
+    assert reader.references == References(
+        frozenset({"c", "p"}), frozenset({"i1", "i2"}), frozenset(), frozenset({"dana"})
+    )

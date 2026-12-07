@@ -1,6 +1,6 @@
 """What the env holds that an activity fixture's references and keys resolve against."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -18,6 +18,38 @@ HUB_SOURCE = "hub"
 
 
 @dataclass(frozen=True)
+class References:
+    """The keys an apply's activity declarations name: its chunks and their prerequisites, work, runners, and people."""
+
+    chunks: frozenset[str] = frozenset()
+    work: frozenset[str] = frozenset()
+    runners: frozenset[str] = frozenset()
+    people: frozenset[str] = frozenset()
+
+
+def issue_ids(ledger: Iterable[LedgerEntry]) -> dict[str, str]:
+    """The ledger id of each issue an apply has written, by key; the forge's issues belong to no tenant."""
+    return {
+        entry.key: entry.minted_id
+        for entry in ledger
+        if entry.tenant_id == "" and entry.kind == "issue" and entry.store == "forge" and entry.minted_id
+    }
+
+
+def hub_item_chunks(ledger: Iterable[LedgerEntry], tenant: str) -> dict[str, str]:
+    """The chunk the hub minted for each of the tenant's posted hub items, by key."""
+    return {
+        entry.key: entry.minted_id
+        for entry in ledger
+        if entry.tenant_id == tenant
+        and entry.kind == "hub_item"
+        and entry.store == "hub"
+        and entry.state == "done"
+        and entry.minted_id
+    }
+
+
+@dataclass(frozen=True)
 class HeldRunner:
     """A runner the env holds: the project slugs it serves and the node names it imposes a gate at."""
 
@@ -29,7 +61,8 @@ class HeldRunner:
 class ActivitySnapshot:
     """The tenant's records by the slug or key a fixture names them by.
 
-    ``chunks`` holds the tenant's chunk ledger rows, and ``held`` the ids among them the store still holds.
+    ``chunks`` holds the tenant's ledger rows of the referenced chunks, and ``held`` the ids among them the store
+    still holds; ``runners`` and ``people`` hold the referenced ones.
     ``projects`` maps a project slug to the work sources linked to it, ``sources`` a work source slug to its locator,
     and ``repositories`` a repository slug to its ``owner/repo``. ``issues`` holds the ledger id of each issue an
     earlier apply wrote, and ``hub_items`` the keys of the hub items it posted. ``known`` is false for a tenant the
@@ -57,8 +90,8 @@ class ActivitySnapshot:
 class ActivityReader(Protocol):
     """The reads an activity plan makes, each only when it has something to ask."""
 
-    def snapshot(self, graphs: frozenset[str]) -> ActivitySnapshot:
-        """The tenant's records, with the structure of each named effective graph."""
+    def snapshot(self, graphs: frozenset[str], references: References) -> ActivitySnapshot:
+        """The tenant's records the references name, with the structure of each named effective graph."""
         ...
 
     def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
@@ -69,6 +102,6 @@ class ActivityReader(Protocol):
         """The forge's state, ``open`` or ``closed``, of each issue key given with its ledger id; one request."""
         ...
 
-    def live_holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], str]:
-        """The id of the live chunk holding each ``(work source slug, ref)`` given, for the refs some chunk holds."""
+    def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
+        """The ids of the chunks naming each ``(work source slug, ref)`` given, for the refs some chunk names."""
         ...

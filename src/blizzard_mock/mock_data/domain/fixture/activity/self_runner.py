@@ -1,10 +1,8 @@
-"""The env's own runner's fields, refused as not yet applied until that slice replaces this module."""
+"""The fields only the env's own runner serves: none is applied, and each is refused naming its field."""
 
 from collections.abc import Iterator
 
 from ..models import Chunk, NeedsHuman
-
-FIELDS = "runner self, transcript, and takeover"
 
 
 def unapplied(chunk: Chunk) -> Iterator[tuple[tuple[str | int, ...], str]]:

@@ -1,10 +1,8 @@
-"""The delivery slice's fields, refused as not yet applied until that slice replaces this module."""
+"""Pull requests, landings and bounces: none is applied, and each is refused naming its field."""
 
 from collections.abc import Iterator
 
 from ..models import Chunk, Delivering, NeedsHuman
-
-FIELDS = "pull requests, git_commit artifacts, bounces, delivering, and bounce-cap"
 
 
 def unapplied(chunk: Chunk) -> Iterator[tuple[tuple[str | int, ...], str]]:

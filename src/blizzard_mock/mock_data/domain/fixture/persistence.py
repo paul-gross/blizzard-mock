@@ -89,7 +89,8 @@ class ReadFixtureStore(Protocol):
     def query_keyed(
         self, table: str, column: str, keys: Collection[str], required: set[str]
     ) -> list[Mapping[str, object]]:
-        """The tenant's rows of ``table`` whose ``column`` is one of ``keys``, one query per batch of keys."""
+        """``column`` and ``required`` of the tenant's rows of ``table`` whose ``column`` is one of ``keys``, one query
+        per batch of keys."""
         ...
 
     def query_latest_memberships(self) -> list[Mapping[str, object]]: ...

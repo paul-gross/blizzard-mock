@@ -198,10 +198,11 @@ a `waiting_on_human` chunk whose questions are all answered; a `running` chunk a
 graph lacks; history times that do not strictly ascend; an artifact at a node the chunk never visits, or an asset with no
 `content`; a runner that does not serve the project; a decision at a node no human judges and its runner does not gate; a
 `done` or `stopped` chunk whose issue the forge holds open; an issue with no linked work source or two live chunks on one
-issue; and an `after` cycle or unresolved reference.
+issue; a runner the chunk would not record, holding no route and no visit at a runner node; `work` or `after` naming a
+thing twice; and an `after` cycle or unresolved reference.
 
-A held chunk is compared on its declared fields, with its status derived from facts; a difference is unreconciled under
-its field path and nothing is written for it. A chunk naming a hub item adopts the chunk the hub minted for it and writes
+A held chunk is compared on every declared field except `repositories` and relative times, with its status derived from
+facts; a difference is unreconciled under its field path and nothing is written for it. A chunk naming a hub item adopts the chunk the hub minted for it and writes
 its declared state onto it only while the chunk is as the hub minted it.
 
 Not yet applied, refused with exit 2 naming the field: pull requests, `git_commit` artifacts, bounces, `delivering` and

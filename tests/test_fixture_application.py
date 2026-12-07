@@ -13,7 +13,8 @@ from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
-from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Document, Intention
+from blizzard_mock.mock_data.domain.fixture.activity import WorkRef
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal, Intention
 from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
 from blizzard_mock.mock_data.domain.fixture.graph_structure import GraphStructure
 from blizzard_mock.mock_data.domain.fixture.persistence import StoreInputs
@@ -23,7 +24,6 @@ from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironm
 from blizzard_mock.mock_data.internal.fixture_forge import ForgeRepository
 from blizzard_mock.mock_data.internal.fixture_hub import HubRefusal, HubSnapshot, TenantNameRefused
 from blizzard_mock.mock_data.internal.fixture_ledger import LedgerEntry
-from blizzard_mock.mock_data.internal.fixture_loader import parse_fixture
 
 
 def _env(tmp_path: Path) -> FixtureEnvironment:
@@ -1220,18 +1220,7 @@ def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_ins
         ("t", "hub_item", "kept", "hub"): entry("hub_item", "kept", "hub", "t", "ch_kept"),
         ("x", "hub_item", "foreign", "hub"): entry("hub_item", "foreign", "hub", "x", "ch_foreign"),
     }
-    documents = [
-        Document(
-            "a.yaml",
-            parse_fixture(
-                "fixture: 1\nkind: activity\nname: a\ndefaults: {graph: gated}\n"
-                "chunks: [{key: c, work: [old], status: ready}]\n",
-                "a.yaml",
-                {},
-            ),
-        )
-    ]
-    loaded = SimpleNamespace(ledger=ledger, documents=documents, environment=SimpleNamespace(hub_url="http://hub"))
+    loaded = SimpleNamespace(ledger=ledger, environment=SimpleNamespace(hub_url="http://hub"))
 
     def open_store(environment: FixtureEnvironment, tenant: str) -> app.ReadStoreAccess:
         return app.ReadStoreAccess(cast(Any, Reader()), lambda: None)
@@ -1251,7 +1240,7 @@ def test_store_inputs_carry_ledger_and_written_ids_graph_structures_and_link_ins
         base,
         cast(Any, loaded),
         "t",
-        "p-",
+        [Intention("chunk", "c", "create", context={"graph": "gated", "work": (WorkRef("hub_item", "fresh", "hub"),)})],
         {("issue", "new"): "o/r#6", ("hub_item", "fresh"): "ch_fresh"},
         cast(Any, collaborators),
     )

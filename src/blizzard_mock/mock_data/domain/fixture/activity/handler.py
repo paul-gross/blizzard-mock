@@ -1,7 +1,7 @@
 """The activity kind's chunks: reference resolution, the step-3 refusals, and the plan to create each one.
 
-A refusal names the fixture file and line of the field at fault and is made before any write. The fields of the
-slices that follow are refused as not yet applied in :meth:`ActivityHandler.validate`, before any hub request.
+A refusal names the fixture file and line of the field at fault and is made before any write. A field the kind does
+not apply is refused in :meth:`ActivityHandler.validate`, before any hub request.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 from ..application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
+from ..backlog import issue_ledger_id
 from ..fillers.text import generate_text
 from ..graph_structure import GraphStructure, structure_of_definition
 from ..models import (
@@ -31,8 +32,18 @@ from ..models import (
     WorkSource,
 )
 from . import delivery, self_runner, usage_events
+from .compare import Declared, differences
 from .held import HeldChunk, derive_status
-from .snapshot import DEFAULT_GRAPH, DEFAULT_PROJECT, HUB_SOURCE, ActivityReader, ActivitySnapshot, HeldRunner
+from .rows import records_runner
+from .snapshot import (
+    DEFAULT_GRAPH,
+    DEFAULT_PROJECT,
+    HUB_SOURCE,
+    ActivityReader,
+    ActivitySnapshot,
+    HeldRunner,
+    References,
+)
 from .timeline import (
     HUB,
     Timeline,
@@ -154,7 +165,7 @@ class _World:
 
 
 def interim_refusals(documents: Sequence[Document]) -> None:
-    """Refuse the first field a later slice applies, before anything is read."""
+    """Refuse the first field the kind does not apply, before anything is read."""
     for document in documents:
         fixture = cast(ActivityFixture, document.fixture)
         for path, name in usage_events.unapplied_fixture(fixture):
@@ -167,6 +178,10 @@ def interim_refusals(documents: Sequence[Document]) -> None:
 
 def _validate_chunk(entry: _Entry) -> None:
     chunk = entry.chunk
+    for field, names in (("work", chunk.work), ("after", chunk.after)):
+        for index, name in enumerate(names):
+            if name in names[:index]:
+                raise entry.refuse((field, index), f"{field} names {name} more than once")
     if isinstance(chunk, WaitingOnHuman) and chunk.questions and all(item.answer for item in chunk.questions):
         raise entry.refuse(("questions",), "every question is answered, so the hub derives no waiting_on_human")
     visited = set(visited_nodes(chunk))
@@ -233,18 +248,18 @@ class ActivityHandler:
         if not entries:
             return ApplicationPlan((), ())
         graphs = frozenset(_graph_of(entry) for entry in entries)
-        world = _World(self._reader.snapshot(graphs), declarations)
+        world = _World(self._reader.snapshot(graphs, _references(entries)), declarations)
         snapshot = world.snapshot
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
         self._check_work(resolved, world)
         held = self._held(resolved, snapshot)
         intentions: list[Intention] = []
-        differences: list[Difference] = []
+        unreconciled: list[Difference] = []
         for item in resolved:
             intention, found = self._intention(item, world, held)
             intentions.append(intention)
-            differences.extend(found)
-        return ApplicationPlan(tuple(intentions), tuple(differences))
+            unreconciled.extend(found)
+        return ApplicationPlan(tuple(intentions), tuple(unreconciled))
 
     def _held(self, resolved: Sequence["_Resolved"], snapshot: ActivitySnapshot) -> Mapping[str, HeldChunk]:
         """What the store holds of each declared chunk the env already has: its ledger row's chunk, or the chunk the
@@ -311,6 +326,20 @@ class ActivityHandler:
         except TimelineRefusal as exc:
             raise entry.refuse(exc.path, str(exc)) from None
         current = timeline.current
+        visited = {visit.node.name for visit in timeline.visits}
+        for index, artifact in enumerate(chunk.artifacts):
+            if artifact.node not in visited:
+                raise entry.refuse(
+                    ("artifacts", index, "node"),
+                    f"artifact {artifact.name} is at node {artifact.node}, where a chunk no runner claimed holds no "
+                    "visit to record it",
+                )
+        if chunk.runner is not None and not records_runner(chunk, timeline):
+            raise entry.refuse(
+                ("runner",),
+                f"nothing records runner {chunk.runner} on this {chunk.status} chunk: it holds no route and no visit "
+                "at a runner node",
+            )
         for path, at in facts:
             if current is not None and at < current.entered:
                 raise entry.refuse(path, "a status fact cannot be dated before the visit it belongs to")
@@ -384,6 +413,9 @@ class ActivityHandler:
                 if repo is None:
                     raise entry.refuse(path, f"unresolved repository reference {declared.repo}")
                 state = declared.state
+                if held is not None and "#" not in held:
+                    # The backlog kind rewrites the bare number in this same apply.
+                    held = issue_ledger_id(repo, held)
             elif held is not None:
                 if "#" not in held:
                     raise entry.refuse(path, f"issue {key} was written by an older build; re-apply the backlog")
@@ -455,22 +487,32 @@ class ActivityHandler:
                         f"issue {ref.key} is open on the forge, so a {item.entry.chunk.status} chunk would "
                         "leave it for a later ingest to mint a second chunk",
                     )
-        live = {
+        self._check_holders(creating, world)
+
+    def _check_holders(self, creating: Sequence["_Resolved"], world: _World) -> None:
+        """Refuse a live chunk's issue that another chunk the env holds, itself still live, already names."""
+        wanted = {
             (ref.source, _number(ref)): item
             for item in creating
             if item.entry.chunk.status not in FINISHED
             for ref in item.work
             if ref.held is not None
         }
-        if live:
-            for found, chunk_id in self._reader.live_holders(set(live)).items():
-                item = live[found]
-                own = world.snapshot.chunks.get(item.entry.chunk.key)
-                if own is None or own.minted_id != chunk_id:
-                    index = next(i for i, ref in enumerate(item.work) if (ref.source, _number(ref)) == found)
-                    raise item.entry.refuse(
-                        ("work", index), f"issue {item.work[index].key} is held by live chunk {chunk_id}"
-                    )
+        holders: Mapping[tuple[str, str], Sequence[str]] = self._reader.holders(set(wanted)) if wanted else {}
+        ids = {chunk_id for found in holders.values() for chunk_id in found}
+        states: Mapping[str, HeldChunk] = self._reader.held(ids) if ids else {}
+        for found, chunk_ids in holders.items():
+            item = wanted[found]
+            own = world.snapshot.chunks.get(item.entry.chunk.key)
+            for chunk_id in chunk_ids:
+                if own is not None and own.minted_id == chunk_id:
+                    continue
+                if chunk_id in states and derive_status(states[chunk_id]) in FINISHED:
+                    continue
+                index = next(i for i, ref in enumerate(item.work) if (ref.source, _number(ref)) == found)
+                raise item.entry.refuse(
+                    ("work", index), f"issue {item.work[index].key} is held by live chunk {chunk_id}"
+                )
 
     def _intention(
         self, item: "_Resolved", world: _World, held: Mapping[str, HeldChunk]
@@ -493,15 +535,13 @@ class ActivityHandler:
                 raise item.entry.refuse(
                     (), f"chunk {chunk.key} is recorded as {ledger.minted_id} but the store lost it"
                 )
-            return self._compare(item, world, state, "unchanged")
+            return self._compare(item, state, "unchanged")
         if chunk_id is not None and state is None:
             raise item.entry.refuse(("work", 0), f"the chunk {chunk_id} the hub minted for hub item {hub.key} is gone")
         if state is None or (not state.touched and not (ledger is not None and ledger.state == "done")):
             reserved = ledger.minted_id if ledger is not None and ledger.state == "pending" else chunk_id
             return self._write(item, "adopt-write", reserved, hub.key), []
-        return self._compare(
-            item, world, state, "unchanged" if ledger is not None and ledger.state == "done" else "adopt"
-        )
+        return self._compare(item, state, "unchanged" if ledger is not None and ledger.state == "done" else "adopt")
 
     def _write(self, item: "_Resolved", action: str, reserved: str | None, hub_item: str | None = None) -> Intention:
         chunk = item.entry.chunk
@@ -520,34 +560,22 @@ class ActivityHandler:
             context["hub_item"] = hub_item
         return Intention("chunk", chunk.key, action, context=context)
 
-    def _compare(
-        self, item: "_Resolved", world: _World, state: HeldChunk, matches: str
-    ) -> tuple[Intention, list[Difference]]:
-        """Compare a held chunk on its declared fields: its status as its facts derive it, its current node, and its
-        runner. ``matches`` is the action when nothing differs."""
-        chunk = item.entry.chunk
-        structure = world.structure(item.graph)
-        node_names: dict[str, str] = {}
-        hub_nodes: set[str] = set()
-        entry: str | None = None
-        if structure is not None and structure.graph_id == state.graph_id:
-            node_names = {node.node_id: node.name for node in structure.nodes}
-            hub_nodes = {node.node_id for node in structure.nodes if node.executor == "hub"}
-            entry = structure.entry_node_id
-        differences: list[Difference] = []
-        status = derive_status(state, hub_node=state.node_id in hub_nodes)
-        if status != chunk.status:
-            differences.append(Difference("chunk", chunk.key, "status", status, chunk.status))
-        if chunk.node is not None and node_names:
-            current = node_names.get(state.node_id or entry or "", state.node_id)
-            if current != chunk.node:
-                differences.append(Difference("chunk", chunk.key, "node", current, chunk.node))
-        if chunk.runner is not None and state.runner != chunk.runner:
-            differences.append(Difference("chunk", chunk.key, "runner", state.runner, chunk.runner))
+    def _compare(self, item: "_Resolved", state: HeldChunk, matches: str) -> tuple[Intention, list[Difference]]:
+        """Compare a held chunk on every declared field; ``matches`` is the action when nothing differs."""
+        entry = item.entry
+        chunk = entry.chunk
+        declared = Declared(
+            chunk,
+            chunk.graph or entry.defaults_graph,
+            chunk.project or entry.defaults_project,
+            chunk.urgency or entry.defaults_urgency,
+            [(ref.key, ref.source, None if ref.kind == "hub_item" else _number(ref)) for ref in item.work],
+            item.usernames,
+            item.contents,
+        )
+        found = differences(declared, state)
         context: dict[str, object] = {"record": chunk, "id": state.chunk_id}
-        if differences:
-            return Intention("chunk", chunk.key, "unreconciled", context=context), differences
-        return Intention("chunk", chunk.key, matches, context=context), []
+        return Intention("chunk", chunk.key, "unreconciled" if found else matches, context=context), found
 
 
 @dataclass(frozen=True)
@@ -579,6 +607,29 @@ def _held_id(item: _Resolved, snapshot: ActivitySnapshot) -> str | None:
         return ledger.minted_id
     hub = next((ref for ref in item.work if ref.kind == "hub_item"), None)
     return None if hub is None else snapshot.hub_item_chunks.get(hub.key)
+
+
+def _references(entries: Sequence[_Entry]) -> References:
+    """The keys the declarations name, which bound what the snapshot reads."""
+    chunks: set[str] = set()
+    work: set[str] = set()
+    runners: set[str] = set()
+    people: set[str] = set()
+    for entry in entries:
+        chunk = entry.chunk
+        chunks.update((chunk.key, *chunk.after))
+        work.update(chunk.work)
+        if chunk.runner is not None:
+            runners.add(chunk.runner)
+        if isinstance(chunk, WaitingOnHuman):
+            if chunk.decision is not None and chunk.decision.imposed_by is not None:
+                runners.add(chunk.decision.imposed_by)
+            people.update(question.answer.by for question in chunk.questions if question.answer is not None)
+        if isinstance(chunk, Paused):
+            people.add(chunk.paused.by)
+        if isinstance(chunk, Stopped):
+            people.add(chunk.stopped.by)
+    return References(frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people))
 
 
 def _graph_of(entry: _Entry) -> str:

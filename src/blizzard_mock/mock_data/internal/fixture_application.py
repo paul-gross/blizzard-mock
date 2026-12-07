@@ -19,8 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from blizzard_mock.clock import SystemClock
 
 from ..domain.facts import FactRow
-from ..domain.fixture.activity import ActivityHandler, ActivityRecords
-from ..domain.fixture.activity.snapshot import DEFAULT_GRAPH
+from ..domain.fixture.activity import ActivityHandler, ActivityRecords, WorkRef, hub_item_chunks, issue_ids
 from ..domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -45,7 +44,7 @@ from ..domain.fixture.garden_records import GardenRecords
 from ..domain.fixture.gardening import GardeningHandler, GardeningSnapshot
 from ..domain.fixture.graph_structure import GraphStructure
 from ..domain.fixture.graphs import GraphHandler
-from ..domain.fixture.models import ActivityFixture, ShellFixture
+from ..domain.fixture.models import ShellFixture
 from ..domain.fixture.persistence import (
     ReadFixtureStore,
     StoreBatch,
@@ -1026,7 +1025,7 @@ def apply_fixtures(
                 prepared = _plan(
                     loaded, target, prefix, reads, instant, seed=seed, open_write_store=collaborators.open_write_store
                 )
-            _write(prepared, loaded, target, instant, record, migrate, collaborators, prefix)
+            _write(prepared, loaded, target, instant, record, migrate, collaborators)
         except (
             ValueError,
             OSError,
@@ -1048,53 +1047,25 @@ def _instant(value: object) -> datetime:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
-def _graph_names(documents: Sequence[Document], prefix: str) -> frozenset[str]:
-    """The graphs the activity documents name, after prefixing, with their defaults."""
-    names: set[str] = set()
-    for fixture in prefix_fixtures([document.fixture for document in documents], prefix):
-        if isinstance(fixture, ActivityFixture):
-            if fixture.defaults is not None and fixture.defaults.graph is not None:
-                names.add(fixture.defaults.graph)
-            names.update(chunk.graph for chunk in fixture.chunks if chunk.graph is not None)
-            declared = fixture.defaults is not None and fixture.defaults.graph is not None
-            if any(chunk.graph is None for chunk in fixture.chunks) and not declared:
-                names.add(DEFAULT_GRAPH)
-    return frozenset(names)
-
-
 def _store_inputs(
     base: StoreInputs,
     loaded: _Loaded,
     tenant: str,
-    prefix: str,
+    intentions: Sequence[Intention],
     written: Mapping[tuple[str, str], str],
     collaborators: Collaborators,
 ) -> StoreInputs:
-    """``base`` with what the write phase learned: issue ids, hub items' chunks, graph structures, and the project and
-    source-link instants a chunk's mint instant is held against; each read after ``config apply``."""
+    """``base`` with what the write phase learned for the chunks the plan writes: issue ids, hub items' chunks, graph
+    structures, and the project and source-link instants a mint instant is held against; each read after
+    ``config apply``."""
     held = loaded.ledger.values()
-    issue_ids = {
-        entry.key: entry.minted_id
-        for entry in held
-        if entry.tenant_id == ENV_GLOBAL
-        and entry.kind == "issue"
-        and entry.store == "forge"
-        and entry.state == "done"
-        and entry.minted_id is not None
-        and "#" in entry.minted_id
-    }
-    hub_item_chunks = {
-        entry.key: entry.minted_id
-        for entry in held
-        if entry.tenant_id == tenant
-        and entry.kind == "hub_item"
-        and entry.store == "hub"
-        and entry.state == "done"
-        and entry.minted_id is not None
-    }
+    issues = {key: ledger_id for key, ledger_id in issue_ids(held).items() if "#" in ledger_id}
+    chunks = hub_item_chunks(held, tenant)
     for (kind, key), minted_id in written.items():
-        (issue_ids if kind == "issue" else hub_item_chunks)[key] = minted_id
-    names = _graph_names(loaded.documents, prefix)
+        (issues if kind == "issue" else chunks)[key] = minted_id
+    writing = [item for item in intentions if item.kind == "chunk" and "graph" in item.context]
+    names = frozenset(str(item.context["graph"]) for item in writing)
+    work = {ref.key for item in writing for ref in cast(Sequence[WorkRef], item.context["work"])}
     graphs = collaborators.read_graph_structures(loaded.environment.hub_url, tenant, names) if names else {}
     project_ids = {identity for (kind, _), identity in base.hub_ids.items() if kind == "project"}
     created: dict[str, datetime] = {}
@@ -1103,7 +1074,7 @@ def _store_inputs(
     if names and project_ids:
         access = collaborators.open_store(loaded.environment, tenant)
         try:
-            items = {chunk: key for key, chunk in hub_item_chunks.items()}
+            items = {chunk: key for key, chunk in chunks.items() if key in work}
             for row in access.reader.query_keyed(
                 "chunk_work_refs", "chunk_id", set(items), {"chunk_id", "source", "ref"}
             ):
@@ -1125,8 +1096,8 @@ def _store_inputs(
         base = replace(base, hub_ids={**base.hub_ids, **ids})
     return replace(
         base,
-        issue_ids=issue_ids,
-        hub_item_chunks=hub_item_chunks,
+        issue_ids=issues,
+        hub_item_chunks=chunks,
         hub_item_refs=hub_refs,
         graphs=graphs,
         project_created=created,
@@ -1142,7 +1113,6 @@ def _write(
     write_record: Record,
     migrate: Callable[[], None],
     collaborators: Collaborators,
-    prefix: str = "",
 ) -> None:
     environment, plan = loaded.environment, prepared.plan
     written: dict[tuple[str, str], str] = {}
@@ -1366,7 +1336,7 @@ def _write(
             StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
             loaded,
             tenant,
-            prefix,
+            plan.intentions,
             written,
             collaborators,
         ),

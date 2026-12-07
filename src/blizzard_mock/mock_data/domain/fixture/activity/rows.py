@@ -38,8 +38,8 @@ from .timeline import (
 OPERATOR = "operator"
 _ROUTE_PREFIX = "route"
 
-#: Statuses whose claimed chunk holds a live route.
-CLAIMED = ("running", "waiting_on_human", "needs_human")
+#: Statuses whose claimed chunk holds a live route: a pause brakes the worker and keeps the claim.
+CLAIMED = ("running", "paused", "waiting_on_human", "needs_human")
 
 
 @dataclass(frozen=True)
@@ -88,6 +88,15 @@ def mint_anchor(chunk: Chunk, anchor: datetime, placement: Placement) -> tuple[d
             return link, None
         return anchor, (created or first) - timedelta(seconds=1)
     return anchor, None
+
+
+def records_runner(chunk: Chunk, timeline: Timeline) -> bool:
+    """Whether the chunk's rows name its runner where it is read back: a live route, or an epoch the runner owns."""
+    if isinstance(chunk, Done) and not timeline.visits:
+        return True
+    if chunk.status in CLAIMED and timeline.current is not None:
+        return True
+    return any(visit.owner != HUB for visit in timeline.visits)
 
 
 def _owner(visit: Visit, runner_id: str | None) -> str:

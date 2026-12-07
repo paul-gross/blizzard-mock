@@ -2,6 +2,16 @@
 
 from .handler import ActivityHandler, WorkRef
 from .records import ActivityRecords
-from .snapshot import ActivityReader, ActivitySnapshot, HeldRunner
+from .snapshot import ActivityReader, ActivitySnapshot, HeldRunner, References, hub_item_chunks, issue_ids
 
-__all__ = ["ActivityHandler", "ActivityReader", "ActivityRecords", "ActivitySnapshot", "HeldRunner", "WorkRef"]
+__all__ = [
+    "ActivityHandler",
+    "ActivityReader",
+    "ActivityRecords",
+    "ActivitySnapshot",
+    "HeldRunner",
+    "References",
+    "WorkRef",
+    "hub_item_chunks",
+    "issue_ids",
+]

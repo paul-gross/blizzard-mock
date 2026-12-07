@@ -502,7 +502,8 @@ class ReflectedStore:
     def query_keyed(
         self, table: str, column: str, keys: Collection[str], required: set[str]
     ) -> list[Mapping[str, object]]:
-        """Read the tenant's rows of ``table`` whose ``column`` is among ``keys``, one query per parameter batch."""
+        """Read ``column`` and ``required`` of the tenant's rows of ``table`` whose ``column`` is among ``keys``, one
+        query per parameter batch."""
         meta = self._reflect()
         reflected = meta.tables.get(table)
         if reflected is None:
@@ -516,7 +517,8 @@ class ReflectedStore:
         rows: list[Mapping[str, object]] = []
         with self._engine.connect() as conn:
             for start in range(0, len(unique), size):
-                stmt = select(reflected).where(reflected.c[column].in_(unique[start : start + size]))
+                chosen = [reflected.c[name] for name in sorted({column, *required})]
+                stmt = select(*chosen).where(reflected.c[column].in_(unique[start : start + size]))
                 if tenant_id is not None and TENANT_COLUMN in reflected.c:
                     stmt = stmt.where(reflected.c[TENANT_COLUMN] == tenant_id)
                 rows.extend(dict(row) for row in conn.execute(stmt).mappings())

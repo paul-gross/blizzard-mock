@@ -100,11 +100,12 @@ def test_keyed_read_takes_one_query_per_key_batch_and_stays_in_its_tenant(tmp_pa
         )
     store = ReflectedStore(engine, tenant="a").prepare()
     with SQLObserver(engine) as observed:
-        rows = store.query_keyed("leases", "chunk_id", [f"c{n}" for n in range(count)] + ["c0"], set())
+        rows = store.query_keyed("leases", "chunk_id", [f"c{n}" for n in range(count)] + ["c0"], {"tenant_id"})
         none = store.query_keyed("leases", "chunk_id", [], set())
     reads = [sql for sql in observed.statements if "FROM leases" in sql]
     assert len(rows) == count
     assert {row["tenant_id"] for row in rows} == {"a"}
+    assert set(rows[0]) == {"chunk_id", "tenant_id"}
     assert none == []
     assert len(reads) == 3
     with pytest.raises(SchemaDriftError):
