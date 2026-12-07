@@ -50,8 +50,7 @@ class LeverKind(StrEnum):
     #: Per repo and glob pattern: ``POST git/refs`` and ``POST /merges`` on a matching
     #: branch are refused by a repository rule.
     RULESET = "ruleset"
-    #: Per repo and branch: the branch's rules — linear history, signatures, approving
-    #: reviews, required checks — served on the rules and branch reads and enforced at merge.
+    #: Per repo and branch: the branch's rules, served on its reads and enforced at merge.
     BRANCH_RULES = "branch_rules"
     #: Per repo: ``PUT .../merge`` refuses the ``merge`` method.
     MERGE_COMMITS_DISALLOWED = "merge_commits_disallowed"

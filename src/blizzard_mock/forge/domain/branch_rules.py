@@ -1,9 +1,7 @@
 """Branch rules — the rules a branch carries, and the merge refusals they raise.
 
 One spec stands in for either a repository ruleset or classic branch protection
-(``source``): a ruleset's rules are read from ``GET …/rules/branches/{branch}``, classic
-protection's required checks from ``GET …/branches/{branch}``. Either way a merge into
-the branch is refused in GitHub's wording.
+(``source``); either way a merge into the branch is refused in GitHub's wording.
 """
 
 from __future__ import annotations
@@ -23,8 +21,7 @@ SIGNATURES = "Commits must have verified signatures."
 class BranchRuleSpec(BaseModel):
     """The rules one branch carries. Every rule is off unless named."""
 
-    #: ``ruleset`` serves the rules on ``GET …/rules/branches/{branch}``; ``classic`` serves the
-    #: required checks on ``GET …/branches/{branch}`` and nothing on the rules read.
+    #: ``ruleset`` serves the rules read; ``classic`` only the branch read's required checks.
     source: Literal["ruleset", "classic"] = "ruleset"
     linear_history: bool = False
     required_signatures: bool = False
