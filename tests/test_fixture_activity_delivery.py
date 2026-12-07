@@ -2,6 +2,7 @@
 line, each pull request expanded into its forge seed item, and the forge's answer reconciled."""
 
 import math
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -237,6 +238,17 @@ def test_a_delivering_chunks_open_pull_request_is_sent_with_stable_defaults_and_
     assert {k: v for k, v in pulls_of(again)[0].item.items() if k != "at"} == {
         k: v for k, v in sent.items() if k != "at"
     }
+
+
+def test_a_pull_request_commits_relative_time_counts_from_the_apply_instant_not_the_pull_requests() -> None:
+    declared = (
+        "state: open, at: -4h, commits: ["
+        "{message: one, author: dana, at: -1h, files: {a: x}}, {message: two, author: dana, at: now, files: {b: y}}]"
+    )
+    reader = delivery_reader()
+    [pull] = pulls_of(planned(DELIVERING.replace("state: open", declared), reader))
+    commits = cast(list[dict[str, str]], pull.item["commits"])
+    assert [datetime.fromisoformat(commit["at"]) for commit in commits] == [NOW - timedelta(hours=1), NOW]
 
 
 def test_a_pull_request_lands_on_the_repositorys_base_branch_when_the_project_overrides_none() -> None:

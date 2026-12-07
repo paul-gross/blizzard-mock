@@ -227,7 +227,7 @@ def expand(
                 branch,
                 pull.state,
                 at,
-                _item(chunk.key, index, pull, full, branch, at, places, seed=seed, prefix=prefix),
+                _item(chunk.key, index, pull, full, branch, at, places, anchor=anchor, seed=seed, prefix=prefix),
                 api_base=api_base.rstrip("/"),
             )
         )
@@ -263,6 +263,7 @@ def _item(
     at: datetime,
     places: Places,
     *,
+    anchor: datetime,
     seed: int,
     prefix: str,
 ) -> ForgeItem:
@@ -274,7 +275,7 @@ def _item(
                 ("pull_requests", index, "commits", position, "author"), f"unresolved person reference {commit.author}"
             )
         try:
-            stamp = instant(commit.at, at, ())
+            stamp = instant(commit.at, anchor, ())
         except TimelineRefusal:
             raise DeliveryRefusal(
                 ("pull_requests", index, "commits", position, "at"), f"invalid time {commit.at!r}"
