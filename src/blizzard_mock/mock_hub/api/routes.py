@@ -397,6 +397,24 @@ def rekey_route_token(
         return _rekey_refusal(service, request, chunk_id, 409, "route-terminal", "Route terminal", str(exc))
 
 
+@fleet_router.post("/chunks/{chunk_id}/route-token/recovery")
+def rekey_route_token_for_recovery(
+    chunk_id: str,
+    route_id: str,
+    request: Request,
+    service: Annotated[MockHubService, Depends(get_service)],
+    principal: Principal,
+) -> object:
+    try:
+        return service.rekey_route_token(chunk_id, runner_id=principal, expected_route_id=route_id)
+    except ChunkNotFound as exc:
+        return _rekey_refusal(service, request, chunk_id, 404, "route-not-found", "Route not found", str(exc))
+    except RekeyNotHolder as exc:
+        return _rekey_refusal(service, request, chunk_id, 403, "route-not-held", "Route not held", str(exc))
+    except RekeyDeniedTerminal as exc:
+        return _rekey_refusal(service, request, chunk_id, 409, "route-terminal", "Route terminal", str(exc))
+
+
 def _rekey_refusal(
     service: MockHubService, request: Request, chunk_id: str, status: int, kind: str, title: str, detail: str
 ) -> JSONResponse:

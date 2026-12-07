@@ -60,6 +60,30 @@ _CLAIM_DENIALS_SOURCE = _BLIZZARD / "src" / "blizzard" / "foundation" / "claim_d
 
 
 @needs_blizzard
+def test_recovery_rekey_endpoint_matches_real_route_and_query() -> None:
+    from blizzard_mock.mock_hub.app import create_app
+
+    module = ast.parse(_sibling(_BLIZZARD / "src/blizzard/hub/api/fleet.py"))
+    real = next(
+        node
+        for node in module.body
+        if isinstance(node, ast.FunctionDef) and node.name == "rekey_route_token_for_recovery"
+    )
+    assert any(
+        isinstance(decorator, ast.Call)
+        and decorator.args
+        and isinstance(decorator.args[0], ast.Constant)
+        and decorator.args[0].value == "/chunks/{chunk_id}/route-token/recovery"
+        for decorator in real.decorator_list
+    )
+    route_id = next(arg for arg in real.args.args if arg.arg == "route_id")
+    assert isinstance(route_id.annotation, ast.Name) and route_id.annotation.id == "str"
+    operation = create_app().openapi()["paths"]["/api/fleet/chunks/{chunk_id}/route-token/recovery"]["post"]
+    query = next(p for p in operation["parameters"] if p["name"] == "route_id")
+    assert query["in"] == "query" and query["required"] and query["schema"]["type"] == "string"
+
+
+@needs_blizzard
 def test_reason_wire_fields_match_real_models() -> None:
     for relative, class_name, model in (
         ("src/blizzard/wire/completion.py", "CompletionSubmission", deps.CompletionBody),

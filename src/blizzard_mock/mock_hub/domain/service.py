@@ -838,7 +838,9 @@ class MockHubService:
             route_token=chunk.live_route_token,
         )
 
-    def rekey_route_token(self, chunk_id: str, *, runner_id: str) -> RouteTokenRekeyResponse:
+    def rekey_route_token(
+        self, chunk_id: str, *, runner_id: str, expected_route_id: str | None = None
+    ) -> RouteTokenRekeyResponse:
         """Rotate the chunk's live route capability token —
         mirrors the real hub's ``POST /api/fleet/chunks/{id}/route-token``. Why it exists:
         `blizzard/src/blizzard/hub/domain/execution/claim.py`'s ``ClaimService.rekey``. Deterministic,
@@ -848,6 +850,8 @@ class MockHubService:
             raise ChunkNotFound(f"chunk {chunk_id} has no live route")
         if chunk.route_runner_id != runner_id:
             raise RekeyNotHolder(f"token belongs to runner {runner_id!r}, not {chunk.route_runner_id!r}")
+        if expected_route_id is not None and chunk.route_id != expected_route_id:
+            raise RekeyNotHolder(f"chunk {chunk_id} is held by another runner")
         chunk.refuse_rekey()
         chunk.route_token_rekey_count += 1
         chunk.live_route_token = (
