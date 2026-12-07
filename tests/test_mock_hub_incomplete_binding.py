@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from blizzard_mock.mock_hub.app import create_app
+from blizzard_mock.mock_hub.domain.models import ChunkStatus
 
 
 @pytest.mark.parametrize(
@@ -155,4 +156,46 @@ def test_active_dormant_refuses_open_current_visit_decision_while_running() -> N
         "local_environment_ids": [],
         "local_workspace_ids": [],
     }
-    assert client.post(path, headers=headers, json=legacy).status_code == 200
+    refused_legacy = client.post(path, headers=headers, json=legacy)
+    assert refused_legacy.status_code == 409 and refused_legacy.json()["reason"] == "not-running"
+    assert client.post(path, headers=headers, json={**legacy, "epoch": 1}).json()["reason"] == "stale"
+    assert client.post(path, headers=headers, json={**legacy, "route_id": "old"}).json()["reason"] == "not-running"
+    assert client.post(path, headers=headers, json={**legacy, "route_token": "wrong"}).status_code == 403
+
+
+def test_legacy_recovery_preserves_needs_human_without_a_decision() -> None:
+    app = create_app()
+    client = TestClient(app)
+    owner = client.post("/api/runners", json={"name": "owner"}).json()
+    headers = {"Authorization": f"Bearer {owner['token']}"}
+    client.post(
+        "/api/fleet/runners",
+        headers=headers,
+        json={"workspace_id": "w", "capabilities": [{"harness_id": "claude_code", "default": True}]},
+    )
+    chunk_id = client.post("/_seed/chunk", json={"entry": "b", "nodes": {"b": {"executor": "runner"}}}).json()[
+        "chunk_id"
+    ]
+    token = client.post(
+        "/api/fleet/routes",
+        headers=headers,
+        json={"chunk_id": chunk_id, "workspace_id": "w", "environment_ids": ["e1"]},
+    ).json()["route_token"]
+    chunk = app.state.service.state.get_chunk(chunk_id)
+    assert chunk is not None
+    chunk.status = ChunkStatus.NEEDS_HUMAN
+    app.state.service.state.put_chunk(chunk)
+    body = {
+        "epoch": 0,
+        "route_id": chunk.route_id,
+        "route_token": token,
+        "workspace_id": "w",
+        "environment_ids": ["e1"],
+        "local_environment_ids": [],
+        "local_workspace_ids": [],
+    }
+    assert (
+        client.post(f"/api/fleet/chunks/{chunk_id}/release-incomplete-binding", headers=headers, json=body).status_code
+        == 200
+    )
+    assert app.state.service.state.get_chunk(chunk_id).status is ChunkStatus.NEEDS_HUMAN

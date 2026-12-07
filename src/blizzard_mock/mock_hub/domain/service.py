@@ -919,7 +919,11 @@ class MockHubService:
             raise ReleaseNotHolder(chunk_id=chunk_id, runner_id=runner_id, detail="route not held")
         if epoch != chunk.latest_epoch:
             raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="stale epoch")
-        if chunk.status not in (ChunkStatus.RUNNING, ChunkStatus.NEEDS_HUMAN) or chunk.status_before_pause is not None:
+        if (
+            chunk.status not in (ChunkStatus.RUNNING, ChunkStatus.NEEDS_HUMAN)
+            or chunk.status_before_pause is not None
+            or chunk.current_visit_open_decision
+        ):
             raise ReleaseRefused(chunk_id=chunk_id, reason="not-running", detail="recovery refused")
         if (
             chunk.route_id != route_id
