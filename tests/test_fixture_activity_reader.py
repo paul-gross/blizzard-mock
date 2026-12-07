@@ -90,6 +90,7 @@ def written(tmp_path: Path) -> tuple[StoreActivityReader, dict[str, str]]:
     _insert(engine, "urgencies", urgency_id="ug", slug="standard", **tenant)
     _insert(engine, "forges", forge_id="fg", **tenant)
     _insert(engine, "work_sources", work_source_id="src", slug="gh", forge_id="fg", **tenant)
+    _insert(engine, "runner_registrations", runner_id="rn_box", projects="[]", gates="[]", **tenant)
     store = ReflectedStore(engine, tenant="ten_1").prepare()
     reader = Reader(_world())
     intentions = plan(fixture(CHUNKS), reader).intentions
@@ -150,6 +151,8 @@ def test_the_snapshot_reads_only_the_referenced_chunks_and_a_ref_names_every_chu
     adapter, ids = written
     snapshot = adapter.snapshot(frozenset(), References(chunks=frozenset({"a"})))
     assert (set(snapshot.chunks), snapshot.held) == ({"a"}, frozenset({ids["a"]}))
+    assert snapshot.runners == {}
+    assert set(adapter.snapshot(frozenset(), References(runners=frozenset({"box"}))).runners) == {"box"}
     assert adapter.holders({("gh", "3"), ("gh", "99")}) == {("gh", "3"): [ids["c"]]}
 
 

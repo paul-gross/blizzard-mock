@@ -114,8 +114,6 @@ class StoreActivityReader:
             for entry in held
             if entry.kind == "person" and entry.minted_id and entry.key in references.people
         }
-        runner_ids = {entry.minted_id: entry.key for entry in held if entry.kind == "runner" and entry.minted_id}
-        person_ids = {entry.minted_id: entry.key for entry in held if entry.kind == "person" and entry.minted_id}
         runners: dict[str, HeldRunner] = {}
         if runner_ids:
             for row in store.query_keyed(

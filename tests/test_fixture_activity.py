@@ -9,7 +9,7 @@ from typing import Any, Literal
 import pytest
 
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler, ActivitySnapshot, HeldRunner, References
-from blizzard_mock.mock_data.domain.fixture.activity.held import HeldArtifact, HeldChunk
+from blizzard_mock.mock_data.domain.fixture.activity.held import HeldAnswer, HeldArtifact, HeldChunk, HeldQuestion
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -675,3 +675,55 @@ def test_the_snapshot_is_asked_only_for_what_the_declarations_name() -> None:
     assert reader.references == References(
         frozenset({"c", "p"}), frozenset({"i1", "i2"}), frozenset(), frozenset({"dana"})
     )
+
+
+@pytest.mark.parametrize("ledger", ["pending", "done"])
+def test_a_held_hub_item_chunk_pointed_at_another_hub_item_is_unreconciled(ledger: Literal["pending", "done"]) -> None:
+    entry = LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, ledger, NOW.isoformat())
+    reader = Reader(
+        world(
+            graphs={"default-delivery": structure()},
+            chunks={"c": entry},
+            held=frozenset({"ch_1"}),
+            hub_items=frozenset({"hi"}),
+            hub_item_chunks={"hi": "ch_2"},
+        )
+    )
+    reader.chunks = {
+        "ch_1": held(graph="default-delivery", work=(("hub", "7"),), promoted=False, touched=False),
+    }
+    chunk = fixture("  - {key: c, work: [hi], status: not_ready}\n", "defaults: {graph: default-delivery}\n")
+    result = plan(chunk, reader)
+    assert [i.action for i in result.intentions] == ["unreconciled"]
+    assert [d.field for d in result.differences] == ["work"]
+
+
+def test_questions_sharing_a_text_are_each_matched_with_their_own_held_one() -> None:
+    chunk = (
+        "  - {key: c, work: [i1], status: waiting_on_human, node: build, runner: box, questions: "
+        "[{text: Q, options: [a], answer: {text: a, by: dana, at: -1m}}, {text: Q, options: [b]}, {text: Q}]}\n"
+    )
+    answered = HeldQuestion("Q", ("a",), NOW, HeldAnswer("a", "dana", NOW))
+    questions = (HeldQuestion("Q", (), NOW, None), HeldQuestion("Q", ("b",), NOW, None), answered)
+    state = held(live_route=True, runner="box", asking=True, questions=questions)
+    assert comparing(chunk, state).differences == ()
+    changed = replace(state, questions=(*questions[:1], HeldQuestion("Q", ("z",), NOW, None), answered))
+    [difference] = comparing(chunk, changed).differences
+    assert (difference.field, difference.env, difference.fixture) == ("questions.1.options", ["z"], ["b"])
+
+
+def test_each_declared_artifact_needs_a_held_one_of_its_own_content() -> None:
+    artifacts = ", ".join("{name: n, kind: asset, node: build, content: x}" for _ in range(2))
+    chunk = f"  - {{key: c, work: [i1], status: running, node: build, runner: box, artifacts: [{artifacts}]}}\n"
+    same = (HeldArtifact("n", "build", "x"), HeldArtifact("n", "build", "x"))
+    running = held(live_route=True, runner="box", artifacts=same)
+    assert comparing(chunk, running).differences == ()
+    mixed = replace(running, artifacts=(same[0], HeldArtifact("n", "build", "y")))
+    assert [d.field for d in comparing(chunk, mixed).differences] == ["artifacts.1.content"]
+
+
+def test_a_prerequisite_list_declared_empty_is_compared_and_an_undeclared_one_is_not() -> None:
+    state = held(after=("p",))
+    assert comparing("  - {key: c, work: [i1], status: ready}\n", state).differences == ()
+    [difference] = comparing("  - {key: c, work: [i1], status: ready, after: []}\n", state).differences
+    assert difference.field == "after"

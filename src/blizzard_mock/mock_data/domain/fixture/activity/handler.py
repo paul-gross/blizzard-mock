@@ -538,6 +538,8 @@ class ActivityHandler:
             return self._compare(item, state, "unchanged")
         if chunk_id is not None and state is None:
             raise item.entry.refuse(("work", 0), f"the chunk {chunk_id} the hub minted for hub item {hub.key} is gone")
+        if state is not None and snapshot.hub_item_chunks.get(hub.key) != state.chunk_id:
+            return self._compare(item, state, "unchanged", foreign=True)
         if state is None or (not state.touched and not (ledger is not None and ledger.state == "done")):
             reserved = ledger.minted_id if ledger is not None and ledger.state == "pending" else chunk_id
             return self._write(item, "adopt-write", reserved, hub.key), []
@@ -560,8 +562,12 @@ class ActivityHandler:
             context["hub_item"] = hub_item
         return Intention("chunk", chunk.key, action, context=context)
 
-    def _compare(self, item: "_Resolved", state: HeldChunk, matches: str) -> tuple[Intention, list[Difference]]:
-        """Compare a held chunk on every declared field; ``matches`` is the action when nothing differs."""
+    def _compare(
+        self, item: "_Resolved", state: HeldChunk, matches: str, *, foreign: bool = False
+    ) -> tuple[Intention, list[Difference]]:
+        """Compare a held chunk on every declared field; ``matches`` is the action when nothing differs.
+
+        ``foreign`` says the hub minted the declared hub item another chunk than this one."""
         entry = item.entry
         chunk = entry.chunk
         declared = Declared(
@@ -569,7 +575,10 @@ class ActivityHandler:
             chunk.graph or entry.defaults_graph,
             chunk.project or entry.defaults_project,
             chunk.urgency or entry.defaults_urgency,
-            [(ref.key, ref.source, None if ref.kind == "hub_item" else _number(ref)) for ref in item.work],
+            [
+                (ref.key, ref.source, ("" if foreign else None) if ref.kind == "hub_item" else _number(ref))
+                for ref in item.work
+            ],
             item.usernames,
             item.contents,
         )
