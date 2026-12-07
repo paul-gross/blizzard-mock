@@ -296,11 +296,7 @@ class StoreActivityReader:
 
         graph_ids = column_of("graph_id")
         sources = {str(row["source"]) for found in rows.values() for row in found.get("chunk_work_refs", ())}
-        ledger = [
-            entry
-            for entry in self._ledger().values()
-            if entry.store == "hub" and entry.tenant_id == tenant and entry.minted_id
-        ]
+        recorded = self._recorded(tenant)
         return Names(
             nodes={
                 str(row["node_id"]): (str(row["name"]), str(row["executor"]))
@@ -313,11 +309,8 @@ class StoreActivityReader:
             projects=slugs("projects", "project_id", column_of("project_id")),
             urgencies=slugs("urgencies", "urgency_id", column_of("urgency_id")),
             sources=slugs("work_sources", "work_source_id", sources - {HUB_SOURCE}),
-            runners={
-                **{str(entry.minted_id): entry.key for entry in ledger if entry.kind == "runner"},
-                **({} if self_id is None else {self_id: SELF}),
-            },
-            chunks={str(entry.minted_id): entry.key for entry in ledger if entry.kind == "chunk"},
+            runners={**recorded["runner"], **({} if self_id is None else {self_id: SELF})},
+            chunks=recorded["chunk"],
         )
 
     def mirrors(self, leases: Mapping[str, str]) -> Mapping[str, HeldMirror]:
@@ -326,18 +319,21 @@ class StoreActivityReader:
     def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
         self._self_runner().validate_rows(rows)
 
+    def _recorded(self, tenant: str) -> Mapping[str, Mapping[str, str]]:
+        """The key an apply recorded each of the tenant's chunks and runners under, by its id, per kind."""
+        found: dict[str, dict[str, str]] = {"chunk": {}, "runner": {}}
+        for entry in self._ledger().values():
+            if entry.store == "hub" and entry.tenant_id == tenant and entry.minted_id and entry.kind in found:
+                found[entry.kind][str(entry.minted_id)] = entry.key
+        return found
+
     def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
         tenant = self._tenant()
         if tenant is None or not event_ids:
             return {}
         details = {event_detail(event_id): event_id for event_id in event_ids}
-        ledger = [
-            entry
-            for entry in self._ledger().values()
-            if entry.store == "hub" and entry.tenant_id == tenant and entry.minted_id
-        ]
-        chunks = {str(entry.minted_id): entry.key for entry in ledger if entry.kind == "chunk"}
-        runners = {str(entry.minted_id): entry.key for entry in ledger if entry.kind == "runner"}
+        recorded = self._recorded(tenant)
+        chunks, runners = recorded["chunk"], recorded["runner"]
 
         def named(names: Mapping[str, str], value: object) -> str | None:
             return None if value is None else names.get(str(value), str(value))

@@ -242,10 +242,10 @@ def compose_chunk_rows(
     contents: Mapping[int, str],
     workspace: str,
 ) -> list[FactRow]:
-    """Every row of one chunk the apply creates; its usage is dated against ``anchor`` and never moves its mint."""
-    instant = anchor
-    anchor, minted = (anchor, None) if placement.adopted else mint_anchor(chunk, anchor, placement)
-    timeline = build_timeline(claimed_shape(chunk, placement.graph), placement.graph, anchor, minted)
+    """Every row of one chunk the apply creates. Its visits are read against the mint anchor, ``anchor`` moved to fit
+    the chunk's mint; its generated usage against ``anchor`` itself, so usage never moves the mint."""
+    mint, minted = (anchor, None) if placement.adopted else mint_anchor(chunk, anchor, placement)
+    timeline = build_timeline(claimed_shape(chunk, placement.graph), placement.graph, mint, minted)
     timeline, bounces = place_bounces(chunk, placement.graph, timeline)
     chunk_id, at = placement.chunk_id, timeline.minted
     rows: list[FactRow] = []
@@ -297,7 +297,7 @@ def compose_chunk_rows(
     rows += delivery_rows(
         chunk, chunk_id, timeline, bounces, placement.pulls, placement.refs, seq=len(chunk.artifacts) + 1
     )
-    rows += usage_rows(chunk_id, placement.usage, timeline, placement.runner_id, instant)
+    rows += usage_rows(chunk_id, placement.usage, timeline, placement.runner_id, anchor)
     return rows
 
 
