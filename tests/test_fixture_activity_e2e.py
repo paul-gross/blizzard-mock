@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from collections.abc import Iterator
@@ -379,3 +380,210 @@ def test_chunks_dated_before_their_source_was_linked_to_an_older_project_keep_th
     assert applied["created"]["chunk"] == 2
     held = invariants(target)
     assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
+
+
+DELIVERY_TENANT = "delivery-proof"
+
+DELIVERY_BACKLOG = """\
+fixture: 1
+kind: backlog
+name: delivery
+issues:
+  - {key: d1, repo: toy-api, title: 'Deliver across both', body: 'Two repositories.', author: dana}
+  - {key: d2, repo: toy-api, title: 'Delivered', body: 'Landed.', author: dana, state: closed, state_reason: completed}
+  - {key: d3, repo: toy-api, title: 'Bounced', body: 'Bounced thrice.', author: dana}
+  - {key: d4, repo: toy-api, title: 'Capped', body: 'Bounced six times.', author: dana}
+"""
+
+CODEBASE = """\
+fixture: 1
+kind: codebase
+name: {repo}
+repo: {{owner: blizzard, name: {repo}, default_branch: main}}
+history:
+  - message: "chore: scaffold {repo}"
+    author: dana
+    at: -30d
+    files:
+      README.md: "# {repo}\\n"
+"""
+
+DELIVERY_ACTIVITY = """\
+fixture: 1
+kind: activity
+name: delivery
+defaults: {graph: review-gated, project: default, urgency: standard}
+chunks:
+  - key: across
+    work: [d1]
+    repositories: [toy-api, toy-web]
+    status: delivering
+    node: deliver
+    runner: box
+    history: [{node: build, at: -3h}, {node: signoff, at: -2h}]
+    pull_requests:
+      - {repo: toy-api, branch: across-api, state: merged, at: -30m}
+      - {repo: toy-web, branch: across-web, state: open}
+  - key: landed
+    work: [d2]
+    status: done
+    runner: box
+    history: [{node: build, at: -2d}, {node: signoff, at: -2d+40m}, {node: deliver, at: -2d+1h, choice: landed}]
+    pull_requests: [{repo: ledger, branch: landed, state: merged}]
+  - key: bounced
+    work: [d3]
+    status: running
+    node: build
+    runner: box
+    history:
+      - {node: build, at: -8h}
+      - {node: signoff, at: -7h}
+      - {node: deliver, at: -6h, choice: conflict}
+      - {node: build, at: -5h}
+      - {node: signoff, at: -4h30m}
+      - {node: deliver, at: -4h, choice: conflict}
+      - {node: build, at: -3h}
+      - {node: signoff, at: -2h30m}
+      - {node: deliver, at: -2h, choice: failure}
+    pull_requests: [{repo: toy-web, branch: bounced, state: merged, at: -2h}]
+    bounces: [{cause: conflict, at: -5h50m}, {cause: conflict, at: -3h50m}, {cause: failure, at: -1h50m}]
+  - key: capped
+    work: [d4]
+    status: needs_human
+    node: deliver
+    runner: box
+    history: [{node: build, at: -8h}, {node: signoff, at: -7h}]
+    escalation: {cause: bounce-cap, at: -1m}
+    pull_requests: [{repo: toy-web, branch: capped, state: open}]
+    bounces: [CAPPED]
+"""
+
+
+def capped(bounces: int) -> str:
+    listed = ", ".join(f"{{cause: conflict, at: -{60 - 5 * n}m}}" for n in range(bounces))
+    return DELIVERY_ACTIVITY.replace("CAPPED", listed)
+
+
+def delivery_world(target: FixtureApplyEnvironment) -> Path:
+    directory = world(target)
+    for name in ("backlog.yaml", "activity.yaml"):
+        (directory / name).unlink()
+    (directory / "backlog.yaml").write_text(DELIVERY_BACKLOG)
+    (directory / "shell.yaml").write_text(
+        (directory / "shell.yaml")
+        .read_text()
+        .replace("repositories: [toy-api, toy-web]", "repositories: [ledger, toy-api, toy-web]")
+        .replace(
+            "projects:",
+            "  - {slug: ledger, name: ledger, forge: mock, owner: blizzard, repo: ledger, base_branch: main,\n"
+            "     credential: mock-forge}\nprojects:",
+        )
+    )
+    (directory / "codebase-ledger.yaml").write_text(CODEBASE.format(repo="ledger"))
+    (directory / "activity.yaml").write_text(capped(6))
+    return directory
+
+
+def forge(target: FixtureApplyEnvironment, path: str) -> Any:
+    response = httpx.get(
+        target.env["BZ_FORGE_URL"] + path, headers={"Authorization": "token mock-forge-token"}, trust_env=False
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def git(target: FixtureApplyEnvironment, repo: str, *args: str) -> subprocess.CompletedProcess[str]:
+    origins = target.layout.origins
+    origin = next(path for path in (origins / f"{repo}.git", origins / f"blizzard/{repo}.git") if path.is_dir())
+    return subprocess.run(["git", "-C", str(origin), *args], capture_output=True, text=True, timeout=30)
+
+
+def delivered(target: FixtureApplyEnvironment, tenant: str) -> dict[str, dict[str, Any]]:
+    """Each delivery world chunk's detail, by the label of its first forge issue."""
+    rows = get(target, "/api/chunks", tenant)["chunks"]
+    return {row["work_refs"][0]["label"]: get(target, f"/api/chunks/{row['chunk_id']}", tenant) for row in rows}
+
+
+def holds(target: FixtureApplyEnvironment) -> None:
+    held = invariants(target)
+    assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
+
+
+def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second_apply_writes_nothing(
+    target: FixtureApplyEnvironment,
+) -> None:
+    directory = delivery_world(target)
+    (directory / "activity.yaml").write_text(capped(5))
+    refused = command(target, "apply", directory, "--tenant", DELIVERY_TENANT)
+    assert refused.returncode == 2 and "follows more than 5 bounces at node deliver, not 5" in refused.stderr
+    assert not (Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db").exists()
+    (directory / "activity.yaml").write_text(capped(6))
+    applied = report(command(target, "apply", directory, "--tenant", DELIVERY_TENANT))
+    assert applied["created"]["chunk"] == 4 and applied["unreconciled"] == [], applied
+    tenant = next(row["tenant_id"] for row in get(target, "/api/admin/tenants") if row["name"] == DELIVERY_TENANT)
+    holds(target)
+    pulls = {
+        repo: {pull["head"]["ref"]: pull for pull in forge(target, f"/repos/blizzard/{repo}/pulls?state=all")}
+        for repo in ("toy-api", "toy-web", "ledger")
+    }
+    assert {repo: {branch: pull["state"] for branch, pull in held.items()} for repo, held in pulls.items()} == {
+        "toy-api": {"across-api": "closed"},
+        "toy-web": {"across-web": "open", "bounced": "closed", "capped": "open"},
+        "ledger": {"landed": "closed"},
+    }
+    for repo, held in pulls.items():
+        for branch, pull in held.items():
+            listed = git(target, repo, "ls-remote", ".", f"refs/heads/{branch}").stdout.split()
+            assert listed[:1] == [pull["head"]["sha"]], (repo, branch, listed)
+    found = delivered(target, tenant)
+    across = found["toy-api#1"]
+    assert (across["status"], across["current_node_name"]) == ("delivering", "deliver")
+    assert [(row["repo"], row["commit_hash"]) for row in across["landed_repos"]] == [
+        ("blizzard/toy-api", pulls["toy-api"]["across-api"]["head"]["sha"])
+    ]
+    assert [(row["repo"], row["number"]) for row in across["open_prs"]] == [
+        ("blizzard/toy-web", pulls["toy-web"]["across-web"]["number"])
+    ]
+    done = found["toy-api#2"]
+    assert done["status"] == "done"
+    for repo, row in (("ledger", done["landed_repos"][0]), ("toy-api", across["landed_repos"][0])):
+        on_base = git(target, repo, "merge-base", "--is-ancestor", row["commit_hash"], "refs/heads/main")
+        assert on_base.returncode == 0, (repo, on_base.stderr)
+    bounced = found["toy-api#3"]
+    assert [row["cause"] for row in bounced["bounces"]] == ["conflict", "conflict", "failure"]
+    assert [len(json.loads(row["envelope"])["unlanded"]) for row in bounced["bounces"]] == [1, 1, 0]
+    capped_chunk = found["toy-api#4"]
+    assert (capped_chunk["status"], capped_chunk["escalation"]["cause"], len(capped_chunk["bounces"])) == (
+        "needs_human",
+        "bounce-cap",
+        6,
+    )
+    # Two full poll intervals: the land node answers, and any close the hub would drain is drained.
+    time.sleep(2 * HUB_PASS_SECONDS + 5)
+    holds(target)
+    after = delivered(target, tenant)
+    assert {label: (row["status"], row["current_node_name"]) for label, row in after.items()} == {
+        label: (row["status"], row["current_node_name"]) for label, row in found.items()
+    }
+    polled = after["toy-api#1"]
+    assert any(row["kind"] == "turn-ended" and row["outcome"] == "pending" for row in polled["flow_record"])
+    assert len(polled["landed_repos"]) == 1 and len(polled["open_prs"]) == 1
+    assert sorted(row["name"] for row in polled["artifacts"]) == sorted(row["name"] for row in across["artifacts"])
+    assert forge(target, "/repos/blizzard/toy-api/issues/1")["state"] == "open"
+    writes = target.scratch / "observed-writes.log"
+    writes.write_text("")
+    again = report(observed_apply(target, directory, writes, "--tenant", DELIVERY_TENANT))
+    assert not any(again["created"].values()) and again["unreconciled"] == [], again
+    assert writes.read_text() == ""
+    assert {repo: len(forge(target, f"/repos/blizzard/{repo}/pulls?state=all")) for repo in pulls} == {
+        repo: len(held) for repo, held in pulls.items()
+    }
+    # A delivering chunk with no open pull request is refused, so the escalated chunk's open one is declared merged.
+    merged = capped(6).replace("branch: capped, state: open", "branch: capped, state: merged")
+    (directory / "activity.yaml").write_text(merged)
+    differing = report(observed_apply(target, directory, writes, "--tenant", DELIVERY_TENANT), 3)
+    assert [(d["key"], d["field"], d["env"], d["fixture"]) for d in differing["unreconciled"]] == [
+        ("capped", "pull_requests.0.state", "open", "merged")
+    ], differing
+    assert writes.read_text() == ""
+    assert forge(target, f"/repos/blizzard/toy-web/pulls/{pulls['toy-web']['capped']['number']}")["state"] == "open"
