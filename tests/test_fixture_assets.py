@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1] / "fixtures"
 VARIABLES = {"BZ_FORGE_PORT": "12345", "BZ_BASE_BRANCH": "main"}
 EXPECTED = {
     "env/shell.yaml",
+    "scale/activity.yaml",
+    "scale/backlog.yaml",
+    "scale/shell.yaml",
     "starter/activity.yaml",
     "starter/backlog.yaml",
     "starter/codebase-billing.yaml",

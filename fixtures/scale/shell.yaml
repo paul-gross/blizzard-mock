@@ -1,0 +1,16 @@
+# The stress-scale world's own project, with its own source and repository, and the person who files its issues. It
+# names the env shell's forge and credential without declaring them. Apply the world with `--prefix`: only a prefixed
+# apply creates the forge repository, so each copy gets its own.
+fixture: 1
+kind: shell
+name: scale
+
+work_sources:
+  - {slug: scale, name: Scale, provider: github, locator: blizzard/scale, forge: mock, credential: mock-forge}
+repositories:
+  - {slug: scale, forge: mock, owner: blizzard, repo: scale, base_branch: main, credential: mock-forge}
+projects:
+  - {slug: scale, name: Scale, sources: [scale], repositories: [scale]}
+
+people:
+  - {key: reporter, username: reporter, display_name: Riley Reporter, email: reporter@example.test, role: contributor}

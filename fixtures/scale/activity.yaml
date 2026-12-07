@@ -1,0 +1,112 @@
+# One hundred chunks, each tied to one issue of backlog.yaml. None names a runner, so each stands unclaimed at its
+# graph's entry node.
+fixture: 1
+kind: activity
+name: scale
+
+defaults:
+  graph: bas-dwf
+  project: scale
+  urgency: standard
+
+chunks:
+  - {key: chunk-001, work: [issue-001], status: not_ready}
+  - {key: chunk-002, work: [issue-002], status: ready}
+  - {key: chunk-003, work: [issue-003], status: ready, after: [chunk-002]}
+  - {key: chunk-004, work: [issue-004], status: not_ready}
+  - {key: chunk-005, work: [issue-005], status: ready}
+  - {key: chunk-006, work: [issue-006], status: ready, after: [chunk-005]}
+  - {key: chunk-007, work: [issue-007], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-008, work: [issue-008], status: ready}
+  - {key: chunk-009, work: [issue-009], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-010, work: [issue-010], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-011, work: [issue-011], status: not_ready}
+  - {key: chunk-012, work: [issue-012], status: ready}
+  - {key: chunk-013, work: [issue-013], status: ready, after: [chunk-012]}
+  - {key: chunk-014, work: [issue-014], status: not_ready}
+  - {key: chunk-015, work: [issue-015], status: ready}
+  - {key: chunk-016, work: [issue-016], status: ready, after: [chunk-015]}
+  - {key: chunk-017, work: [issue-017], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-018, work: [issue-018], status: ready}
+  - {key: chunk-019, work: [issue-019], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-020, work: [issue-020], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-021, work: [issue-021], status: not_ready}
+  - {key: chunk-022, work: [issue-022], status: ready}
+  - {key: chunk-023, work: [issue-023], status: ready, after: [chunk-022]}
+  - {key: chunk-024, work: [issue-024], status: not_ready}
+  - {key: chunk-025, work: [issue-025], status: ready}
+  - {key: chunk-026, work: [issue-026], status: ready, after: [chunk-025]}
+  - {key: chunk-027, work: [issue-027], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-028, work: [issue-028], status: ready}
+  - {key: chunk-029, work: [issue-029], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-030, work: [issue-030], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-031, work: [issue-031], status: not_ready}
+  - {key: chunk-032, work: [issue-032], status: ready}
+  - {key: chunk-033, work: [issue-033], status: ready, after: [chunk-032]}
+  - {key: chunk-034, work: [issue-034], status: not_ready}
+  - {key: chunk-035, work: [issue-035], status: ready}
+  - {key: chunk-036, work: [issue-036], status: ready, after: [chunk-035]}
+  - {key: chunk-037, work: [issue-037], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-038, work: [issue-038], status: ready}
+  - {key: chunk-039, work: [issue-039], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-040, work: [issue-040], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-041, work: [issue-041], status: not_ready}
+  - {key: chunk-042, work: [issue-042], status: ready}
+  - {key: chunk-043, work: [issue-043], status: ready, after: [chunk-042]}
+  - {key: chunk-044, work: [issue-044], status: not_ready}
+  - {key: chunk-045, work: [issue-045], status: ready}
+  - {key: chunk-046, work: [issue-046], status: ready, after: [chunk-045]}
+  - {key: chunk-047, work: [issue-047], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-048, work: [issue-048], status: ready}
+  - {key: chunk-049, work: [issue-049], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-050, work: [issue-050], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-051, work: [issue-051], status: not_ready}
+  - {key: chunk-052, work: [issue-052], status: ready}
+  - {key: chunk-053, work: [issue-053], status: ready, after: [chunk-052]}
+  - {key: chunk-054, work: [issue-054], status: not_ready}
+  - {key: chunk-055, work: [issue-055], status: ready}
+  - {key: chunk-056, work: [issue-056], status: ready, after: [chunk-055]}
+  - {key: chunk-057, work: [issue-057], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-058, work: [issue-058], status: ready}
+  - {key: chunk-059, work: [issue-059], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-060, work: [issue-060], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-061, work: [issue-061], status: not_ready}
+  - {key: chunk-062, work: [issue-062], status: ready}
+  - {key: chunk-063, work: [issue-063], status: ready, after: [chunk-062]}
+  - {key: chunk-064, work: [issue-064], status: not_ready}
+  - {key: chunk-065, work: [issue-065], status: ready}
+  - {key: chunk-066, work: [issue-066], status: ready, after: [chunk-065]}
+  - {key: chunk-067, work: [issue-067], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-068, work: [issue-068], status: ready}
+  - {key: chunk-069, work: [issue-069], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-070, work: [issue-070], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-071, work: [issue-071], status: not_ready}
+  - {key: chunk-072, work: [issue-072], status: ready}
+  - {key: chunk-073, work: [issue-073], status: ready, after: [chunk-072]}
+  - {key: chunk-074, work: [issue-074], status: not_ready}
+  - {key: chunk-075, work: [issue-075], status: ready}
+  - {key: chunk-076, work: [issue-076], status: ready, after: [chunk-075]}
+  - {key: chunk-077, work: [issue-077], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-078, work: [issue-078], status: ready}
+  - {key: chunk-079, work: [issue-079], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-080, work: [issue-080], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-081, work: [issue-081], status: not_ready}
+  - {key: chunk-082, work: [issue-082], status: ready}
+  - {key: chunk-083, work: [issue-083], status: ready, after: [chunk-082]}
+  - {key: chunk-084, work: [issue-084], status: not_ready}
+  - {key: chunk-085, work: [issue-085], status: ready}
+  - {key: chunk-086, work: [issue-086], status: ready, after: [chunk-085]}
+  - {key: chunk-087, work: [issue-087], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-088, work: [issue-088], status: ready}
+  - {key: chunk-089, work: [issue-089], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-090, work: [issue-090], status: stopped, stopped: {at: -1d, by: reporter}}
+  - {key: chunk-091, work: [issue-091], status: not_ready}
+  - {key: chunk-092, work: [issue-092], status: ready}
+  - {key: chunk-093, work: [issue-093], status: ready, after: [chunk-092]}
+  - {key: chunk-094, work: [issue-094], status: not_ready}
+  - {key: chunk-095, work: [issue-095], status: ready}
+  - {key: chunk-096, work: [issue-096], status: ready, after: [chunk-095]}
+  - {key: chunk-097, work: [issue-097], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-098, work: [issue-098], status: ready}
+  - {key: chunk-099, work: [issue-099], status: paused, paused: {at: -2h, by: reporter}}
+  - {key: chunk-100, work: [issue-100], status: stopped, stopped: {at: -1d, by: reporter}}
