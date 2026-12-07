@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import pytest
 
+from blizzard_mock.mock_data.domain.facts import FactRow
 from blizzard_mock.mock_data.domain.fixture.activity import (
     ActivityHandler,
     ActivitySnapshot,
@@ -15,6 +16,7 @@ from blizzard_mock.mock_data.domain.fixture.activity import (
     References,
 )
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldAnswer, HeldArtifact, HeldChunk, HeldQuestion
+from blizzard_mock.mock_data.domain.fixture.activity.self_runner import HeldMirror
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -70,6 +72,9 @@ class Reader:
         self.checked: list[list[ForgeItem]] = []
         self.pulls: Mapping[str, SeedResult] = {}
         self.absent: frozenset[str] = frozenset()
+        self.held_mirrors: Mapping[str, HeldMirror] = {}
+        self.leases: list[Mapping[str, str]] = []
+        self.validated: list[Sequence[FactRow]] = []
 
     def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
         return frozenset(repositories) & self.absent
@@ -83,7 +88,7 @@ class Reader:
         self.calls += 1
         return self.value
 
-    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
+    def held(self, chunk_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldChunk]:
         self.asked.append(set(chunk_ids))
         return {key: value for key, value in self.chunks.items() if key in chunk_ids}
 
@@ -93,6 +98,13 @@ class Reader:
 
     def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
         return self.named
+
+    def mirrors(self, leases: Mapping[str, str]) -> Mapping[str, HeldMirror]:
+        self.leases.append(dict(leases))
+        return self.held_mirrors
+
+    def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
+        self.validated.append(rows)
 
 
 def structure() -> GraphStructure:
@@ -170,16 +182,6 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
 @pytest.mark.parametrize(
     ("chunk", "field"),
     [
-        ("{key: c, work: [i1], status: running, node: build, runner: self}", "runner self"),
-        (
-            "{key: c, work: [i1], status: running, node: build, runner: box, transcript: {generate: {turns: 2}}}",
-            "transcript",
-        ),
-        (
-            "{key: c, work: [i1], status: needs_human, node: build, runner: box, escalation: {cause: spend-cap, "
-            "at: -1h}, takeover: {by: dana, at: -1m}}",
-            "takeover",
-        ),
         (
             "{key: c, work: [i1], status: running, node: build, runner: box, usage: [{kind: spawn, node: build, "
             "model: m, input_tokens: 1, output_tokens: 1, cost_usd: 1.0}]}",
@@ -706,11 +708,11 @@ def test_questions_sharing_a_text_are_each_matched_with_their_own_held_one() -> 
         "  - {key: c, work: [i1], status: waiting_on_human, node: build, runner: box, questions: "
         "[{text: Q, options: [a], answer: {text: a, by: dana, at: -1m}}, {text: Q, options: [b]}, {text: Q}]}\n"
     )
-    answered = HeldQuestion("Q", ("a",), NOW, HeldAnswer("a", "dana", NOW))
-    questions = (HeldQuestion("Q", (), NOW, None), HeldQuestion("Q", ("b",), NOW, None), answered)
+    answered = HeldQuestion("Q", ("a",), NOW, HeldAnswer("a", "dana", NOW), "qn_a")
+    questions = (HeldQuestion("Q", (), NOW, None, "qn_c"), HeldQuestion("Q", ("b",), NOW, None, "qn_b"), answered)
     state = held(live_route=True, runner="box", asking=True, questions=questions)
     assert comparing(chunk, state).differences == ()
-    changed = replace(state, questions=(*questions[:1], HeldQuestion("Q", ("z",), NOW, None), answered))
+    changed = replace(state, questions=(*questions[:1], HeldQuestion("Q", ("z",), NOW, None, "qn_b"), answered))
     [difference] = comparing(chunk, changed).differences
     assert (difference.field, difference.env, difference.fixture) == ("questions.1.options", ["z"], ["b"])
 

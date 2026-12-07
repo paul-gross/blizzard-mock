@@ -23,17 +23,21 @@ from blizzard_mock.fixture_workspace.scratch import FixtureLayout
 from blizzard_mock.fixture_workspace.service import FixtureWorkspaceService
 
 
-def persistence_failure_driver(boundary: str) -> str:
-    """CLI entrypoint with a test-only collaborator injected before composition."""
+def persistence_failure_driver(boundary: str, store: str | None = None) -> str:
+    """CLI entrypoint with a test-only collaborator injected before composition. ``store`` limits the failure to the
+    batch of that store, ``hub`` or ``runner``; unnamed, the first batch fails."""
     assert boundary in {"after_pending", "after_store_commit"}
+    assert store in {None, "hub", "runner"}
     return f"""
 from blizzard_mock.mock_data.internal import fixture_persistence
 original = fixture_persistence.write_fixture_batch
 def fail():
     raise ValueError("injected persistence failure: {boundary}")
-def injected(*args, **kwargs):
-    kwargs[{boundary!r}] = fail
-    return original(*args, **kwargs)
+def injected(runtime, target, batch, **kwargs):
+    found = "runner" if batch.entries[0].store == "runner" else "hub"
+    if {store!r} in (None, found):
+        kwargs[{boundary!r}] = fail
+    return original(runtime, target, batch, **kwargs)
 fixture_persistence.write_fixture_batch = injected
 from blizzard_mock.mock_data.cli import cli
 cli()
@@ -106,14 +110,15 @@ def _winter_clean_env() -> dict[str, str]:
 
 
 @contextmanager
-def provisioned_target(mock: Path) -> Generator[FixtureApplyEnvironment]:
+def provisioned_target(mock: Path, prefix: str = "fixture-apply-") -> Generator[FixtureApplyEnvironment]:
     """A fixture apply environment over the sibling blizzard's hub and this checkout's forge, torn down after use."""
     winter = Path(os.environ.get("BLIZZARD_MOCK_WINTER_SOURCE", str(mock.parents[1])))
     assert (winter / "tools/winter-cli/pyproject.toml").is_file()
+    # A runner's unix socket path is short, so a target that hosts one passes a short ``prefix``.
     with (
-        tempfile.TemporaryDirectory(prefix="fixture-apply-", dir=os.environ.get("BLIZZARD_TMPDIR")) as directory,
+        tempfile.TemporaryDirectory(prefix=prefix, dir=os.environ.get("BLIZZARD_TMPDIR")) as directory,
         FixtureApplyEnvironment(
-            Path(directory) / "env",
+            Path(directory) / "e",
             winter,
             mock.parent / "blizzard/.venv/bin/blizzard-hub",
             mock / ".venv/bin/blizzard-mock-forge",
@@ -223,12 +228,19 @@ class FixtureApplyEnvironment:
                 raise
 
     def start_runner(self) -> str:
+        """A stepped runner joined to the hub, whose workers are the mock harness."""
         runner = self.hub_binary.with_name("blizzard-runner")
         runner_dir = Path(self.env["BZ_RUNNER_RUNTIME"])
         subprocess.run(
             [str(runner), "init", str(runner_dir), "--hub", self.env["BZ_HUB_URL"]],
             cwd=self.scratch,
-            env={**_clean_env(), "HOME": str(self.scratch), "XDG_CONFIG_HOME": str(self.scratch / "config")},
+            env={
+                **_clean_env(),
+                "HOME": str(self.scratch),
+                "XDG_CONFIG_HOME": str(self.scratch / "config"),
+                "BZ_HARNESS_BINARY": str(self.forge_binary.with_name("mock-claude-code")),
+                "BZ_TRANSCRIPTS_ROOT": self.env["BZ_TRANSCRIPTS_ROOT"],
+            },
             check=True,
             timeout=60,
         )
@@ -380,6 +392,8 @@ class FixtureApplyEnvironment:
         self.env["BZ_HUB_PORT"] = str(urlsplit(self.env["BZ_HUB_URL"]).port)
         self.env["BZ_FORGE_PORT"] = str(urlsplit(self.env["BZ_FORGE_URL"]).port)
         self.env["BZ_WORKSPACE_ROOT"] = str(self.layout.workspace)
+        self.env["BLIZZARD_MOCK_SCRATCH_ROOT"] = str(self.scratch / "t")
+        self.env["BZ_TRANSCRIPTS_ROOT"] = str(self.scratch / "t" / "work" / "transcripts")
         with config.open("a") as out:
             out.write("\n[env.feature.vars]\n")
             for name in (
@@ -391,5 +405,7 @@ class FixtureApplyEnvironment:
                 "BZ_WORKSPACE_ROOT",
                 "BZ_HUB_RUNTIME",
                 "BZ_RUNNER_RUNTIME",
+                "BLIZZARD_MOCK_SCRATCH_ROOT",
+                "BZ_TRANSCRIPTS_ROOT",
             ):
                 out.write(f"{name} = {json.dumps(self.env[name])}\n")

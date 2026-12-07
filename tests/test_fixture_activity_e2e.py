@@ -191,10 +191,10 @@ def test_a_refusal_is_made_at_its_line_before_any_write(target: FixtureApplyEnvi
     assert refused.returncode == 2
     assert f"activity.yaml:{line}: " in refused.stderr and "judged by no human" in refused.stderr, refused.stderr
     assert not (Path(target.env["BZ_HUB_RUNTIME"]) / "fixtures/ledger.db").exists()
-    unapplied = ACTIVITY.replace("status: not_ready}", "status: not_ready, runner: self}")
-    (directory / "activity.yaml").write_text(unapplied)
-    unapplied = command(target, "apply", directory, "--tenant", TENANT)
-    assert unapplied.returncode == 2 and "runner self is not yet applied" in unapplied.stderr, unapplied.stderr
+    own = ACTIVITY.replace("status: not_ready}", "status: not_ready, runner: self}")
+    (directory / "activity.yaml").write_text(own)
+    refused = command(target, "apply", directory, "--tenant", TENANT)
+    assert refused.returncode == 2 and "holds no runner for self to name" in refused.stderr, refused.stderr
 
 
 HUB_BACKLOG = """\

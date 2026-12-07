@@ -43,6 +43,13 @@ OUTBOX_SEQ_COLUMN = "seq"
 #: Each outbox table and the counter lane its ``seq`` is drawn from.
 OUTBOX_LANES: Mapping[str, str] = {"outbound_buffer": "outbound", "transcript_outbound_buffer": "transcript"}
 
+#: One ``(runner_id, last_seq)`` row per runner: release closes bind by ``seq``, so a row without one stays open.
+FACT_COUNTERS_TABLE = "fact_counters"
+FACT_SEQ_COLUMN = "seq"
+FACT_SEQUENCED_TABLES: frozenset[str] = frozenset(
+    {"leases", "env_bindings", "binding_releases", "pause_parks", "pause_park_resumes", "requeues"}
+)
+
 #: A scope's surrogate key, minted by the writer once the store's ``scopes`` table carries it.
 SCOPES_TABLE = "scopes"
 SCOPE_ID_COLUMN = "scope_id"
@@ -406,6 +413,35 @@ def assign_outbox_seqs(
         issued[key] = last + 1
         assigned.append(FactRow(table=row.table, values={**row.values, OUTBOX_SEQ_COLUMN: last + 1}))
     return assigned, issued
+
+
+def needs_fact_seq(row: FactRow, schema: Mapping[str, ReflectedTable]) -> bool:
+    """Whether ``row`` is a runner's sequenced fact row that composes no ``seq``, in a store whose table carries one."""
+    table = schema.get(row.table)
+    return (
+        row.table in FACT_SEQUENCED_TABLES
+        and table is not None
+        and FACT_SEQ_COLUMN in table.columns
+        and FACT_SEQ_COLUMN not in row.values
+        and row.values.get(RUNNER_COLUMN) is not None
+    )
+
+
+def assign_fact_seqs(
+    rows: Sequence[FactRow], schema: Mapping[str, ReflectedTable], first: Mapping[str, int]
+) -> list[FactRow]:
+    """``rows`` with each row :func:`needs_fact_seq` picks given, in row order, its runner's next ``seq`` from
+    ``first[runner_id]``."""
+    following = dict(first)
+    assigned: list[FactRow] = []
+    for row in rows:
+        if not needs_fact_seq(row, schema):
+            assigned.append(row)
+            continue
+        runner_id = str(row.values[RUNNER_COLUMN])
+        assigned.append(FactRow(table=row.table, values={**row.values, FACT_SEQ_COLUMN: following[runner_id]}))
+        following[runner_id] += 1
+    return assigned
 
 
 class ISeedStore(Protocol):

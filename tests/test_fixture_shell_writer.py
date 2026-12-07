@@ -41,7 +41,7 @@ def test_write_order_and_retry_window(monkeypatch: pytest.MonkeyPatch, tmp_path:
     )
 
     def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(plan=plan, identities={}, repositories=(), store=None)
+        return SimpleNamespace(plan=plan, identities={}, repositories=(), store=None, close=lambda: None)
 
     _stage(monkeypatch, env, prepare)
     calls: list[tuple[str, str]] = []
@@ -70,7 +70,9 @@ def test_confirmed_forge_row_is_not_rewritten(monkeypatch: pytest.MonkeyPatch, t
     before = ledger.read_bytes()
 
     def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(plan=plan, identities={}, repositories=((item, True, True),), store=None)
+        return SimpleNamespace(
+            plan=plan, identities={}, repositories=((item, True, True),), store=None, close=lambda: None
+        )
 
     _stage(monkeypatch, env, prepare)
 
@@ -97,6 +99,7 @@ def test_differing_adoption_records_identity_without_changing_hub(
             identities={("credential", "legacy"): "cred-123"},
             repositories=(),
             store=None,
+            close=lambda: None,
         )
 
     def write(*_args: object) -> None:
@@ -127,7 +130,7 @@ def test_secrets_one_each_one_config_default_edit_and_no_repeat(
     current = [plan]
 
     def prepare(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return SimpleNamespace(plan=current[0], identities={}, repositories=(), store=None)
+        return SimpleNamespace(plan=current[0], identities={}, repositories=(), store=None, close=lambda: None)
 
     calls: list[tuple[str, str, object]] = []
 
@@ -183,6 +186,7 @@ def test_forge_missing_recreated_and_acknowledged_by_full_name(monkeypatch: pyte
             identities={},
             repositories=((item, False, False),),
             store=None,
+            close=lambda: None,
         )
 
     _stage(monkeypatch, env, prepare)

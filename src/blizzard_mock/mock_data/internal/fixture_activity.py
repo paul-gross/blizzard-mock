@@ -6,7 +6,17 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Protocol, cast
 
+from ..domain.facts import FactRow
 from ..domain.fixture.activity.held import FACT_TABLES, HeldChunk, Names, held_chunk
+from ..domain.fixture.activity.self_runner import (
+    RUNNER_STORE,
+    SELF,
+    HeldMirror,
+    SelfFacts,
+    SelfRegistration,
+    SelfRunnerReader,
+    SelfRunnerUnavailable,
+)
 from ..domain.fixture.activity.snapshot import (
     HUB_SOURCE,
     ActivitySnapshot,
@@ -82,6 +92,8 @@ class StoreActivityReader:
         graphs: Callable[[frozenset[str]], Mapping[str, GraphStructure]],
         sources: Callable[[], Mapping[str, str]],
         forge: Callable[[], ProbeForge],
+        projects: Callable[[], Mapping[str, str]],
+        self_runner: Callable[[], SelfRunnerReader],
     ) -> None:
         self._instant = instant
         self._tenant = tenant
@@ -91,6 +103,29 @@ class StoreActivityReader:
         self._graphs = graphs
         self._sources = sources
         self._forge = forge
+        self._projects = projects
+        self._self_runner = self_runner
+
+    def _self_facts(self, store: ReadFixtureStore, transcripts: bool) -> SelfFacts:
+        reader = self._self_runner()
+        try:
+            identity = reader.identity()
+        except SelfRunnerUnavailable as exc:
+            return SelfFacts(unavailable=str(exc))
+        rows = store.query_keyed(
+            "runner_registrations", "runner_id", {identity.runner_id}, {"projects", "gates", "registered_at"}
+        )
+        registration = None
+        if rows:
+            served = {str(cast(dict[str, object], item).get("project_id")) for item in _json(rows[0]["projects"])}
+            gates = frozenset(str(name) for name in _json(rows[0]["gates"]))
+            registration = SelfRegistration(rows[0]["registered_at"] is not None, frozenset(served), gates)
+        return SelfFacts(
+            identity,
+            registration=registration,
+            project_ids=self._projects(),
+            transcripts_refusal=reader.transcripts_refusal() if transcripts else None,
+        )
 
     def snapshot(self, graphs: frozenset[str], references: References) -> ActivitySnapshot:
         tenant = self._tenant()
@@ -127,6 +162,16 @@ class StoreActivityReader:
                 runners[runner_ids[str(row["runner_id"])]] = HeldRunner(
                     frozenset(served), frozenset(str(name) for name in _json(row["gates"]))
                 )
+        self_facts = self._self_facts(store, references.transcripts) if SELF in references.runners else None
+        mirrors = {
+            entry.key: entry
+            for entry in self._ledger().values()
+            if entry.store == RUNNER_STORE
+            and entry.tenant_id == tenant
+            and entry.kind == "chunk"
+            and entry.key in references.chunks
+            and SELF in references.runners
+        }
         people: dict[str, str] = {}
         if person_ids:
             for row in store.query_keyed("users", "id", set(person_ids), {"id", "username"}):
@@ -180,9 +225,11 @@ class StoreActivityReader:
             issues=issue_ids(self._ledger().values()),
             hub_items=frozenset(entry.key for entry in held if entry.kind == "hub_item"),
             hub_item_chunks=adoptable,
+            self_facts=self_facts,
+            mirrors=mirrors,
         )
 
-    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
+    def held(self, chunk_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldChunk]:
         tenant = self._tenant()
         if tenant is None or not chunk_ids:
             return {}
@@ -201,7 +248,7 @@ class StoreActivityReader:
                 rows[str(row[column])].setdefault(table, []).append(row)
         self._attach(store, rows, "questions", "question_id", "question_answers", _ANSWER)
         self._attach(store, rows, "decisions", "decision_id", "decision_resolutions", {"decision_id"})
-        names = self._names(store, tenant, chunks, rows)
+        names = self._names(store, tenant, chunks, rows, self_id)
         return {key: held_chunk(chunks[key], rows[key], names) for key in chunks}
 
     @staticmethod
@@ -225,6 +272,7 @@ class StoreActivityReader:
         tenant: str,
         chunks: Mapping[str, Mapping[str, object]],
         rows: Mapping[str, Mapping[str, Sequence[Mapping[str, object]]]],
+        self_id: str | None,
     ) -> Names:
         def keyed(table: str, column: str, keys: set[str], required: set[str]) -> list[Mapping[str, object]]:
             return store.query_keyed(table, column, keys, required) if keys else []
@@ -254,9 +302,18 @@ class StoreActivityReader:
             projects=slugs("projects", "project_id", column_of("project_id")),
             urgencies=slugs("urgencies", "urgency_id", column_of("urgency_id")),
             sources=slugs("work_sources", "work_source_id", sources - {HUB_SOURCE}),
-            runners={str(entry.minted_id): entry.key for entry in ledger if entry.kind == "runner"},
+            runners={
+                **{str(entry.minted_id): entry.key for entry in ledger if entry.kind == "runner"},
+                **({} if self_id is None else {self_id: SELF}),
+            },
             chunks={str(entry.minted_id): entry.key for entry in ledger if entry.kind == "chunk"},
         )
+
+    def mirrors(self, leases: Mapping[str, str]) -> Mapping[str, HeldMirror]:
+        return self._self_runner().mirrors(leases)
+
+    def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
+        self._self_runner().validate_rows(rows)
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
         """Probe every given issue in one forge request: sent as open, a differing state answers with the held one."""

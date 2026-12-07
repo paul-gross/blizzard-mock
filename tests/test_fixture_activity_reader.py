@@ -120,6 +120,8 @@ def written(tmp_path: Path) -> tuple[StoreActivityReader, dict[str, str]]:
         graphs=lambda names: {},
         sources=lambda: {"gh": "src"},
         forge=lambda: pytest.fail("no forge read"),
+        projects=lambda: {},
+        self_runner=lambda: pytest.fail("no runner read"),
     )
     return adapter, {key: f"ch_{key}" for key in KEYS}
 
@@ -131,8 +133,8 @@ class _Held(Reader):
         super().__init__(snapshot)
         self.adapter = adapter
 
-    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
-        return self.adapter.held(chunk_ids)
+    def held(self, chunk_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldChunk]:
+        return self.adapter.held(chunk_ids, self_id)
 
     def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
         return self.adapter.holders(refs)
@@ -147,7 +149,7 @@ def test_every_chunk_the_kind_writes_reads_back_as_declared(
     result = plan(fixture(CHUNKS), _Held(_world(chunks=ledger, held=frozenset(ids.values())), adapter))
     assert result.differences == ()
     assert {item.action for item in result.intentions} == {"unchanged"}
-    paused = adapter.held([ids["b"]])[ids["b"]]
+    paused = adapter.held([ids["b"]], None)[ids["b"]]
     assert (derive_status(paused), paused.live_route, paused.runner) == ("paused", True, "box")
 
 
@@ -198,7 +200,7 @@ def test_a_held_chunk_reads_every_fact_an_operator_or_the_hub_may_add_and_comple
         "route_released",
     ):
         _insert(engine, table, chunk_id=ids["a"], tenant_id="ten_1")
-    assert derive_status(adapter.held([ids["a"]])[ids["a"]]) == "done"
+    assert derive_status(adapter.held([ids["a"]], None)[ids["a"]]) == "done"
     chunk = "  - {key: x, work: [i1], status: ready}\n"
     [item] = plan(fixture(chunk), _Held(_world(), adapter)).intentions
     assert item.action == "create"
@@ -243,6 +245,8 @@ def test_the_reader_resolves_repository_branches_and_links_and_checks_pulls_with
         graphs=lambda names: {},
         sources=lambda: {},
         forge=lambda: forge,
+        projects=lambda: {},
+        self_runner=lambda: pytest.fail("no runner read"),
     )
     snapshot = adapter.snapshot(frozenset(), References())
     assert snapshot.base_branches == {"r": "main", "w": "dev"}

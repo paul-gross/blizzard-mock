@@ -13,6 +13,7 @@ from ..application import ApplicationPlan, ApplicationRefusal, DeclarationView, 
 from ..backlog import issue_ledger_id
 from ..enums import LandingPolicy
 from ..fillers.text import generate_text
+from ..fillers.transcript import generate_transcript
 from ..graph_structure import GraphStructure, structure_of_definition
 from ..models import (
     ActivityFixture,
@@ -33,11 +34,27 @@ from ..models import (
     WaitingOnHuman,
     WorkSource,
 )
-from . import delivery, self_runner, usage_events
+from . import delivery, usage_events
 from .compare import Declared, differences
 from .delivery import DeliveryRefusal, PlannedPull
 from .held import HeldChunk, derive_status
 from .rows import records_runner
+from .self_runner import (
+    SELF,
+    HeldMirror,
+    MirrorPlan,
+    OpenQuestion,
+    SelfRunner,
+    SelfRunnerUnavailable,
+    imposed_by,
+    mirror_differences,
+    mirrored_visit,
+    names_self,
+    resolve_self,
+    sample_rows,
+    self_only_fields,
+    session_id_of,
+)
 from .snapshot import (
     DEFAULT_GRAPH,
     DEFAULT_PROJECT,
@@ -61,7 +78,7 @@ from .timeline import (
 
 #: The statuses whose issues no live chunk holds any longer.
 FINISHED = ("done", "stopped")
-_UNAPPLIED = (self_runner.unapplied, usage_events.unapplied)
+_UNAPPLIED = (usage_events.unapplied,)
 #: The landing policy a repository that names none lands by, as the hub defaults it.
 _DEFAULT_LANDING: LandingPolicy = "merge-on-checks"
 
@@ -120,6 +137,13 @@ class _World:
     def __init__(self, snapshot: ActivitySnapshot, declarations: DeclarationView) -> None:
         self.snapshot = snapshot
         self.records = declarations.records
+        self.self_runner: SelfRunner | None = None
+        self.self_refusal = "the env has no runner for self to name"
+        if snapshot.self_facts is not None:
+            try:
+                self.self_runner = resolve_self(snapshot.self_facts)
+            except SelfRunnerUnavailable as exc:
+                self.self_refusal = str(exc)
 
     def declared(self, kind: str, key: str) -> object | None:
         return self.records.get((kind, None, key))
@@ -181,6 +205,9 @@ class _World:
         return self.declared("urgency", slug) is not None or slug in self.snapshot.urgencies or not self.snapshot.known
 
     def runner(self, key: str) -> HeldRunner | None:
+        if key == SELF:
+            found = self.self_runner
+            return None if found is None else HeldRunner(found.projects, found.gates)
         declared = self.declared("runner", key)
         if isinstance(declared, Runner):
             served = [item.project for item in declared.bindings] if declared.host is not None else declared.projects
@@ -218,6 +245,9 @@ def interim_refusals(documents: Sequence[Document]) -> None:
 
 def _validate_chunk(entry: _Entry) -> None:
     chunk = entry.chunk
+    if chunk.runner != SELF:
+        for field in self_only_fields(chunk):
+            raise entry.refuse((field,), f"{field} is accepted only on a chunk run by self")
     for field, names in (("work", chunk.work), ("after", chunk.after)):
         for index, name in enumerate(names):
             if name in names[:index]:
@@ -261,7 +291,8 @@ def _check_cycles(entries: Sequence[_Entry]) -> None:
 
 
 class ActivityHandler:
-    """Plans an activity fixture's chunks: each is created, or already held."""
+    """Plans an activity fixture's chunks: each is created, or already held. A chunk run by ``self`` also owes the
+    env's runner its mirror."""
 
     def __init__(self, reader: ActivityReader, seed: int = 1) -> None:
         self._reader = reader
@@ -298,11 +329,14 @@ class ActivityHandler:
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
         self._check_work(resolved, world)
         resolved = self._check_pulls(resolved, world)
-        held = self._held(resolved, snapshot)
+        held = self._held(resolved, world)
+        mirrors = self._mirrors(resolved, snapshot)
+        if any(names_self(item.entry.chunk) for item in resolved):
+            self._check_runner_store(snapshot)
         intentions: list[Intention] = []
         unreconciled: list[Difference] = []
         for item in resolved:
-            intention, found = self._intention(item, world, held)
+            intention, found = self._intention(item, world, held, mirrors)
             intentions.append(intention)
             unreconciled.extend(found)
         _hold_dependents(resolved, intentions, unreconciled)
@@ -328,11 +362,48 @@ class ActivityHandler:
                 answers.setdefault(pull.key, pull)
         return [replace(item, pulls=tuple(answers[pull.key] for pull in item.pulls)) for item in resolved]
 
-    def _held(self, resolved: Sequence["_Resolved"], snapshot: ActivitySnapshot) -> Mapping[str, HeldChunk]:
+    def _held(self, resolved: Sequence["_Resolved"], world: _World) -> Mapping[str, HeldChunk]:
         """What the store holds of each declared chunk the env already has: its ledger row's chunk, or the chunk the
         hub minted for the hub item it names."""
-        ids = {chunk_id for item in resolved if (chunk_id := _held_id(item, snapshot)) is not None}
-        return self._reader.held(ids) if ids else {}
+        ids = {chunk_id for item in resolved if (chunk_id := _held_id(item, world.snapshot)) is not None}
+        self_id = None if world.self_runner is None else world.self_runner.runner_id
+        return self._reader.held(ids, self_id) if ids else {}
+
+    def _mirrors(self, resolved: Sequence["_Resolved"], snapshot: ActivitySnapshot) -> Mapping[str, HeldMirror]:
+        """What the runner store holds of each declared chunk its ledger says was mirrored, by lease id."""
+        leases = {
+            str(entry.minted_id): session_id_of(chunk_id)
+            for item in resolved
+            if (entry := snapshot.mirrors.get(item.entry.chunk.key)) is not None
+            and entry.minted_id is not None
+            and (chunk_id := _held_id(item, snapshot)) is not None
+        }
+        if not leases:
+            return {}
+        return self._reader.mirrors(leases)
+
+    def _check_runner_store(self, snapshot: ActivitySnapshot) -> None:
+        """Refuse, before any write, a runner store whose shape would not take a mirror."""
+        self._reader.validate_runner_rows(sample_rows(snapshot.instant))
+
+    def _check_self(self, entry: _Entry, world: _World, project: str) -> None:
+        chunk = entry.chunk
+        for path, key in ((("runner",), chunk.runner), (("decision", "imposed_by"), imposed_by(chunk))):
+            if key != SELF:
+                continue
+            if not world.snapshot.known:
+                raise entry.refuse(path, "a tenant this apply would create holds no runner for self to name")
+            if world.self_runner is None:
+                raise entry.refuse(path, world.self_refusal)
+        runner = world.self_runner
+        if chunk.runner != SELF:
+            return
+        if project not in runner.projects:
+            raise entry.refuse(("runner",), f"runner self does not serve project {project}")
+        if project not in runner.workspaces:
+            raise entry.refuse(("runner",), f"the env's runner binds no workspace for project {project}")
+        if chunk.transcript is not None and runner.transcripts_refusal is not None:
+            raise entry.refuse(("transcript",), runner.transcripts_refusal)
 
     def _resolve(self, entry: _Entry, world: _World, prefix: str) -> "_Resolved":
         chunk, snapshot = entry.chunk, world.snapshot
@@ -346,6 +417,7 @@ class ActivityHandler:
         graph = _graph_of(entry)
         if not world.graph_known(graph):
             raise entry.refuse(("graph",) if chunk.graph else (), f"unresolved graph reference {graph}")
+        self._check_self(entry, world, project)
         if chunk.runner is not None:
             held = world.runner(chunk.runner)
             if held is None and snapshot.known:
@@ -386,7 +458,45 @@ class ActivityHandler:
             for index, artifact in enumerate(chunk.artifacts)
             if artifact.content is not None
         }
-        return _Resolved(entry, project, urgency, graph, work, usernames, contents, anchor, timeline, tuple(pulls))
+        mirrored = chunk.runner == SELF and timeline is not None and mirrored_visit(timeline) is not None
+        if chunk.runner == SELF and timeline is not None and not mirrored:
+            for field in self_only_fields(chunk):
+                raise entry.refuse(
+                    (field,), f"the chunk holds no visit at a runner node, so no lease carries its {field}"
+                )
+        current = None if timeline is None else timeline.current
+        held_open = isinstance(chunk, WaitingOnHuman | NeedsHuman | Paused)
+        if chunk.runner == SELF and held_open and current is not None and current.owner == HUB:
+            raise entry.refuse(
+                ("node",),
+                f"a {chunk.status} chunk at hub node {current.node.name} has left its runner lease, so runner self "
+                "cannot serve it",
+            )
+        transcript = (
+            None
+            if chunk.transcript is None
+            else generate_transcript(
+                chunk.transcript, seed=self._seed, prefix=prefix, key=chunk.key, field="transcript"
+            )
+        )
+        mirror = None
+        if mirrored and world.self_runner is not None:
+            mirror = MirrorPlan(chunk, graph, project, world.self_runner, transcript)
+        self_runner = world.self_runner if names_self(chunk) else None
+        return _Resolved(
+            entry,
+            project,
+            urgency,
+            graph,
+            work,
+            usernames,
+            contents,
+            anchor,
+            timeline,
+            tuple(pulls),
+            mirror,
+            self_runner,
+        )
 
     def _timeline(
         self, entry: _Entry, world: _World, structure: GraphStructure, anchor: datetime, graph: str, project: str
@@ -462,6 +572,8 @@ class ActivityHandler:
             wanted.append((("paused", "by"), chunk.paused.by))
         if isinstance(chunk, Stopped):
             wanted.append((("stopped", "by"), chunk.stopped.by))
+        if isinstance(chunk, NeedsHuman) and chunk.takeover is not None:
+            wanted.append((("takeover", "by"), chunk.takeover.by))
         if isinstance(chunk, WaitingOnHuman):
             wanted += [
                 (("questions", position, "answer", "by"), question.answer.by)
@@ -583,7 +695,7 @@ class ActivityHandler:
         }
         holders: Mapping[tuple[str, str], Sequence[str]] = self._reader.holders(set(wanted)) if wanted else {}
         ids = {chunk_id for found in holders.values() for chunk_id in found}
-        states: Mapping[str, HeldChunk] = self._reader.held(ids) if ids else {}
+        states: Mapping[str, HeldChunk] = self._reader.held(ids, None) if ids else {}
         for found, chunk_ids in holders.items():
             item = wanted[found]
             own = world.snapshot.chunks.get(item.entry.chunk.key)
@@ -598,7 +710,11 @@ class ActivityHandler:
                 )
 
     def _intention(
-        self, item: "_Resolved", world: _World, held: Mapping[str, HeldChunk]
+        self,
+        item: "_Resolved",
+        world: _World,
+        held: Mapping[str, HeldChunk],
+        mirrors: Mapping[str, HeldMirror],
     ) -> tuple[Intention, list[Difference]]:
         chunk, snapshot = item.entry.chunk, world.snapshot
         ledger = snapshot.chunks.get(chunk.key)
@@ -611,30 +727,37 @@ class ActivityHandler:
                 found = delivery.pull_differences(chunk.key, item.pulls, held_chunk=False)
                 if found:
                     return _unwritten(chunk), found
-                return self._write(
-                    item, "create", ledger.minted_id if ledger and ledger.state == "pending" else None
-                ), []
+                reserved = ledger.minted_id if ledger and ledger.state == "pending" else None
+                return self._write(item, "create", reserved, snapshot), []
             assert ledger is not None
-            if action == "adopt":
+            if action == "adopt" and (item.mirror is None or state is None):
                 return Intention("chunk", chunk.key, "adopt", context={"record": chunk, "id": ledger.minted_id}), []
             if state is None:
                 raise item.entry.refuse(
                     (), f"chunk {chunk.key} is recorded as {ledger.minted_id} but the store lost it"
                 )
-            return self._compare(item, state, "unchanged")
+            return self._compare(item, state, "adopt" if action == "adopt" else "unchanged", snapshot, mirrors)
         if chunk_id is not None and state is None:
             raise item.entry.refuse(("work", 0), f"the chunk {chunk_id} the hub minted for hub item {hub.key} is gone")
         if state is not None and snapshot.hub_item_chunks.get(hub.key) != state.chunk_id:
-            return self._compare(item, state, "unchanged", foreign=True)
+            return self._compare(item, state, "unchanged", snapshot, mirrors, foreign=True)
         if state is None or (not state.touched and not (ledger is not None and ledger.state == "done")):
             found = delivery.pull_differences(chunk.key, item.pulls, held_chunk=False)
             if found:
                 return _unwritten(chunk), found
             reserved = ledger.minted_id if ledger is not None and ledger.state == "pending" else chunk_id
-            return self._write(item, "adopt-write", reserved, hub.key), []
-        return self._compare(item, state, "unchanged" if ledger is not None and ledger.state == "done" else "adopt")
+            return self._write(item, "adopt-write", reserved, snapshot, hub.key), []
+        matches = "unchanged" if ledger is not None and ledger.state == "done" else "adopt"
+        return self._compare(item, state, matches, snapshot, mirrors)
 
-    def _write(self, item: "_Resolved", action: str, reserved: str | None, hub_item: str | None = None) -> Intention:
+    def _write(
+        self,
+        item: "_Resolved",
+        action: str,
+        reserved: str | None,
+        snapshot: ActivitySnapshot,
+        hub_item: str | None = None,
+    ) -> Intention:
         chunk = item.entry.chunk
         context: dict[str, object] = {
             "record": chunk,
@@ -652,10 +775,21 @@ class ActivityHandler:
         }
         if hub_item is not None:
             context["hub_item"] = hub_item
+        if item.self_runner is not None:
+            context["self"] = item.self_runner
+        if item.mirror is not None:
+            context["mirror"] = item.mirror
         return Intention("chunk", chunk.key, action, context=context)
 
     def _compare(
-        self, item: "_Resolved", state: HeldChunk, matches: str, *, foreign: bool = False
+        self,
+        item: "_Resolved",
+        state: HeldChunk,
+        matches: str,
+        snapshot: ActivitySnapshot,
+        mirrors: Mapping[str, HeldMirror],
+        *,
+        foreign: bool = False,
     ) -> tuple[Intention, list[Difference]]:
         """Compare a held chunk on every declared field; ``matches`` is the action when nothing differs.
 
@@ -676,7 +810,44 @@ class ActivityHandler:
         )
         found = [*differences(declared, state), *delivery.pull_differences(chunk.key, item.pulls, held_chunk=True)]
         context: dict[str, object] = {"record": chunk, "id": state.chunk_id}
-        return Intention("chunk", chunk.key, "unreconciled" if found else matches, context=context), found
+        owed: MirrorPlan | None = None
+        if item.mirror is not None:
+            owed, runner_side = self._owed(item.mirror, state, snapshot, mirrors)
+            found += runner_side
+        if found:
+            return Intention("chunk", chunk.key, "unreconciled", context=context), found
+        if owed is not None:
+            context |= {"mirror": owed, "graph": item.graph, "work": item.work}
+            if matches == "unchanged" and owed.write != "ledger":
+                matches = "mirror"
+        return Intention("chunk", chunk.key, matches, context=context), found
+
+    def _owed(
+        self,
+        mirror: MirrorPlan,
+        state: HeldChunk,
+        snapshot: ActivitySnapshot,
+        mirrors: Mapping[str, HeldMirror],
+    ) -> tuple[MirrorPlan | None, list[Difference]]:
+        """What of a held chunk's mirror the env lacks, and how what it holds differs from the declaration."""
+        key = mirror.chunk.key
+        entry = snapshot.mirrors.get(key)
+        hub = snapshot.chunks.get(key)
+        recorded = entry or hub
+        questions = tuple(
+            OpenQuestion(question.question_id, question.text, question.options, question.at)
+            for question in state.questions
+            if question.answer is None
+        )
+        plan = replace(mirror, questions=questions, created_at=None if recorded is None else recorded.created_at)
+        held = None if entry is None else mirrors.get(str(entry.minted_id))
+        if entry is None or held is None:
+            return plan, []
+        anchor = datetime.fromisoformat(entry.created_at)
+        found = mirror_differences(plan, held, chunk_id=state.chunk_id, anchor=anchor)
+        if plan.transcript is not None and held.session is None:
+            return replace(plan, write="session"), found
+        return (replace(plan, write="ledger") if entry.state == "pending" else None), found
 
 
 @dataclass(frozen=True)
@@ -692,6 +863,9 @@ class _Resolved:
     timeline: Timeline | None
     #: Each declared pull request as its forge seed item, with the forge's answer once checked.
     pulls: tuple[PlannedPull, ...] = ()
+    #: The mirror the chunk owes the env's runner: one run by ``self``, with a visit at a runner node.
+    mirror: MirrorPlan | None = None
+    self_runner: SelfRunner | None = None
 
 
 def _unwritten(chunk: Chunk) -> Intention:
@@ -759,7 +933,10 @@ def _references(entries: Sequence[_Entry]) -> References:
             people.add(chunk.paused.by)
         if isinstance(chunk, Stopped):
             people.add(chunk.stopped.by)
-    return References(frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people))
+        if isinstance(chunk, NeedsHuman) and chunk.takeover is not None:
+            people.add(chunk.takeover.by)
+    transcripts = any(entry.chunk.transcript is not None for entry in entries)
+    return References(frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people), transcripts)
 
 
 def _graph_of(entry: _Entry) -> str:

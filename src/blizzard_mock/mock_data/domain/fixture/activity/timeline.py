@@ -89,6 +89,8 @@ def status_facts(chunk: Chunk, anchor: datetime) -> list[tuple[tuple[str | int, 
         facts.append((("stopped", "at"), instant(chunk.stopped.at, anchor, ("stopped", "at"))))
     elif isinstance(chunk, NeedsHuman):
         facts.append((("escalation", "at"), instant(chunk.escalation.at, anchor, ("escalation", "at"))))
+        if chunk.takeover is not None:
+            facts.append((("takeover", "at"), instant(chunk.takeover.at, anchor, ("takeover", "at"))))
     elif isinstance(chunk, WaitingOnHuman):
         for position, question in enumerate(chunk.questions):
             path = ("questions", position, "at")

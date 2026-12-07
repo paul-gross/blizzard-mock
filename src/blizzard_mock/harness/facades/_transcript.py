@@ -7,12 +7,20 @@ Implements :class:`~blizzard_mock.harness.engine.ITranscriptWriter`. Assistant r
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from blizzard_mock.claude_session import (
+    assistant_message,
+    record_line,
+    session_path,
+    text_block,
+    tool_result_block,
+    tool_use_block,
+    user_message,
+)
 from blizzard_mock.harness.engine import ITranscriptWriter, RunResult
 from blizzard_mock.harness.facades._text import render_ask_text
 from blizzard_mock.harness.facades._usage import MOCK_MODEL, synthesize_usage_tokens
@@ -20,10 +28,6 @@ from blizzard_mock.harness.facades._usage import MOCK_MODEL, synthesize_usage_to
 #: Env var also read by the real runner; writer and reader must agree on this
 #: name. Never falls back to a real ``~/.claude/projects``.
 TRANSCRIPTS_ROOT_ENV_VAR = "BZ_TRANSCRIPTS_ROOT"
-
-#: The subdirectory every session file is grouped under; the reader globs
-#: ``<root>/*/<session_id>.jsonl``.
-PROJECT_DIR_NAME = "mock-claude-code"
 
 
 def transcripts_root(env: Mapping[str, str], *, fence_dir: Path) -> Path:
@@ -47,35 +51,32 @@ class ClaudeTranscriptWriter:
     def __init__(self, *, session_id: str, root: Path, cwd: Path) -> None:
         self._session_id = session_id
         self._cwd = cwd
-        self._path = root / PROJECT_DIR_NAME / f"{session_id}.jsonl"
+        self._path = session_path(root, session_id)
 
     @property
     def path(self) -> Path:
-        """The JSONL file this writer appends to — the one place its location is decided."""
+        """The JSONL file this writer appends to."""
         return self._path
 
     def record_user(self, text: str) -> None:
-        self._append("user", {"role": "user", "content": text})
+        self._append("user", user_message(text))
 
     def record_result(self, result: RunResult) -> None:
         text = render_ask_text(result) if result.subtype == "ask" else result.text
         usage = synthesize_usage_tokens(text)
-        content = [{"type": "text", "text": text}]
-        message: dict[str, object] = {"role": "assistant", "model": MOCK_MODEL, "usage": usage, "content": content}
-        self._append("assistant", message)
+        self._append("assistant", assistant_message([text_block(text)], model=MOCK_MODEL, usage=usage))
 
     def record_tool_call(self, name: str, tool_input: Mapping[str, object]) -> str:
         tool_use_id = f"toolu_{uuid.uuid4().hex}"
-        content = [{"type": "tool_use", "id": tool_use_id, "name": name, "input": dict(tool_input)}]
         # A smaller mid-turn usage figure than the closing text turn (`_usage.py`'s
         # lower bases).
         usage = synthesize_usage_tokens(name, base_input=50, base_output=10)
-        self._append("assistant", {"role": "assistant", "model": MOCK_MODEL, "usage": usage, "content": content})
+        content = [tool_use_block(tool_use_id, name, tool_input)]
+        self._append("assistant", assistant_message(content, model=MOCK_MODEL, usage=usage))
         return tool_use_id
 
     def record_tool_result(self, tool_use_id: str, output: str) -> None:
-        content = [{"type": "tool_result", "tool_use_id": tool_use_id, "content": output}]
-        self._append("user", {"role": "user", "content": content})
+        self._append("user", user_message([tool_result_block(tool_use_id, output)]))
 
     def record_raw(self, record_type: str, message: dict[str, object], *, extra: Mapping[str, object]) -> None:
         """Append a record carrying top-level fields ``_append`` never sets — today, only
@@ -87,17 +88,17 @@ class ClaudeTranscriptWriter:
     def _append(
         self, record_type: str, message: dict[str, object], *, extra: Mapping[str, object] | None = None
     ) -> None:
-        record = {
-            "type": record_type,
-            "sessionId": self._session_id,
-            "cwd": str(self._cwd),
-            "timestamp": datetime.now(UTC).isoformat(),
-            "message": message,
-            **(extra or {}),
-        }
+        line = record_line(
+            record_type,
+            message,
+            session_id=self._session_id,
+            cwd=str(self._cwd),
+            at=datetime.now(UTC),
+            extra=extra,
+        )
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
+            f.write(line)
 
 
 # Typecheck-time Protocol conformance sentinel, matching the pattern
