@@ -54,6 +54,7 @@ from .self_runner import (
     sample_rows,
     self_only_fields,
     session_id_of,
+    unapplied_event,
 )
 from .snapshot import (
     DEFAULT_GRAPH,
@@ -240,6 +241,10 @@ def interim_refusals(documents: Sequence[Document]) -> None:
         for check in _UNAPPLIED:
             for path, name in check(entry.chunk):
                 raise entry.refuse(path, f"{name} is not yet applied")
+    for document in documents:
+        for index, event in enumerate(cast(ActivityFixture, document.fixture).events):
+            for path, name in unapplied_event(event):
+                raise ApplicationRefusal(f"{document.location(('events', index, *path))}: {name} is not yet applied")
 
 
 def _validate_chunk(entry: _Entry) -> None:
@@ -267,7 +272,7 @@ def _validate_chunk(entry: _Entry) -> None:
             raise entry.refuse(("after", index), "a chunk cannot come after itself")
     for path, message in delivery.static_refusals(chunk):
         raise entry.refuse(path, message)
-    for path, message in usage_rules.static_refusals(chunk):
+    for path, message in usage_rules.static_refusals(chunk, _NOMINAL):
         raise entry.refuse(path, message)
 
 
@@ -393,8 +398,13 @@ class ActivityHandler:
     def _check_event(event: PlannedEvent, world: _World) -> None:
         snapshot = world.snapshot
         chunk, runner = event.chunk, event.runner
-        if chunk is not None and world.declared("chunk", chunk) is None and chunk not in snapshot.chunks:
-            raise ApplicationRefusal(f"{event.where('chunk')}: unresolved chunk reference {chunk}")
+        if chunk is not None and world.declared("chunk", chunk) is None:
+            ledger = snapshot.chunks.get(chunk)
+            if ledger is None:
+                raise ApplicationRefusal(f"{event.where('chunk')}: unresolved chunk reference {chunk}")
+            if ledger.minted_id not in snapshot.held:
+                lost = f"chunk {chunk} is recorded as {ledger.minted_id} but the store lost it"
+                raise ApplicationRefusal(f"{event.where('chunk')}: {lost}")
         if runner is not None and world.runner(runner) is None and snapshot.known:
             raise ApplicationRefusal(f"{event.where('runner')}: unresolved runner reference {runner}")
 
@@ -1006,9 +1016,7 @@ def _references(entries: Sequence[_Entry], documents: Sequence[Document], events
         if isinstance(chunk, NeedsHuman) and chunk.takeover is not None:
             people.add(chunk.takeover.by)
     transcripts = any(entry.chunk.transcript is not None for entry in entries)
-    return References(
-        frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people), transcripts, events
-    )
+    return References(frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people), transcripts, events)
 
 
 def _graph_of(entry: _Entry) -> str:

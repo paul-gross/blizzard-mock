@@ -25,8 +25,8 @@ from ..domain.fixture.activity.snapshot import (
     hub_item_chunks,
     issue_ids,
 )
-from ..domain.fixture.backlog import ForgeItem, SeedResult, pack
 from ..domain.fixture.activity.usage_events import HeldEvent, event_detail
+from ..domain.fixture.backlog import ForgeItem, SeedResult, pack
 from ..domain.fixture.graph_structure import GraphStructure
 from ..domain.fixture.persistence import LedgerEntry, ReadFixtureStore
 from ..domain.hub.event_seed import EVENT_LOG_TABLE, HUB_EVENT_LOG_TABLE
@@ -325,6 +325,7 @@ class StoreActivityReader:
 
     def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
         self._self_runner().validate_rows(rows)
+
     def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
         tenant = self._tenant()
         if tenant is None or not event_ids:

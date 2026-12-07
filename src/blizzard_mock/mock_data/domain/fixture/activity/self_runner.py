@@ -7,7 +7,7 @@ alone. Every id is derived from the chunk's and every time from the ledger's, so
 import json
 import random
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol, cast
@@ -39,6 +39,7 @@ from ..models import (
     Chunk,
     Delivering,
     Done,
+    Event,
     NeedsHuman,
     Paused,
     Ready,
@@ -601,3 +602,9 @@ def sample_rows(at: datetime) -> list[FactRow]:
         assert mirror is not None
         rows += mirror.rows
     return rows
+
+
+def unapplied_event(event: Event) -> Iterator[tuple[tuple[str | int, ...], str]]:
+    """Each field only the env's own runner serves that the event declares, with its path in the event."""
+    if event.runner == SELF:
+        yield ("runner",), "runner self"

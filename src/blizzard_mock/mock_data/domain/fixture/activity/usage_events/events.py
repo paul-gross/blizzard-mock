@@ -18,7 +18,7 @@ from ...enums import EVENT_LOG_SEVERITY, EventKind
 from ...fillers.events import EVENT_PHRASES, generate_events
 from ...models import ActivityFixture, Event
 from ...prefix import generated_event_key
-from ...time import is_relative, parse_duration, resolve_fixture_instant
+from ...time import is_relative, parse_duration, reaches_back, resolve_fixture_instant
 
 KIND = "event"
 #: The one key of an event row's ``detail``.
@@ -79,19 +79,24 @@ def _fixtures(documents: Sequence[Document]) -> Iterator[tuple[Document, Activit
         yield document, cast(ActivityFixture, document.fixture)
 
 
+def positional_key(fixture: ActivityFixture, index: int) -> str:
+    """The key of the fixture's ``index``-th event: its own, else its place in the list."""
+    return fixture.events[index].key or f"{fixture.name}#{index + 1}"
+
+
 def declared_keys(documents: Sequence[Document], prefix: str) -> Iterator[tuple[Document, Path, str]]:
     """Each event's key, declared or generated, with its document and path; known before any time is read."""
     for document, fixture in _fixtures(documents):
-        for index, event in enumerate(fixture.events):
-            yield document, ("events", index), event.key or f"{fixture.name}#{index + 1}"
+        for index in range(len(fixture.events)):
+            yield document, ("events", index), positional_key(fixture, index)
         if fixture.generate is not None:
             for index in range(fixture.generate.count):
                 yield document, ("generate",), generated_event_key(fixture.name, index + 1, prefix)
 
 
 def static_refusals(documents: Sequence[Document], prefix: str, nominal: datetime) -> Iterator[tuple[str, str]]:
-    """Each refusal no read is needed for, as its location and message: a shared key, an invalid time or duration, and
-    ``runner: self``."""
+    """Each refusal no read is needed for, as its location and message: a shared key, and an invalid time or
+    duration."""
     seen: set[str] = set()
     for document, path, key in declared_keys(documents, prefix):
         if key in seen:
@@ -104,8 +109,6 @@ def static_refusals(documents: Sequence[Document], prefix: str, nominal: datetim
                 resolve_fixture_instant(event.at, nominal)
             except ValueError:
                 yield document.location((*path, "at")), f"invalid time {event.at!r}"
-            if event.runner == "self":
-                yield document.location((*path, "runner")), "runner self is not yet applied"
         if fixture.generate is not None:
             try:
                 over = parse_duration(fixture.generate.over)
@@ -114,6 +117,8 @@ def static_refusals(documents: Sequence[Document], prefix: str, nominal: datetim
                 continue
             if over < timedelta(0):
                 yield document.location(("generate", "over")), "event duration must be nonnegative"
+            elif not reaches_back(over, nominal):
+                yield document.location(("generate", "over")), f"duration {fixture.generate.over!r} is out of range"
 
 
 def expand(documents: Sequence[Document], instant: datetime, *, seed: int, prefix: str) -> list[PlannedEvent]:
@@ -123,7 +128,7 @@ def expand(documents: Sequence[Document], instant: datetime, *, seed: int, prefi
         for index, event in enumerate(fixture.events):
             planned.append(
                 PlannedEvent(
-                    event.key or f"{fixture.name}#{index + 1}",
+                    positional_key(fixture, index),
                     event.kind,
                     event.message or EVENT_PHRASES[event.kind],
                     document,

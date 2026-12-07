@@ -6,7 +6,7 @@ row at a node the hub executes, which runs no model, is refused.
 """
 
 from collections.abc import Iterator, Sequence
-from dataclasses import astuple, dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta
 
 from ....facts import FactRow
@@ -16,7 +16,7 @@ from ...enums import UsageKind
 from ...fillers.usage import generate_usage
 from ...models import Chunk
 from ...models.filler import UsageFiller
-from ...time import parse_duration
+from ...time import parse_duration, reaches_back
 from ..held import HeldUsage
 from ..timeline import HUB, Timeline, Visit, visited_nodes
 
@@ -48,8 +48,9 @@ class PlannedUsage:
     offset: timedelta | None = None
 
 
-def static_refusals(chunk: Chunk) -> Iterator[tuple[Path, str]]:
-    """A filler's invalid ``every`` or ``for``, and a written-out row at a node the chunk never visits."""
+def static_refusals(chunk: Chunk, nominal: datetime) -> Iterator[tuple[Path, str]]:
+    """A filler's invalid ``every`` or ``for``, or a ``for`` reaching back from ``nominal`` past any date, and a
+    written-out row at a node the chunk never visits."""
     usage = chunk.usage
     if isinstance(usage, UsageFiller):
         for field, value in (("every", usage.generate.every), ("for", usage.generate.for_)):
@@ -60,8 +61,11 @@ def static_refusals(chunk: Chunk) -> Iterator[tuple[Path, str]]:
                 return
         if parse_duration(usage.generate.every) <= timedelta(0):
             yield ("usage", "generate", "every"), "usage interval must be positive"
-        if parse_duration(usage.generate.for_) < timedelta(0):
+        span = parse_duration(usage.generate.for_)
+        if span < timedelta(0):
             yield ("usage", "generate", "for"), "usage duration must be nonnegative"
+        elif not reaches_back(span, nominal):
+            yield ("usage", "generate", "for"), f"duration {usage.generate.for_!r} is out of range"
         return
     visited = set(visited_nodes(chunk))
     for index, row in enumerate(usage):
@@ -163,23 +167,19 @@ def usage_rows(
     return rows
 
 
-_FIELDS = (
-    "kind",
-    "node",
-    "model",
-    "input_tokens",
-    "output_tokens",
-    "cache_read_tokens",
-    "cache_create_tokens",
-    "cost_usd",
-    "estimated_cost_usd",
-)
+_FIELDS = tuple(item.name for item in fields(HeldUsage))
 
 
-def _shape(item: PlannedUsage, held: HeldUsage) -> tuple[object, ...]:
-    """The planned row on every field but time, its node the held one's when still unknown."""
+def _differing(item: PlannedUsage, held: HeldUsage) -> list[tuple[str, object, object]]:
+    """Each field but time on which the planned row differs from the held one, as the field, the planned value and the
+    held one; a node still unknown is taken as held."""
     filled = item if item.node is not None else replace(item, node=held.node)
-    return astuple(filled)[: len(_FIELDS)]
+    found: list[tuple[str, object, object]] = []
+    for name in _FIELDS:
+        mine, theirs = getattr(filled, name), getattr(held, name)
+        if mine != theirs:
+            found.append((name, mine, theirs))
+    return found
 
 
 def usage_differences(chunk: Chunk, planned: Sequence[PlannedUsage], held: Sequence[HeldUsage]) -> list[Difference]:
@@ -191,13 +191,12 @@ def usage_differences(chunk: Chunk, planned: Sequence[PlannedUsage], held: Seque
     if len(planned) != len(held):
         return [Difference("chunk", key, "usage", f"{len(held)} rows", f"{len(planned)} rows")]
     if isinstance(chunk.usage, UsageFiller):
-        differing = sum(_shape(item, other) != astuple(other) for item, other in zip(planned, held, strict=True))
+        differing = sum(bool(_differing(item, other)) for item, other in zip(planned, held, strict=True))
         if differing:
             return [Difference("chunk", key, "usage", f"{differing} of {len(held)} rows differ", "generated usage")]
         return []
     found: list[Difference] = []
     for index, (item, other) in enumerate(zip(planned, held, strict=True)):
-        for field, mine, theirs in zip(_FIELDS, _shape(item, other), astuple(other), strict=True):
-            if mine != theirs:
-                found.append(Difference("chunk", key, f"usage.{index}.{field}", theirs, mine))
+        for name, mine, theirs in _differing(item, other):
+            found.append(Difference("chunk", key, f"usage.{index}.{name}", theirs, mine))
     return found

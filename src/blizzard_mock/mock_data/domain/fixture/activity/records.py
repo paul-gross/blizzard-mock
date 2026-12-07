@@ -103,12 +103,14 @@ class ActivityRecords:
                 continue
             anchor = datetime.fromisoformat(previous.created_at) if previous else inputs.instant
             rows += self._rows(item, ids, ledger, inputs, anchor)
+        # A held chunk the apply leaves as it is is named by the id it holds, recorded or not.
+        named = {**_held_chunks(intentions), **ids}
         for item, previous in _work(intentions, inputs.tenant, ledger, EVENT):
             event_id = str(item.context.get("id") or inputs.identities[(EVENT, item.key)])
             created = previous.created_at if previous else timestamp
             entries.append(LedgerEntry(inputs.tenant, EVENT, item.key, "hub", event_id, None, "pending", created))
             if item.action == "create":
-                rows.append(_event_row(item, event_id, datetime.fromisoformat(created), ids, ledger, inputs))
+                rows.append(_event_row(item, event_id, datetime.fromisoformat(created), named, ledger, inputs))
         return StoreBatch(rows, entries)
 
     @staticmethod
@@ -176,6 +178,14 @@ class ActivityRecords:
             if chunk.runner == SELF
             else chunk.runner or "workspace",
         )
+
+
+def _held_chunks(intentions: Sequence[Intention]) -> dict[str, str]:
+    return {
+        item.key: str(item.context["id"])
+        for item in intentions
+        if item.kind == KIND and item.action not in _WRITES and item.context.get("id")
+    }
 
 
 def _runner_id(key: str, ledger: Mapping[tuple[str, str, str, str], LedgerEntry], inputs: StoreInputs) -> str:

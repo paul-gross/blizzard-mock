@@ -14,7 +14,18 @@ from blizzard_mock.mock_data.domain.fixture.activity.usage_events import HeldEve
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, ApplicationRefusal, plan_application
 from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
 from blizzard_mock.mock_data.domain.fixture.persistence import EntropyNeed, LedgerEntry
-from tests.test_fixture_activity import NOW, Reader, document, fixture, held, line_of, plan, refusal, world
+from tests.test_fixture_activity import (
+    NOW,
+    Reader,
+    document,
+    fixture,
+    held,
+    line_of,
+    plan,
+    refusal,
+    structure,
+    world,
+)
 from tests.test_fixture_activity_delivery import DELIVERING, delivery_reader
 from tests.test_fixture_activity_records import inputs, table
 
@@ -91,6 +102,12 @@ def test_usage_never_moves_the_chunks_mint_instant() -> None:
             id="hub-node",
         ),
         pytest.param(
+            f"  - {{key: a, work: [i1], status: paused, node: build, paused: {{at: -1h, by: dana}}, usage: [{row()}]}}",
+            "usage",
+            "usage is at node build, where a chunk no runner claimed holds no visit to record it",
+            id="unclaimed",
+        ),
+        pytest.param(
             f"  - {{key: a, work: [i1], status: ready, usage: {HOURLY}}}",
             "usage",
             "generated usage needs a visit at a runner node",
@@ -101,6 +118,18 @@ def test_usage_never_moves_the_chunks_mint_instant() -> None:
             "usage",
             "invalid duration 'soon'",
             id="invalid-every",
+        ),
+        pytest.param(
+            f"{RUNNING}, usage: {{generate: {{every: 999999999999d, for: 1d, models: [m], cost_per_call: [0, 1]}}}}}}",
+            "usage",
+            "invalid duration '999999999999d'",
+            id="overflowing-every",
+        ),
+        pytest.param(
+            f"{RUNNING}, usage: {{generate: {{every: 1h, for: 900000d, models: [m], cost_per_call: [0, 1]}}}}}}",
+            "usage",
+            "duration '900000d' is out of range",
+            id="out-of-range-for",
         ),
         pytest.param(
             f"{RUNNING}, usage: {{generate: {{every: 0h, for: 1d, models: [m], cost_per_call: [0, 1]}}}}}}",
@@ -205,11 +234,36 @@ def test_a_fixture_with_events_and_no_chunks_reads_no_graph() -> None:
             id="invalid-over",
         ),
         pytest.param(
+            "  - {kind: flow-landed, at: -999999999999d}\n",
+            "",
+            "flow-landed",
+            "invalid time '-999999999999d'",
+            id="huge",
+        ),
+        pytest.param("  - {kind: flow-landed, at: -900000d}\n", "", "flow-landed", "invalid time '-900000d'", id="far"),
+        pytest.param(
+            "  - {kind: flow-landed, at: now}\n",
+            "generate: {count: 1, over: 999999999999d, severities: {info: 1.0}}\n",
+            "generate",
+            "invalid duration '999999999999d'",
+            id="overflowing-over",
+        ),
+        pytest.param(
+            "  - {kind: flow-landed, at: now}\n",
+            "generate: {count: 1, over: 900000d, severities: {info: 1.0}}\n",
+            "generate",
+            "duration '900000d' is out of range",
+            id="out-of-range-over",
+        ),
+        pytest.param(
             "  - {kind: flow-landed, at: now, chunk: ghost}\n",
             "",
             "ghost",
             "unresolved chunk reference ghost",
             id="chunk",
+        ),
+        pytest.param(
+            "  - {kind: flow-landed, at: now, runner: self}\n", "", "self", "runner self is not yet applied", id="self"
         ),
         pytest.param(
             "  - {kind: flow-landed, at: now, runner: ghost}\n",
@@ -238,6 +292,48 @@ def test_an_event_naming_a_chunk_the_plan_leaves_unwritten_is_left_unwritten_on_
     result = plan(text, reader)
     assert actions(result) == [("chunk", "c", "unreconciled"), ("event", "a#1", "unreconciled")]
     assert ("a#1", "chunk", None, "c") in [(d.key, d.field, d.env, d.fixture) for d in result.differences]
+
+
+def test_an_event_naming_a_held_chunk_no_apply_recorded_names_the_chunk_the_env_holds() -> None:
+    reader = Reader(
+        world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"}), hub_item_chunks={"hi": "ch_1"})
+    )
+    reader.chunks = {"ch_1": held(paused=True, graph="default-delivery", work=(("hub", "7"),))}
+    text = fixture(
+        "  - {key: c, work: [hi], status: ready}\n",
+        "defaults: {graph: default-delivery}\nevents:\n  - {kind: worker-lost, at: now, chunk: c}\n",
+    )
+    result = plan(text, reader)
+    assert actions(result) == [("chunk", "c", "unreconciled"), ("event", "a#1", "create")]
+    batch = ActivityRecords().compose(result.intentions, {}, inputs(identities={("event", "a#1"): "evt_1"}))
+    [written] = table(list(batch.rows), "event_log")
+    assert written["chunk_id"] == "ch_1"
+
+
+def _earlier(held_ids: frozenset[str]) -> Reader:
+    """A tenant holding chunk ``c`` as an earlier apply recorded it, as ``ch_1``, and the runner ``box``."""
+    entry = LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, "done", NOW.isoformat())
+    return Reader(world(chunks={"c": entry}, held=held_ids))
+
+
+def test_an_event_may_name_a_chunk_and_runner_an_earlier_apply_wrote() -> None:
+    reader = _earlier(frozenset({"ch_1"}))
+    result = plan(events("  - {kind: worker-lost, at: now, chunk: c, runner: box}\n"), reader)
+    assert actions(result) == [("event", "a#1", "create")]
+    assert (reader.references.chunks, reader.references.runners) == (frozenset({"c"}), frozenset({"box"}))
+    ledger = {
+        ("t", kind, key, "hub"): LedgerEntry("t", kind, key, "hub", minted, None, "done", NOW.isoformat())
+        for kind, key, minted in (("chunk", "c", "ch_1"), ("runner", "box", "rn_1"))
+    }
+    batch = ActivityRecords().compose(result.intentions, ledger, inputs(identities={("event", "a#1"): "evt_1"}))
+    [written] = table(list(batch.rows), "event_log")
+    assert (written["chunk_id"], written["runner_id"]) == ("ch_1", "rn_1")
+
+
+def test_an_event_naming_a_recorded_chunk_the_store_lost_is_refused_at_its_line() -> None:
+    text = events("  - {kind: worker-lost, at: now, chunk: c}\n")
+    lost = "chunk c is recorded as ch_1 but the store lost it"
+    refusal(text, rf"activity\.yaml:{line_of(text, 'worker-lost')}: {lost}", _earlier(frozenset()))
 
 
 State = Literal["pending", "done"]
@@ -294,6 +390,15 @@ def test_a_held_event_is_compared_on_its_declared_fields_and_an_absolute_time() 
         ("message", "Gone.", "Lost it."),
         ("at", (NOW - 5 * HOUR).isoformat(), "2026-06-01T11:00:00Z"),
     ]
+
+
+def test_a_held_event_repointed_at_another_chunk_or_runner_is_unreconciled() -> None:
+    chunk = LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, "done", NOW.isoformat())
+    reader = Reader(world(events={"a#1": _ledger("done")}, chunks={"c": chunk}, held=frozenset({"ch_1"})))
+    reader.held_events = {"evt_1": HeldEvent("worker-lost", "Worker lost.", NOW, chunk="z", runner="away")}
+    result = plan(events("  - {kind: worker-lost, at: now, chunk: c, runner: box}\n"), reader)
+    assert actions(result) == [("event", "a#1", "unreconciled")]
+    assert [(d.field, d.env, d.fixture) for d in result.differences] == [("chunk", "z", "c"), ("runner", "away", "box")]
 
 
 def test_a_generated_event_is_compared_on_kind_and_message_alone() -> None:

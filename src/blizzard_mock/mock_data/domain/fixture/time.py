@@ -21,7 +21,19 @@ def parse_duration(value: str) -> timedelta:
         position = match.end()
     if not value or position != len(value):
         raise ValueError(f"invalid duration: {value!r}")
-    return timedelta(seconds=seconds)
+    try:
+        return timedelta(seconds=seconds)
+    except OverflowError:
+        raise ValueError(f"invalid duration: {value!r}") from None
+
+
+def reaches_back(span: timedelta, instant: datetime) -> bool:
+    """Whether the instant ``span`` before ``instant`` is a date a datetime can hold."""
+    try:
+        _ = instant - span
+    except OverflowError:
+        return False
+    return True
 
 
 def is_relative(value: str) -> bool:
@@ -34,7 +46,10 @@ def resolve_time(value: str, instant: datetime) -> datetime:
     if value == "now":
         return instant
     if value.startswith(("+", "-")):
-        return instant + parse_duration(value)
+        try:
+            return instant + parse_duration(value)
+        except OverflowError:
+            raise ValueError(f"time out of range: {value!r}") from None
     return datetime.fromisoformat(value)
 
 
