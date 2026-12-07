@@ -214,7 +214,37 @@ chunk nor any new chunk `after` it is written; on a held chunk, a declared pull 
 A held chunk's bounces are compared, by cause and absolute time, only when the fixture declares `bounces`. The commit
 pointers and hub-node assets the hub's polling or the apply adds are left out of the artifact compare.
 
-Not yet applied, refused with exit 2 naming the field: a chunk's `usage` and the fixture's `events` and `generate`.
+### Usage and events
+
+A chunk's `usage` is written as one `usage_facts` row per entry, with the epoch and runner of the visit it sits at. A
+written-out row belongs to the chunk's last visit at its `node` and is dated when that visit began; a `cost_usd: null`
+row reads cost-partial. Generated usage, one row per `every` across `for`, sits at the last runner node the chunk
+visited, its `node` whenever that is a runner node, and ends at the apply instant. Usage never moves a chunk's mint
+instant.
+
+An event is keyed by its `key`, else `<fixture name>#<n>` by its position, and a generated one
+`<fixture name>#generated-<n>`, each taking the apply's prefix; declare a `key` on an event that must keep its row
+while events are inserted before it. An event with no message is written with its kind's phrase. One naming a chunk
+or runner, and every kind a tenant logs, goes to the tenant's `event_log`; a hub-level kind (a trace or egress export's)
+naming nothing goes to the hub's own `hub_event_log`. Generated events name nothing and draw only tenant kinds, since
+`GET /api/events` reads the tenant's log alone and the hub reads its own log's newest export rows back as its export
+state. Both logs number their rows themselves, so an event's row carries its minted id as its whole `detail`,
+`{"fixture_event":"evt_…"}`, which is how a rerun finds it and how a reader tells fixture events from the hub's own.
+
+Refused at its line before any write: a usage row at a node the chunk never visits or one the hub executes, generated
+usage on a chunk with no runner visit, an invalid, zero or negative `every` or a negative `for`; an event key two events
+share (two fixtures of one name collide by position), an event's unresolved `chunk` or `runner`, an invalid `at`, or
+an invalid or negative `over`.
+
+A held chunk's usage is compared only when declared, row by row in write order on every field but time: a different
+row count is one `usage` difference, a written-out row differs as `usage.<n>.<field>`, and generated usage differs as
+one `usage` difference however many rows do. A held event is compared on `kind`, on `chunk`, `runner` and `message`
+where declared, and on `at` when absolute; a generated one on `kind` and `message`, so another `--seed` against
+events the env already holds is unreconciled. An event naming a chunk the apply leaves unwritten is left unwritten too,
+unreconciled on `chunk`. A retry adopts an event its pending ledger row reserved, writes one the store lacks under the
+same id, and writes again, under a new id, one whose row is gone.
+
+Not yet applied, refused with exit 2 naming the field: an event's `runner: self`.
 
 The env's own runner claims an applied `ready` chunk unless the chunk is `paused`, sits in a tenant that runner does not
 serve, or the apply names `self`. Otherwise apply activity into a separate `--tenant` to keep chunks as declared.
