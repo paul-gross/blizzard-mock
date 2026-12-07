@@ -84,6 +84,8 @@ class ActivityRecords:
         timestamp = inputs.instant.isoformat()
         work = list(_work(intentions, inputs.tenant, ledger))
         ids = {item.key: self._id(item, inputs) for item, _ in work}
+        # A held chunk the apply leaves as it is is named by the id it holds, recorded or not.
+        named = {**_held_chunks(intentions), **ids}
         rows: list[FactRow] = []
         entries: list[LedgerEntry] = []
         for item, previous in work:
@@ -102,9 +104,7 @@ class ActivityRecords:
             if item.action not in _ROWS:
                 continue
             anchor = datetime.fromisoformat(previous.created_at) if previous else inputs.instant
-            rows += self._rows(item, ids, ledger, inputs, anchor)
-        # A held chunk the apply leaves as it is is named by the id it holds, recorded or not.
-        named = {**_held_chunks(intentions), **ids}
+            rows += self._rows(item, named, ledger, inputs, anchor)
         for item, previous in _work(intentions, inputs.tenant, ledger, EVENT):
             event_id = str(item.context.get("id") or inputs.identities[(EVENT, item.key)])
             created = previous.created_at if previous else timestamp

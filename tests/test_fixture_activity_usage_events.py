@@ -310,6 +310,57 @@ def test_an_event_naming_a_held_chunk_no_apply_recorded_names_the_chunk_the_env_
     assert written["chunk_id"] == "ch_1"
 
 
+def test_a_rerun_reads_a_held_chunk_no_apply_recorded_by_its_declared_key() -> None:
+    """The store reader names a chunk with no ledger row by its id, on an event and on a prerequisite alike."""
+    recorded = {
+        kind: LedgerEntry("t", kind, key, "hub", minted, None, "done", NOW.isoformat())
+        for kind, key, minted in (("chunk", "d", "ch_2"), ("event", "a#1", "evt_1"))
+    }
+    reader = Reader(
+        world(
+            graphs={"default-delivery": structure()},
+            hub_items=frozenset({"hi"}),
+            hub_item_chunks={"hi": "ch_1"},
+            chunks={"d": recorded["chunk"]},
+            held=frozenset({"ch_2"}),
+            events={"a#1": recorded["event"]},
+        )
+    )
+    reader.chunks = {
+        "ch_1": held(paused=True, graph="default-delivery", work=(("hub", "7"),)),
+        "ch_2": held(chunk_id="ch_2", graph="default-delivery", after=frozenset({"ch_1"})),
+    }
+    reader.held_events = {"evt_1": HeldEvent("worker-lost", "Worker lost.", NOW, "ch_1")}
+    text = fixture(
+        "  - {key: c, work: [hi], status: ready}\n  - {key: d, work: [i1], status: ready, after: [c]}\n",
+        "defaults: {graph: default-delivery}\nevents:\n  - {kind: worker-lost, at: now, chunk: c}\n",
+    )
+    result = plan(text, reader)
+    assert actions(result) == [
+        ("chunk", "c", "unreconciled"),
+        ("chunk", "d", "unchanged"),
+        ("event", "a#1", "unchanged"),
+    ]
+    assert {difference.key for difference in result.differences} == {"c"}
+
+
+def test_a_new_chunk_after_a_held_chunk_no_apply_recorded_waits_on_the_chunk_the_env_holds() -> None:
+    reader = Reader(
+        world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"}), hub_item_chunks={"hi": "ch_1"})
+    )
+    reader.chunks = {"ch_1": held(paused=True, graph="default-delivery", work=(("hub", "7"),))}
+    text = fixture(
+        "  - {key: c, work: [hi], status: ready}\n  - {key: d, work: [i1], status: ready, after: [c]}\n",
+        "defaults: {graph: default-delivery}\n",
+    )
+    result = plan(text, reader)
+    assert actions(result) == [("chunk", "c", "unreconciled"), ("chunk", "d", "create")]
+    given = inputs(identities={("chunk", "d"): "ch_2"}, graphs={"default-delivery": structure()})
+    batch = ActivityRecords().compose(result.intentions, {}, given)
+    [waits] = table(list(batch.rows), "chunk_dependencies")
+    assert waits["prerequisite_chunk_id"] == "ch_1"
+
+
 def _earlier(held_ids: frozenset[str]) -> Reader:
     """A tenant holding chunk ``c`` as an earlier apply recorded it, as ``ch_1``, and the runner ``box``."""
     entry = LedgerEntry("t", "chunk", "c", "hub", "ch_1", None, "done", NOW.isoformat())

@@ -340,7 +340,12 @@ class ActivityHandler:
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
         self._check_work(resolved, world)
         resolved = self._check_pulls(resolved, world)
-        held = self._held(resolved, world)
+        # A held chunk no apply recorded reads back by its id, so it is renamed to the key declaring it.
+        names = {chunk_id: item.entry.chunk.key for item in resolved if (chunk_id := _held_id(item, snapshot))}
+        held = {
+            chunk_id: replace(state, after=frozenset(names.get(other, other) for other in state.after))
+            for chunk_id, state in self._held(resolved, world).items()
+        }
         mirrors = self._mirrors(resolved, snapshot)
         if any(names_self(item.entry.chunk) for item in resolved):
             self._check_runner_store(snapshot)
@@ -352,13 +357,18 @@ class ActivityHandler:
             unreconciled.extend(found)
         _hold_dependents(resolved, intentions, unreconciled)
         unwritten = frozenset(item.key for item in intentions if item.context.get("unwritten"))
-        for intention, found in self._events(documents, world, prefix, unwritten):
+        for intention, found in self._events(documents, world, prefix, unwritten, names):
             intentions.append(intention)
             unreconciled.extend(found)
         return ApplicationPlan(tuple(intentions), tuple(unreconciled))
 
     def _events(
-        self, documents: Sequence[Document], world: _World, prefix: str, unwritten: frozenset[str]
+        self,
+        documents: Sequence[Document],
+        world: _World,
+        prefix: str,
+        unwritten: frozenset[str],
+        names: Mapping[str, str],
     ) -> list[tuple[Intention, list[Difference]]]:
         """Each event: created, adopted from a pending ledger row the store holds, else compared with its held row. One
         naming a chunk left unwritten is left unwritten too."""
@@ -382,6 +392,8 @@ class ActivityHandler:
                 if ledger.state == "pending":
                     result.append((Intention("event", event.key, "adopt", context=context), []))
                     continue
+                if found.chunk is not None:
+                    found = replace(found, chunk=names.get(found.chunk, found.chunk))
                 differing = event_rules.event_differences(event, found)
                 action = "unreconciled" if differing else "unchanged"
                 result.append((Intention("event", event.key, action, context=context), differing))
