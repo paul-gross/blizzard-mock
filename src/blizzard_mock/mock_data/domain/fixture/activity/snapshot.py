@@ -120,8 +120,9 @@ class ActivityReader(Protocol):
         ``self_id`` names reads back as ``self``."""
         ...
 
-    def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
-        """The held event of each given id, found by its ``detail``; one read per event table and batch."""
+    def events(self, event_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldEvent]:
+        """The held event of each given id, found by its ``detail``; one read per event table and batch. The runner
+        ``self_id`` names reads back as ``self``."""
         ...
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:

@@ -78,6 +78,7 @@ class Reader:
         self.validated: list[Sequence[FactRow]] = []
         self.held_events: Mapping[str, HeldEvent] = {}
         self.asked_events: list[Collection[str]] = []
+        self.events_self_id: str | None = None
 
     def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
         return frozenset(repositories) & self.absent
@@ -95,8 +96,9 @@ class Reader:
         self.asked.append(set(chunk_ids))
         return {key: value for key, value in self.chunks.items() if key in chunk_ids}
 
-    def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
+    def events(self, event_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldEvent]:
         self.asked_events.append(set(event_ids))
+        self.events_self_id = self_id
         return {key: value for key, value in self.held_events.items() if key in event_ids}
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
@@ -184,14 +186,6 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
         ("chunk", key, "create") for key in ("nr", "rd", "rn", "ps", "wq")
     ]
     assert result.differences == ()
-
-
-def test_an_events_runner_self_is_refused_as_not_yet_applied_before_any_read() -> None:
-    reader = Reader(world())
-    text = fixture("", "events:\n  - {kind: worker-lost, at: now, runner: self}\n")
-    with pytest.raises(ApplicationRefusal, match=r"activity.yaml:5: runner self is not yet applied"):
-        validate_application([document(text)], {"activity": ActivityHandler(reader)})
-    assert reader.calls == 0
 
 
 def refuses(chunk: str, match: str, **changes: Any) -> None:

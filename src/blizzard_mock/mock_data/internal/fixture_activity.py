@@ -327,13 +327,14 @@ class StoreActivityReader:
                 found[entry.kind][str(entry.minted_id)] = entry.key
         return found
 
-    def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
+    def events(self, event_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldEvent]:
         tenant = self._tenant()
         if tenant is None or not event_ids:
             return {}
         details = {event_detail(event_id): event_id for event_id in event_ids}
         recorded = self._recorded(tenant)
-        chunks, runners = recorded["chunk"], recorded["runner"]
+        chunks = recorded["chunk"]
+        runners = {**recorded["runner"], **({} if self_id is None else {self_id: SELF})}
 
         def named(names: Mapping[str, str], value: object) -> str | None:
             return None if value is None else names.get(str(value), str(value))

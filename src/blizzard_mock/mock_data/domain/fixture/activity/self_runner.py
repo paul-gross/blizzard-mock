@@ -7,7 +7,7 @@ alone. Every id is derived from the chunk's and every time from the ledger's, so
 import json
 import random
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol, cast
@@ -39,7 +39,6 @@ from ..models import (
     Chunk,
     Delivering,
     Done,
-    Event,
     NeedsHuman,
     Paused,
     Ready,
@@ -251,7 +250,9 @@ def names_self(chunk: Chunk) -> bool:
 def needs_brake(intentions: Sequence[Intention]) -> bool:
     """Whether an apply names ``self`` and has a hub-store or mirror write to make."""
     chunks = (cast(Chunk, item.context["record"]) for item in intentions if item.kind == "chunk")
-    if not any(names_self(chunk) for chunk in chunks):
+    # An event naming ``self`` carries the runner it resolved to.
+    events = (item for item in intentions if item.kind == "event" and item.context.get("self") is not None)
+    if not any(names_self(chunk) for chunk in chunks) and next(events, None) is None:
         return False
     return any(
         item.action in _WRITING or ((plan := _mirror_of(item)) is not None and plan.write == "rows")
@@ -602,9 +603,3 @@ def sample_rows(at: datetime) -> list[FactRow]:
         assert mirror is not None
         rows += mirror.rows
     return rows
-
-
-def unapplied_event(event: Event) -> Iterator[tuple[tuple[str | int, ...], str]]:
-    """Each field only the env's own runner serves that the event declares, with its path in the event."""
-    if event.runner == SELF:
-        yield ("runner",), "runner self"

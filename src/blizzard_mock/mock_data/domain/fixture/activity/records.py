@@ -215,7 +215,10 @@ def _event_row(
     """An event's row, its chunk resolved through the same ids a prerequisite is."""
     event = cast(PlannedEvent, item.context["record"])
     chunk_id = None if event.chunk is None else _chunk_id(event.chunk, ids, ledger, inputs)
-    runner_id = None if event.runner is None else _runner_id(event.runner, ledger, inputs)
+    if event.runner == SELF:
+        runner_id: str | None = cast(SelfRunner, item.context["self"]).runner_id
+    else:
+        runner_id = None if event.runner is None else _runner_id(event.runner, ledger, inputs)
     return event_row(event, event_id, event.at(anchor), chunk_id, runner_id)
 
 

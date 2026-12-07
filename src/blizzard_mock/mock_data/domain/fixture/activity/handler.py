@@ -4,7 +4,7 @@ A refusal names the fixture file and line of the field at fault and is made befo
 not apply is refused in :meth:`ActivityHandler.validate`, before any hub request.
 """
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import cast
@@ -54,7 +54,6 @@ from .self_runner import (
     sample_rows,
     self_only_fields,
     session_id_of,
-    unapplied_event,
 )
 from .snapshot import (
     DEFAULT_GRAPH,
@@ -82,7 +81,6 @@ from .usage_events import usage as usage_rules
 
 #: The statuses whose issues no live chunk holds any longer.
 FINISHED = ("done", "stopped")
-_UNAPPLIED: tuple[Callable[[Chunk], Iterator[tuple[tuple[str | int, ...], str]]], ...] = ()
 #: The landing policy a repository that names none lands by, as the hub defaults it.
 _DEFAULT_LANDING: LandingPolicy = "merge-on-checks"
 
@@ -235,18 +233,6 @@ class _World:
         return self.declared("graph", name) is not None or name in self.snapshot.graphs or not self.snapshot.known
 
 
-def interim_refusals(documents: Sequence[Document]) -> None:
-    """Refuse the first field the kind does not apply, before anything is read."""
-    for entry in _entries(documents):
-        for check in _UNAPPLIED:
-            for path, name in check(entry.chunk):
-                raise entry.refuse(path, f"{name} is not yet applied")
-    for document in documents:
-        for index, event in enumerate(cast(ActivityFixture, document.fixture).events):
-            for path, name in unapplied_event(event):
-                raise ApplicationRefusal(f"{document.location(('events', index, *path))}: {name} is not yet applied")
-
-
 def _validate_chunk(entry: _Entry) -> None:
     chunk = entry.chunk
     if chunk.runner != SELF:
@@ -305,7 +291,6 @@ class ActivityHandler:
         self._seed = seed
 
     def validate(self, documents: Sequence[Document]) -> None:
-        interim_refusals(documents)
         entries = list(_entries(documents))
         seen: set[str] = set()
         for entry in entries:
@@ -347,7 +332,7 @@ class ActivityHandler:
             for chunk_id, state in self._held(resolved, world).items()
         }
         mirrors = self._mirrors(resolved, snapshot)
-        if any(names_self(item.entry.chunk) for item in resolved):
+        if any(names_self(item.entry.chunk) for item in resolved) or _events_name_self(documents):
             self._check_runner_store(snapshot)
         intentions: list[Intention] = []
         unreconciled: list[Difference] = []
@@ -381,12 +366,15 @@ class ActivityHandler:
             for event in planned
             if (ledger := snapshot.events.get(event.key)) is not None and ledger.minted_id is not None
         }
-        held: Mapping[str, HeldEvent] = self._reader.events(ids) if ids else {}
+        self_id = None if world.self_runner is None else world.self_runner.runner_id
+        held: Mapping[str, HeldEvent] = self._reader.events(ids, self_id) if ids else {}
         result: list[tuple[Intention, list[Difference]]] = []
         for event in planned:
             ledger = snapshot.events.get(event.key)
             found = held.get(ledger.minted_id) if ledger is not None and ledger.minted_id is not None else None
             context: dict[str, object] = {"record": event}
+            if event.runner == SELF:
+                context["self"] = world.self_runner
             if ledger is not None and found is not None:
                 context["id"] = ledger.minted_id
                 if ledger.state == "pending":
@@ -417,6 +405,13 @@ class ActivityHandler:
             if ledger.minted_id not in snapshot.held:
                 lost = f"chunk {chunk} is recorded as {ledger.minted_id} but the store lost it"
                 raise ApplicationRefusal(f"{event.where('chunk')}: {lost}")
+        if runner == SELF:
+            if not snapshot.known:
+                raise ApplicationRefusal(
+                    f"{event.where('runner')}: a tenant this apply would create holds no runner for self to name"
+                )
+            if world.self_runner is None:
+                raise ApplicationRefusal(f"{event.where('runner')}: {world.self_refusal}")
         if runner is not None and world.runner(runner) is None and snapshot.known:
             raise ApplicationRefusal(f"{event.where('runner')}: unresolved runner reference {runner}")
 
@@ -996,6 +991,12 @@ def _held_id(item: _Resolved, snapshot: ActivitySnapshot) -> str | None:
         return ledger.minted_id
     hub = next((ref for ref in item.work if ref.kind == "hub_item"), None)
     return None if hub is None else snapshot.hub_item_chunks.get(hub.key)
+
+
+def _events_name_self(documents: Sequence[Document]) -> bool:
+    return any(
+        event.runner == SELF for document in documents for event in cast(ActivityFixture, document.fixture).events
+    )
 
 
 def _references(entries: Sequence[_Entry], documents: Sequence[Document], events: frozenset[str]) -> References:

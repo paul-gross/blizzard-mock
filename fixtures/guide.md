@@ -218,9 +218,9 @@ pointers and hub-node assets the hub's polling or the apply adds are left out of
 
 A chunk's `usage` is written as one `usage_facts` row per entry, with the epoch and runner of the visit it sits at. A
 written-out row belongs to the chunk's last visit at its `node` and is dated when that visit began; a row with
-`cost_usd: null` and no `estimated_cost_usd` reads cost-partial. Generated usage, one row per `every` across `for`,
-sits at the last runner node the chunk visited, its `node` whenever that is a runner node, and ends at the apply instant. Usage never moves a chunk's mint
-instant.
+`cost_usd: null` and no `estimated_cost_usd` reads cost-partial. Generated usage, one row per `every` across `for`, sits
+at the last runner node the chunk visited, its `node` whenever that is a runner node, and ends at the apply instant.
+Usage never moves a chunk's mint instant.
 
 An event is keyed by its `key`, else `<fixture name>#<n>` by its position, and a generated one
 `<fixture name>#generated-<n>`, each taking the apply's prefix; declare a `key` on an event that must keep its row
@@ -238,15 +238,14 @@ usage on a chunk with no runner visit, an invalid, zero or negative `every`, or 
 `runner`, a `chunk` an earlier apply recorded that the store has lost, an invalid or out-of-range `at`, or an invalid,
 negative or out-of-range `over`.
 
-A held chunk's usage is compared only when declared, row by row in write order on every field but time: a different
-row count is one `usage` difference, a written-out row differs as `usage.<n>.<field>`, and generated usage differs as
-one `usage` difference however many rows do. A held event is compared on `kind`, on `chunk`, `runner` and `message`
-where declared, and on `at` when absolute; a generated one on `kind` and `message`, so another `--seed` against
-events the env already holds is unreconciled. An event naming a chunk the apply leaves unwritten is left unwritten too,
-unreconciled on `chunk`; one naming a chunk the env holds names that chunk, whether or not an apply recorded it. A
-retry adopts an event its pending ledger row reserved, writes one the store lacks under the same id, and writes again, under a new id, one whose row is gone.
-
-Not yet applied, refused with exit 2 naming the field: an event's `runner: self`.
+A held chunk's usage is compared only when declared, row by row in write order on every field but time: a different row
+count is one `usage` difference, a written-out row differs as `usage.<n>.<field>`, and generated usage differs as one
+`usage` difference however many rows do. A held event is compared on `kind`, on `chunk`, `runner` and `message` where
+declared, and on `at` when absolute; a generated one on `kind` and `message`, so another `--seed` against events the env
+already holds is unreconciled. An event naming a chunk the apply leaves unwritten is left unwritten too, unreconciled on
+`chunk`; one naming a chunk the env holds names that chunk, whether or not an apply recorded it. A retry adopts an event
+its pending ledger row reserved, writes one the store lacks under the same id, and writes again, under a new id, one
+whose row is gone.
 
 The env's own runner claims an applied `ready` chunk unless the chunk is `paused`, sits in a tenant that runner does not
 serve, or the apply names `self`. Otherwise apply activity into a separate `--tenant` to keep chunks as declared.
@@ -262,9 +261,14 @@ does not serve the chunk's project; when it binds that project no workspace; whe
 having left its runner lease; and, for a `transcript`, when `transcripts_root` is blank or outside
 `$BLIZZARD_MOCK_SCRATCH_ROOT/<env>/`. `takeover.by` must resolve to a person.
 
-An apply that names `self` and has something to write first engages the runner's local pause, before any other write,
-and queues the report that tells the hub. The pause stays engaged. Lifting it lets the runner act on the mirrored chunks
-and claim the ready ones; a mirrored chunk's working directory does not exist, so a spawn for it fails.
+An event's `runner: self` is written under the runner's id and read back as `self`. It is refused at the event's line
+when the env has no readable host file, runner id or runner store, or when the runner has not registered with the target
+tenant (a tenant the apply would create included).
+
+An apply that names `self`, on a chunk or an event, and has something to write first engages the runner's local pause,
+before any other write, and queues the report that tells the hub. The pause stays engaged. Lifting it lets the runner
+act on the mirrored chunks and claim the ready ones; a mirrored chunk's working directory does not exist, so a spawn for
+it fails.
 
 After the hub rows, each `self` chunk with a visit at a runner node is mirrored into the runner store as one lease at
 its newest such visit, with a session id and an env binding on an environment no workspace declares:

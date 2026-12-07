@@ -263,9 +263,6 @@ def test_a_fixture_with_events_and_no_chunks_reads_no_graph() -> None:
             id="chunk",
         ),
         pytest.param(
-            "  - {kind: flow-landed, at: now, runner: self}\n", "", "self", "runner self is not yet applied", id="self"
-        ),
-        pytest.param(
             "  - {kind: flow-landed, at: now, runner: ghost}\n",
             "",
             "ghost",

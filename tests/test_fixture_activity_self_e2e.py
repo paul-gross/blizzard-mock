@@ -18,6 +18,7 @@ from tests.support.fixture_apply_environment import (
     persistence_failure_driver,
     provisioned_target,
 )
+from tests.test_fixture_activity_e2e import fixture_events
 from tests.test_fixture_apply_e2e import MOCK, command, get, observed_apply, person, report
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
@@ -83,6 +84,8 @@ chunks:
     history: [{{node: build, at: -5h}}, {{node: signoff, at: -4h}}, {{node: deliver, at: -3h, choice: conflict}}]
     bounces: [{{cause: conflict, at: -2h50m}}]
     questions: [{{text: 'Rebase or merge?', options: [rebase, merge], at: -5m}}]
+events:
+  - {{kind: worker-lost, at: -1h, chunk: rn, runner: self, message: Lost its worker.}}
 """
 
 EXPECTED = {
@@ -197,6 +200,7 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
     tick(runner_url)
     applied = report(command(target, "apply", directory))
     assert applied["created"]["chunk"] == 9 and applied["unreconciled"] == []
+    assert applied["created"]["event"] == 1
     before = (
         runner_store(target, "SELECT lease_id, reason FROM lease_closures"),
         runner_store(target, "SELECT chunk_id, environment_id FROM binding_releases"),
@@ -211,6 +215,8 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
     [runner] = get(target, "/api/runners")["runners"]
     assert runner["locally_paused"] is True, runner
     ids = chunk_ids(target)
+    [lost] = fixture_events(target, "")
+    assert (lost["chunk_id"], lost["runner_id"]) == (ids["toy-api#4"], runner_url.rsplit("/", 1)[1])
     claimed = {row[0] for row in runner_store(target, "SELECT chunk_id FROM leases")}
     assert ids["toy-api#1"] not in claimed and len(claimed) == 8
     assert ids["toy-api#20"] not in {chunk for chunk, _ in before[1]}

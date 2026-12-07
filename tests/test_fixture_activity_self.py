@@ -37,6 +37,7 @@ from blizzard_mock.mock_data.domain.fixture.activity.self_runner import (
     session_content,
     session_id_of,
 )
+from blizzard_mock.mock_data.domain.fixture.activity.usage_events import HeldEvent
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -349,6 +350,50 @@ def test_the_brake_is_owed_only_by_an_apply_naming_self_with_something_to_write(
     context = {**plan(chunks(RUNNING)).intentions[0].context, "mirror": None}
     held = Intention("chunk", "c1", "unchanged", context=context)
     assert not needs_brake([held])
+
+
+EVENT = "{kind: worker-lost, at: -1h, runner: self}"
+
+
+def self_events(*lines: str) -> str:
+    return fixture("", "events:\n" + "".join(f"  - {line}\n" for line in lines))
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"known": False, "self_facts": None}, "a tenant this apply would create"),
+        ({"self_facts": SelfFacts(unavailable="self names no runner: [[runner]] has no id")}, "has no id"),
+        ({"self_facts": replace(FACTS, registration=None)}, "not a runner of this tenant"),
+        ({"self_facts": replace(FACTS, registration=replace(REGISTRATION, registered=False))}, "has not registered"),
+    ],
+)
+def test_an_events_self_is_refused_at_its_line_as_a_chunks_is(changes: dict[str, Any], match: str) -> None:
+    text = fixture("", "events:\n  - kind: worker-lost\n    at: -1h\n    runner: self\n")
+    with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:{line_of(text, 'runner: self')}: .*{match}"):
+        plan(text, **changes)
+
+
+def test_an_events_self_is_written_under_the_runners_id_and_owes_the_brake() -> None:
+    reader = Reader(self_world())
+    planned = plan(self_events(EVENT, "{kind: worker-lost, at: -1h, runner: box}"), reader)
+    identities = {
+        ("runner", "box"): "rn_box",
+        **{("event", item.key): f"evt_{item.key}" for item in planned.intentions},
+    }
+    hub = ActivityRecords().compose(planned.intentions, {}, inputs(identities=identities))
+    assert [row.values["runner_id"] for row in hub.rows if row.table == "event_log"] == [RUNNER, "rn_box"]
+    assert needs_brake(planned.intentions) and reader.validated
+    assert not needs_brake(plan(self_events("{kind: worker-lost, at: -1h, runner: box}")).intentions)
+
+
+def test_a_held_event_naming_the_runners_id_reads_back_as_self_and_is_left_alone() -> None:
+    entry = LedgerEntry("t", "event", "a#1", "hub", "evt_1", None, "done", CREATED)
+    reader = Reader(self_world(events={"a#1": entry}))
+    reader.held_events = {"evt_1": HeldEvent("worker-lost", "Worker lost.", NOW, runner="self")}
+    planned = plan(self_events(EVENT), reader)
+    assert [item.action for item in planned.intentions] == ["unchanged"]
+    assert reader.events_self_id == RUNNER and not needs_brake(planned.intentions)
 
 
 def held_chunk(**changes: Any) -> HeldChunk:

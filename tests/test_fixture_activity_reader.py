@@ -309,8 +309,8 @@ generate: {count: 3, over: 1d, severities: {info: 0.5, warning: 0.5}}
 
 
 class _HeldEvents(_Held):
-    def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
-        return self.adapter.events(event_ids)
+    def events(self, event_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldEvent]:
+        return self.adapter.events(event_ids, self_id)
 
 
 @pytest.mark.needs_blizzard
@@ -356,12 +356,14 @@ def test_usage_and_events_read_back_as_declared_with_one_event_read_per_table(tm
     snapshot = adapter.snapshot(frozenset(), References(chunks=frozenset("ab"), events=frozenset(events)))
     assert set(snapshot.events) == set(events)
     with SQLObserver(engine) as observed:
-        held = adapter.events({f"evt_{index}" for index in range(len(events))})
+        held = adapter.events({f"evt_{index}" for index in range(len(events))}, None)
     assert len(observed.statements) == 2
     assert {(found.kind, found.chunk, found.runner) for found in held.values()} >= {
         ("worker-lost", "a", "box"),
         ("trace-export-failed", None, None),
     }
+    as_self = adapter.events({f"evt_{index}" for index in range(len(events))}, "rn_box")
+    assert ("worker-lost", "a", "self") in {(found.kind, found.chunk, found.runner) for found in as_self.values()}
     world = _world(chunks=snapshot.chunks, held=frozenset({"ch_a", "ch_b"}), events=snapshot.events)
     result = plan(USAGE_EVENTS, _HeldEvents(world, adapter))
     assert result.differences == ()
