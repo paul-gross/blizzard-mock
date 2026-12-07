@@ -332,6 +332,10 @@ class ActivityHandler:
             for chunk_id, state in self._held(resolved, world).items()
         }
         mirrors = self._mirrors(resolved, snapshot)
+        events = event_rules.expand(documents, snapshot.instant, seed=self._seed, prefix=prefix)
+        # Every ``self`` is refused at its line first: the store check of an env with no runner can name none.
+        for event in events:
+            self._check_event(event, world)
         if any(names_self(item.entry.chunk) for item in resolved) or _events_name_self(documents):
             self._check_runner_store(snapshot)
         intentions: list[Intention] = []
@@ -342,25 +346,21 @@ class ActivityHandler:
             unreconciled.extend(found)
         _hold_dependents(resolved, intentions, unreconciled)
         unwritten = frozenset(item.key for item in intentions if item.context.get("unwritten"))
-        for intention, found in self._events(documents, world, prefix, unwritten, names):
+        for intention, found in self._events(events, world, unwritten, names):
             intentions.append(intention)
             unreconciled.extend(found)
         return ApplicationPlan(tuple(intentions), tuple(unreconciled))
 
     def _events(
         self,
-        documents: Sequence[Document],
+        planned: Sequence[PlannedEvent],
         world: _World,
-        prefix: str,
         unwritten: frozenset[str],
         names: Mapping[str, str],
     ) -> list[tuple[Intention, list[Difference]]]:
         """Each event: created, adopted from a pending ledger row the store holds, else compared with its held row. One
         naming a chunk left unwritten is left unwritten too."""
         snapshot = world.snapshot
-        planned = event_rules.expand(documents, snapshot.instant, seed=self._seed, prefix=prefix)
-        for event in planned:
-            self._check_event(event, world)
         ids = {
             ledger.minted_id
             for event in planned

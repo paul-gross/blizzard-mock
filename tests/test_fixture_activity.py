@@ -16,7 +16,7 @@ from blizzard_mock.mock_data.domain.fixture.activity import (
     References,
 )
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldAnswer, HeldArtifact, HeldChunk, HeldQuestion
-from blizzard_mock.mock_data.domain.fixture.activity.self_runner import HeldMirror
+from blizzard_mock.mock_data.domain.fixture.activity.self_runner import HeldMirror, SelfRunnerUnavailable
 from blizzard_mock.mock_data.domain.fixture.activity.usage_events import HeldEvent
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
@@ -113,6 +113,10 @@ class Reader:
         return self.held_mirrors
 
     def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
+        facts = self.value.self_facts
+        if facts is not None and facts.unavailable is not None:
+            # As the env's reader does: with no runner there is no store to open, and no line to name.
+            raise SelfRunnerUnavailable(facts.unavailable)
         self.validated.append(rows)
 
 
