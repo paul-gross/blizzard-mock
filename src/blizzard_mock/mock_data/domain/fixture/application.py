@@ -6,7 +6,15 @@ from typing import Protocol, cast
 
 from pydantic import BaseModel
 
-from .models import AnyFixture, GardeningFixture, GraphsFixture, ShellFixture
+from .models import (
+    ActivityFixture,
+    AnyFixture,
+    BacklogFixture,
+    GardeningFixture,
+    GraphsFixture,
+    RunnersFixture,
+    ShellFixture,
+)
 from .models.configuration import Routine
 from .ordering import KIND_ORDER
 from .prefix import prefix_fixtures
@@ -97,9 +105,21 @@ class DeclarationView:
                     ("project", fixture.projects, "slug"),
                     ("person", fixture.people, "key"),
                     ("urgency", fixture.urgencies, "slug"),
+                    ("source", fixture.work_sources, "slug"),
+                    ("repository", fixture.repositories, "slug"),
                 ):
                     for item in items:
                         records[(kind, None, getattr(item, field))] = item
+            elif isinstance(fixture, BacklogFixture):
+                for kind, items in (("issue", fixture.issues), ("hub_item", fixture.hub_items)):
+                    for item in items:
+                        records[(kind, None, item.key)] = item
+            elif isinstance(fixture, RunnersFixture):
+                for runner in fixture.runners:
+                    records[("runner", None, runner.key)] = runner
+            elif isinstance(fixture, ActivityFixture):
+                for chunk in fixture.chunks:
+                    records[("chunk", None, chunk.key)] = chunk
             elif isinstance(fixture, GraphsFixture):
                 for graph in fixture.graphs:
                     records[("graph", None, str(graph.definition["name"]))] = graph

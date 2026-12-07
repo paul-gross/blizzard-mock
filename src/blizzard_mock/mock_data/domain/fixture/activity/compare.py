@@ -1,0 +1,205 @@
+"""A held chunk against its declaration: every field the fixture declares, each difference under its field path.
+
+A time the fixture declares relatively is not compared: it was fixed when the chunk was created. ``repositories`` has
+nothing stored to compare with.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from ..application import Difference
+from ..models import Chunk, Done, NeedsHuman, Paused, Question, Stopped, WaitingOnHuman
+from ..time import is_relative, resolve_fixture_instant
+from .held import HeldArtifact, HeldChunk, HeldQuestion, derive_status
+
+
+@dataclass(frozen=True)
+class Declared:
+    """A chunk as its fixture declares it, references resolved.
+
+    ``graph``, ``project`` and ``urgency`` are ``None`` where neither the chunk nor its fixture's defaults name one.
+    ``work`` holds each declared key with its ``(work source slug, ref)``, the ref ``None`` for a hub item, whose ref
+    the hub minted, and ``""``, which nothing holds, for an issue no apply has written or a hub item the hub minted
+    another chunk for.
+    """
+
+    chunk: Chunk
+    graph: str | None
+    project: str | None
+    urgency: str | None
+    work: Sequence[tuple[str, str, str | None]]
+    usernames: Mapping[str, str]
+    contents: Mapping[int, str]
+
+
+class _Found:
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.differences: list[Difference] = []
+
+    def check(self, field: str, env: object, fixture: object) -> None:
+        if env != fixture:
+            self.differences.append(Difference("chunk", self.key, field, env, fixture))
+
+    def time(self, field: str, env: datetime | None, fixture: str) -> None:
+        if not is_relative(fixture) and (env is None or env != resolve_fixture_instant(fixture, env)):
+            self.differences.append(
+                Difference("chunk", self.key, field, None if env is None else env.isoformat(), fixture)
+            )
+
+
+def _work(found: _Found, declared: Declared, held: HeldChunk) -> None:
+    matches = len(declared.work) == len(held.work) and all(
+        any(source == other and (ref is None or ref == number) for other, number in held.work)
+        for _, source, ref in declared.work
+    )
+    if not matches:
+        found.check("work", [f"{source}#{ref}" for source, ref in held.work], [key for key, _, _ in declared.work])
+
+
+def _moves(found: _Found, chunk: Chunk, held: HeldChunk) -> None:
+    if chunk.node is not None:
+        node = held.done_from if isinstance(chunk, Done) and held.terminal else held.node
+        found.check("node", node, chunk.node)
+    if not chunk.history:
+        if "history" in chunk.model_fields_set and len(held.path) > 1:
+            found.check("history", list(held.path), [])
+        return
+    expected = [step.node for step in chunk.history] + ([] if chunk.node is None else [chunk.node])
+    if list(held.path) != expected:
+        found.check("history", list(held.path), expected)
+        return
+    for index, step in enumerate(chunk.history):
+        if step.choice is not None:
+            found.check(f"history.{index}.choice", held.choices[index], step.choice)
+        found.time(f"history.{index}.at", held.entered[index], step.at)
+
+
+def _artifacts(found: _Found, declared: Declared, held: HeldChunk) -> None:
+    """Give each declared artifact a held one of its name, node and content, then report the declarations left over."""
+    chunk = declared.chunk
+    spare = list(held.artifacts)
+    unpaired: list[int] = []
+    for index, artifact in enumerate(chunk.artifacts):
+        wanted = HeldArtifact(artifact.name, artifact.node, declared.contents[index])
+        if wanted in spare:
+            spare.remove(wanted)
+        else:
+            unpaired.append(index)
+    for index in unpaired:
+        artifact = chunk.artifacts[index]
+        named = (artifact.name, artifact.node)
+        other = next((item for item in spare if (item.name, item.node) == named), None)
+        if other is not None:
+            spare.remove(other)
+            found.check(f"artifacts.{index}.content", other.content, declared.contents[index])
+        else:
+            found.check(f"artifacts.{index}", None, f"{artifact.name} at {artifact.node}")
+    if "artifacts" in chunk.model_fields_set and not unpaired and spare:
+        found.check(
+            "artifacts",
+            [f"{item.name} at {item.node}" for item in held.artifacts],
+            [f"{item.name} at {item.node}" for item in chunk.artifacts],
+        )
+
+
+def _question(
+    key: str, index: int, question: Question, other: HeldQuestion, usernames: Mapping[str, str]
+) -> list[Difference]:
+    found = _Found(key)
+    path = f"questions.{index}"
+    found.check(f"{path}.options", list(other.options), list(question.options))
+    found.time(f"{path}.at", other.at, question.at)
+    answer = question.answer
+    if answer is None or other.answer is None:
+        found.check(
+            f"{path}.answer",
+            None if other.answer is None else other.answer.text,
+            None if answer is None else answer.text,
+        )
+        return found.differences
+    found.check(f"{path}.answer.text", other.answer.text, answer.text)
+    found.check(f"{path}.answer.by", other.answer.by, usernames[answer.by])
+    found.time(f"{path}.answer.at", other.answer.at, answer.at)
+    return found.differences
+
+
+def _questions(found: _Found, chunk: WaitingOnHuman, declared: Declared, held: HeldChunk) -> None:
+    """Pair each declared question with a held one of its text, so questions sharing a text match in any order."""
+    if len(held.questions) != len(chunk.questions):
+        found.check("questions", len(held.questions), len(chunk.questions))
+        return
+
+    def compare(index: int, other: int) -> list[Difference]:
+        return _question(found.key, index, chunk.questions[index], held.questions[other], declared.usernames)
+
+    texts = [[j for j, other in enumerate(held.questions) if other.text == q.text] for q in chunk.questions]
+    exact = [[j for j in candidates if not compare(i, j)] for i, candidates in enumerate(texts)]
+    paired: dict[int, int] = {}
+
+    def pair(index: int, seen: set[int]) -> bool:
+        for other in exact[index]:
+            if other not in seen:
+                seen.add(other)
+                if other not in paired or pair(paired[other], seen):
+                    paired[other] = index
+                    return True
+        return False
+
+    unpaired = [index for index in range(len(chunk.questions)) if not pair(index, set())]
+    spare = [j for j in range(len(held.questions)) if j not in paired]
+    for index in unpaired:
+        other = next((j for j in spare if j in texts[index]), None)
+        if other is None:
+            found.check(f"questions.{index}.text", None, chunk.questions[index].text)
+            continue
+        spare.remove(other)
+        found.differences.extend(compare(index, other))
+
+
+def _status_facts(found: _Found, declared: Declared, held: HeldChunk) -> None:
+    chunk = declared.chunk
+    if isinstance(chunk, Paused) and held.pause is not None:
+        found.check("paused.by", held.pause[0], declared.usernames[chunk.paused.by])
+        found.time("paused.at", held.pause[1], chunk.paused.at)
+    elif isinstance(chunk, Stopped) and held.stop is not None:
+        found.check("stopped.by", held.stop[0], declared.usernames[chunk.stopped.by])
+        found.time("stopped.at", held.stop[1], chunk.stopped.at)
+    elif isinstance(chunk, NeedsHuman) and held.escalation is not None:
+        cause, detail, at = held.escalation
+        found.check("escalation.cause", cause, chunk.escalation.cause)
+        if chunk.escalation.detail is not None:
+            found.check("escalation.detail", detail, chunk.escalation.detail)
+        found.time("escalation.at", at, chunk.escalation.at)
+    elif isinstance(chunk, WaitingOnHuman):
+        if chunk.decision is None:
+            _questions(found, chunk, declared, held)
+        elif not held.decided:
+            found.check("decision", None, "a decision")
+        else:
+            found.check("decision.imposed_by", held.imposer, chunk.decision.imposed_by)
+
+
+def differences(declared: Declared, held: HeldChunk) -> list[Difference]:
+    chunk = declared.chunk
+    found = _Found(chunk.key)
+    status = derive_status(held)
+    found.check("status", status, chunk.status)
+    for field, env, fixture in (
+        ("graph", held.graph, declared.graph),
+        ("project", held.project, declared.project),
+        ("urgency", held.urgency, declared.urgency),
+    ):
+        if fixture is not None:
+            found.check(field, env, fixture)
+    _moves(found, chunk, held)
+    if chunk.runner is not None:
+        found.check("runner", held.runner, chunk.runner)
+    _work(found, declared, held)
+    if "after" in chunk.model_fields_set:
+        found.check("after", sorted(held.after), sorted(chunk.after))
+    _artifacts(found, declared, held)
+    if status == chunk.status:
+        _status_facts(found, declared, held)
+    return found.differences

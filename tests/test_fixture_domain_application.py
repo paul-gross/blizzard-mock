@@ -54,6 +54,34 @@ def test_shared_declarations_override_held_and_remain_project_scoped():
     assert view.resolve("project", "alpha", {}) is not None
 
 
+def test_declarations_index_sources_repositories_issues_hub_items_runners_and_chunks():
+    view = DeclarationView.of(
+        [
+            doc(
+                "fixture: 1\nkind: shell\nname: s\n"
+                "work_sources: [{slug: gh, provider: github, locator: o/r, forge: f}]\n"
+                "repositories: [{slug: r, forge: f, owner: o, repo: r, base_branch: main, credential: c}]\n"
+            ),
+            doc(
+                "fixture: 1\nkind: backlog\nname: b\n"
+                "issues: [{key: i, repo: r, title: T, body: B, author: a}]\n"
+                "hub_items: [{key: h, project: p, source: hub, title: T, body: B}]\n"
+            ),
+            doc("fixture: 1\nkind: runners\nname: r\nrunners: [{key: rn, name: R, presence: online}]\n"),
+            doc("fixture: 1\nkind: activity\nname: a\nchunks: [{key: c, work: [i], status: ready}]\n"),
+        ]
+    )
+    for kind, key in (
+        ("source", "gh"),
+        ("repository", "r"),
+        ("issue", "i"),
+        ("hub_item", "h"),
+        ("runner", "rn"),
+        ("chunk", "c"),
+    ):
+        assert view.resolve(kind, key, {}) is not None, kind
+
+
 def test_unscoped_resolution_refuses_cross_project_ambiguity():
     view = DeclarationView.of([doc("fixture: 1\nkind: gardening\nname: x\nscopes: [{slug: s, project: alpha}]\n")])
     held: dict[tuple[str, str | None, str], object] = {("scope", "alpha", "s"): "held"}

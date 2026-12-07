@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import httpx2 as httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from ..domain.fixture.graph_structure import GraphEdge, GraphNode, GraphStructure
 from ..domain.fixture.tenant import TenantRecord
 
 
@@ -188,6 +189,68 @@ def read_graphs(
             return result
         except ValidationError:
             raise HubRefusal("invalid hub graph inventory") from None
+
+
+def _text(row: Mapping[str, object], field: str) -> str:
+    value = row.get(field)
+    if not isinstance(value, str) or not value:
+        raise HubRefusal("invalid hub graph detail")
+    return value
+
+
+def _node(row: Mapping[str, object]) -> GraphNode:
+    choices = row.get("choices", [])
+    if not isinstance(choices, list):
+        raise HubRefusal("invalid hub graph detail")
+    return GraphNode(
+        _text(row, "node_id"),
+        _text(row, "name"),
+        _text(row, "executor"),
+        _text(row, "judged_by"),
+        tuple(
+            (_text(choice, "name"), _text(choice, "choice_id"))
+            for choice in TypeAdapter(list[dict[str, object]]).validate_python(choices)
+        ),
+    )
+
+
+def read_graph_structures(
+    base_url: str, tenant_id: str, names: Collection[str], *, transport: httpx.BaseTransport | None = None
+) -> dict[str, GraphStructure]:
+    """Read the structure of the effective graph of each of ``names`` the tenant holds; a name it lacks is absent."""
+    headers = {"X-Blizzard-Tenant": tenant_id}
+    result: dict[str, GraphStructure] = {}
+    with _client(base_url, transport) as client:
+        try:
+            rows = TypeAdapter(list[dict[str, object]]).validate_python(_get(client, "/api/graphs", headers=headers))
+            for row in rows:
+                name = row.get("name")
+                if row.get("effective") is not True or name not in names:
+                    continue
+                graph_id = _text(row, "graph_id")
+                detail = TypeAdapter(dict[str, object]).validate_python(
+                    _get(client, f"/api/graphs/{graph_id}", headers=headers)
+                )
+                nodes = TypeAdapter(list[dict[str, object]]).validate_python(detail.get("nodes", []))
+                edges = TypeAdapter(list[dict[str, object]]).validate_python(detail.get("edges", []))
+                result[str(name)] = GraphStructure(
+                    graph_id,
+                    str(name),
+                    _text(detail, "entry_node_id"),
+                    tuple(_node(node) for node in nodes),
+                    tuple(
+                        GraphEdge(
+                            _text(edge, "from_node_id"),
+                            _text(edge, "choice_id"),
+                            _text(edge, "to_node_name"),
+                            str(edge.get("target_kind", "node")),
+                        )
+                        for edge in edges
+                    ),
+                )
+        except ValidationError:
+            raise HubRefusal("invalid hub graph inventory") from None
+    return result
 
 
 class _SettingRow(BaseModel):

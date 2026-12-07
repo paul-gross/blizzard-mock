@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from .application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
 from .models import Brake, Host, Person, Runner, RunnersFixture, UsageMiss, UsageSample
 from .persistence import LedgerEntry
-from .time import parse_duration, resolve_fixture_instant
+from .time import is_relative, parse_duration, resolve_fixture_instant
 
 #: The ``last_seen`` an offline host or runner takes when it declares none.
 DEFAULT_OFFLINE_LAST_SEEN = "-8h"
@@ -49,10 +49,6 @@ class RunnersSnapshot:
 
 class RunnersReader(Protocol):
     def snapshot(self) -> RunnersSnapshot: ...
-
-
-def is_relative(value: str) -> bool:
-    return value == "now" or value.startswith(("+", "-"))
 
 
 def stored_instant(value: object) -> datetime | None:

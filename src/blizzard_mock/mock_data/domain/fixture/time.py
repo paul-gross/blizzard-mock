@@ -24,6 +24,11 @@ def parse_duration(value: str) -> timedelta:
     return timedelta(seconds=seconds)
 
 
+def is_relative(value: str) -> bool:
+    """Whether a fixture time is read against the instant of the apply, so a held record fixed it when created."""
+    return value == "now" or value.startswith(("+", "-"))
+
+
 def resolve_time(value: str, instant: datetime) -> datetime:
     """Resolve now, signed relative expressions, or an ISO 8601 instant."""
     if value == "now":

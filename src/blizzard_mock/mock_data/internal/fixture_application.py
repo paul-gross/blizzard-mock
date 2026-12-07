@@ -7,7 +7,7 @@ import re
 import secrets
 import sqlite3
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from blizzard_mock.clock import SystemClock
 
 from ..domain.facts import FactRow
+from ..domain.fixture.activity import ActivityHandler, ActivityRecords, WorkRef, hub_item_chunks, issue_ids
 from ..domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -41,6 +42,7 @@ from ..domain.fixture.backlog import (
 from ..domain.fixture.codebase import CodebaseHandler, HistoryForge
 from ..domain.fixture.garden_records import GardenRecords
 from ..domain.fixture.gardening import GardeningHandler, GardeningSnapshot
+from ..domain.fixture.graph_structure import GraphStructure
 from ..domain.fixture.graphs import GraphHandler
 from ..domain.fixture.models import ShellFixture
 from ..domain.fixture.persistence import (
@@ -60,6 +62,7 @@ from ..domain.fixture.tenant import TenantRecord, TenantSelection, absent_tenant
 from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
+from .fixture_activity import StoreActivityReader
 from .fixture_backlog_writer import Record, write_forge_items, write_hub_items
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
@@ -72,6 +75,7 @@ from .fixture_hub import (
     create_tenant,
     list_open_tenants,
     post_hub_item,
+    read_graph_structures,
     read_graphs,
     read_hub,
     read_hub_ids,
@@ -86,7 +90,12 @@ from .fixture_persistence import write_fixture_batch
 from .fixture_runners import StoreRunnersReader
 from .reflected_store import ReflectedStore, create_seed_engine
 
-_STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (ShellRecords(), GardenRecords(), RunnersRecords())
+_STORE_CONTRIBUTORS: tuple[StoreContributor, ...] = (
+    ShellRecords(),
+    GardenRecords(),
+    RunnersRecords(),
+    ActivityRecords(),
+)
 _STORE_KINDS = frozenset(kind for contributor in _STORE_CONTRIBUTORS for kind in contributor.kinds)
 
 
@@ -150,6 +159,11 @@ class _ReadStore:
     def query_tables(self, columns: Mapping[str, set[str]]) -> dict[str, list[Mapping[str, object]]]:
         return self._store.query_tables(columns)
 
+    def query_keyed(
+        self, table: str, column: str, keys: Collection[str], required: set[str]
+    ) -> list[Mapping[str, object]]:
+        return self._store.query_keyed(table, column, keys, required)
+
     def query_latest_memberships(self) -> list[Mapping[str, object]]:
         return self._store.query_latest_memberships()
 
@@ -205,6 +219,7 @@ class ReadCollaborators:
     open_store: Callable[[FixtureEnvironment, str], ReadStoreAccess] = _open_read_store
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
     read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
+    read_graph_structures: Callable[[str, str, frozenset[str]], dict[str, GraphStructure]] = read_graph_structures
 
 
 @dataclass(frozen=True)
@@ -228,6 +243,7 @@ class Collaborators:
     post_hub_item: Callable[[str, str, str, Mapping[str, object]], MintedHubItem] = post_hub_item
     read_graphs: Callable[[str, str, frozenset[str]], dict[str, str]] = read_graphs
     read_offline_cutoff: Callable[[str], int] = read_offline_cutoff
+    read_graph_structures: Callable[[str, str, frozenset[str]], dict[str, GraphStructure]] = read_graph_structures
 
 
 def _collaborators() -> Collaborators:
@@ -264,6 +280,7 @@ def _reads(collaborators: Collaborators) -> ReadCollaborators:
         collaborators.open_store,
         collaborators.read_graphs,
         collaborators.read_offline_cutoff,
+        collaborators.read_graph_structures,
     )
 
 
@@ -341,6 +358,12 @@ class _Reader:
             return {}
         return self.collaborators.read_graphs(self.environment.hub_url, self.tenant_id, names)
 
+    def graph_structures(self, names: frozenset[str]) -> Mapping[str, GraphStructure]:
+        """The structure of each named effective graph the tenant holds; none for an absent tenant."""
+        if self.tenant_id is None:
+            return {}
+        return self.collaborators.read_graph_structures(self.environment.hub_url, self.tenant_id, names)
+
     def project_ids(self) -> dict[str, str]:
         """The tenant's project ids by slug, also kept for the store write's references."""
         assert self.tenant_id is not None
@@ -359,6 +382,29 @@ class _Reader:
             store=self.open_store,
             projects=self.project_ids,
             cutoff=self.offline_cutoff,
+        )
+
+    def activity(self) -> StoreActivityReader:
+        def config() -> Mapping[str, object]:
+            return self.read_hub().config
+
+        def forge() -> ReadForge:
+            return self.collaborators.forge(self.environment, self.environment.forge_url)
+
+        def source_ids() -> Mapping[str, str]:
+            assert self.tenant_id is not None
+            found = self.collaborators.read_hub_ids(self.environment.hub_url, self.tenant_id, {"source"})
+            return {key: value for (kind, key), value in found.items() if kind == "source"}
+
+        return StoreActivityReader(
+            instant=self.instant,
+            tenant=lambda: self.tenant_id,
+            ledger=lambda: self.ledger,
+            store=self.open_store,
+            config=config,
+            graphs=self.graph_structures,
+            sources=source_ids,
+            forge=forge,
         )
 
     def snapshot(self, keys: frozenset[tuple[str, str]]) -> ShellSnapshot:
@@ -745,6 +791,7 @@ def _handlers(
     handlers: dict[str, KindHandler] = {
         "shell": ShellHandler(reader),
         "runners": RunnersHandler(reader.runners()),
+        "activity": ActivityHandler(reader.activity(), seed),
         "graphs": GraphHandler(reader, inventory_unknown=reader.tenant_id is None),
         "backlog": BacklogHandler(_BacklogReader(reader, documents, prefix)),
         "gardening": GardeningHandler(_GardenReader(reader), seed, graph_inventory_unknown=reader.tenant_id is None),
@@ -995,16 +1042,88 @@ def apply_fixtures(
             prepared.store.close()
 
 
+def _instant(value: object) -> datetime:
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _store_inputs(
+    base: StoreInputs,
+    loaded: _Loaded,
+    tenant: str,
+    intentions: Sequence[Intention],
+    written: Mapping[tuple[str, str], str],
+    collaborators: Collaborators,
+) -> StoreInputs:
+    """``base`` with what the write phase learned for the chunks the plan writes: issue ids, hub items' chunks, graph
+    structures, and the project and source-link instants a mint instant is held against; each read after
+    ``config apply``."""
+    held = loaded.ledger.values()
+    issues = {key: ledger_id for key, ledger_id in issue_ids(held).items() if "#" in ledger_id}
+    chunks = hub_item_chunks(held, tenant)
+    for (kind, key), minted_id in written.items():
+        (issues if kind == "issue" else chunks)[key] = minted_id
+    writing = [item for item in intentions if item.kind == "chunk" and "graph" in item.context]
+    names = frozenset(str(item.context["graph"]) for item in writing)
+    work = {ref.key for item in writing for ref in cast(Sequence[WorkRef], item.context["work"])}
+    graphs = collaborators.read_graph_structures(loaded.environment.hub_url, tenant, names) if names else {}
+    project_ids = {identity for (kind, _), identity in base.hub_ids.items() if kind == "project"}
+    created: dict[str, datetime] = {}
+    links: dict[tuple[str, str], datetime] = {}
+    hub_refs: dict[str, str] = {}
+    if names and project_ids:
+        access = collaborators.open_store(loaded.environment, tenant)
+        try:
+            items = {chunk: key for key, chunk in chunks.items() if key in work}
+            for row in access.reader.query_keyed(
+                "chunk_work_refs", "chunk_id", set(items), {"chunk_id", "source", "ref"}
+            ):
+                if row["source"] == "hub":
+                    hub_refs[items[str(row["chunk_id"])]] = str(row["ref"])
+            for row in access.reader.query_keyed("projects", "project_id", project_ids, {"created_at"}):
+                created[str(row["project_id"])] = _instant(row["created_at"])
+            for row in access.reader.query_keyed(
+                "project_source_link_facts", "project_id", project_ids, {"work_source_id", "linked", "set_at"}
+            ):
+                key = (str(row["project_id"]), str(row["work_source_id"]))
+                at = _instant(row["set_at"])
+                if row["linked"] and (key not in links or at < links[key]):
+                    links[key] = at
+        finally:
+            access.close()
+    if names:
+        ids = collaborators.read_hub_ids(loaded.environment.hub_url, tenant, {"project", "source", "urgency"})
+        base = replace(base, hub_ids={**base.hub_ids, **ids})
+    return replace(
+        base,
+        issue_ids=issues,
+        hub_item_chunks=chunks,
+        hub_item_refs=hub_refs,
+        graphs=graphs,
+        project_created=created,
+        source_links=links,
+    )
+
+
 def _write(
     prepared: _Prepared,
     loaded: _Loaded,
     tenant: str,
     instant: datetime,
-    record: Record,
+    write_record: Record,
     migrate: Callable[[], None],
     collaborators: Collaborators,
 ) -> None:
     environment, plan = loaded.environment, prepared.plan
+    written: dict[tuple[str, str], str] = {}
+
+    def record(
+        tenant_id: str, kind: str, key: str, store: str = "hub", *, minted_id: str | None, after_ref: int | None = None
+    ) -> None:
+        write_record(tenant_id, kind, key, store, minted_id=minted_id, after_ref=after_ref)
+        if minted_id is not None and kind in {"issue", "hub_item"}:
+            written[(kind, key)] = minted_id
+
     sections = {
         "forge": "forges",
         "credential": "credentials",
@@ -1213,7 +1332,14 @@ def _write(
         _STORE_CONTRIBUTORS,
         intentions,
         loaded.ledger,
-        StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
+        _store_inputs(
+            StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
+            loaded,
+            tenant,
+            plan.intentions,
+            written,
+            collaborators,
+        ),
     )
     if batch.entries:
         assert prepared.writer is not None

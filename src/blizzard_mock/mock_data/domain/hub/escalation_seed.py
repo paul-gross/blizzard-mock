@@ -43,12 +43,15 @@ def compose_escalation(
     takeover_command: str | None = None,
     wrapped_takeover_command: str | None = None,
     decision_id: str | None = None,
+    reason: str | None = None,
+    detail: str | None = None,
 ) -> FactRow:
     """One ``escalations`` row.
 
     ``takeover_command``/``wrapped_takeover_command`` explicit override the
     ``cause`` defaults; raises :class:`EscalationCompositionError` for an
-    unknown ``cause`` or a bad wrapped/raw pairing."""
+    unknown ``cause`` or a bad wrapped/raw pairing. ``reason`` is the hub's escalation cause name and ``detail`` its
+    detail; both are written only when ``reason`` is given."""
     if cause not in CAUSES:
         raise EscalationCompositionError(f"unknown cause {cause!r} — one of {CAUSES}")
     if takeover_command is None:
@@ -69,5 +72,6 @@ def compose_escalation(
             "wrapped_takeover_command": wrapped_takeover_command,
             "decision_id": decision_id,
             "recorded_at": recorded_at,
+            **({} if reason is None else {"cause": reason, "detail": detail}),
         },
     )

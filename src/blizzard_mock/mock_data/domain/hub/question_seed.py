@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from random import Random
 
 from blizzard_mock.clock import Clock
@@ -44,11 +44,14 @@ def compose_question(
     answer: str | None = None,
     answered_by: str | None = None,
     delivered: bool = False,
+    answered_at: datetime | None = None,
+    project_id: str | None = None,
 ) -> QuestionSeed:
     """Compose one question, optionally already answered and/or delivered.
 
     ``answer``/``answered_by`` must both be given or both omitted;
-    ``delivered=True`` requires an answer already given.
+    ``delivered=True`` requires an answer already given. ``answered_at`` dates the answer (a second after the
+    question by default); ``project_id`` is written only when given, for a store whose composer names the project.
     """
     if (answer is None) != (answered_by is None):
         raise QuestionCompositionError("--answer and --answered-by must be supplied together, or neither")
@@ -70,6 +73,7 @@ def compose_question(
                 "question": question,
                 "options": json.dumps(list(options)),
                 "asked_at": now,
+                **({} if project_id is None else {"project_id": project_id}),
             },
         )
     ]
@@ -81,7 +85,7 @@ def compose_question(
                     "question_id": minted_question_id,
                     "answer": answer,
                     "answered_by": answered_by,
-                    "answered_at": now + timedelta(seconds=1),
+                    "answered_at": answered_at if answered_at is not None else now + timedelta(seconds=1),
                 },
             )
         )

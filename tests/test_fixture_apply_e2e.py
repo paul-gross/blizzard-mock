@@ -53,7 +53,9 @@ def command(
     )
 
 
-def observed_apply(target: FixtureApplyEnvironment, document: Path, writes: Path) -> subprocess.CompletedProcess[str]:
+def observed_apply(
+    target: FixtureApplyEnvironment, document: Path, writes: Path, *options: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             str(MOCK / ".venv/bin/python"),
@@ -66,6 +68,7 @@ def observed_apply(target: FixtureApplyEnvironment, document: Path, writes: Path
             "work",
             "--report",
             "json",
+            *options,
         ],
         cwd=target.layout.workspace,
         env=target.env,

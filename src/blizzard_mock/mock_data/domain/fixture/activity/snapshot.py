@@ -1,0 +1,107 @@
+"""What the env holds that an activity fixture's references and keys resolve against."""
+
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Protocol
+
+from ..graph_structure import GraphStructure
+from ..persistence import LedgerEntry
+from .held import HeldChunk
+
+#: The graph a chunk is minted on when neither it nor its fixture's defaults name one.
+DEFAULT_GRAPH = "default-delivery"
+#: The project and urgency a chunk takes when neither it nor its fixture's defaults name one.
+DEFAULT_PROJECT = "default"
+#: The work source every hub item belongs to.
+HUB_SOURCE = "hub"
+
+
+@dataclass(frozen=True)
+class References:
+    """The keys an apply's activity declarations name: its chunks and their prerequisites, work, runners, and people."""
+
+    chunks: frozenset[str] = frozenset()
+    work: frozenset[str] = frozenset()
+    runners: frozenset[str] = frozenset()
+    people: frozenset[str] = frozenset()
+
+
+def issue_ids(ledger: Iterable[LedgerEntry]) -> dict[str, str]:
+    """The ledger id of each issue an apply has written, by key; the forge's issues belong to no tenant."""
+    return {
+        entry.key: entry.minted_id
+        for entry in ledger
+        if entry.tenant_id == "" and entry.kind == "issue" and entry.store == "forge" and entry.minted_id
+    }
+
+
+def hub_item_chunks(ledger: Iterable[LedgerEntry], tenant: str) -> dict[str, str]:
+    """The chunk the hub minted for each of the tenant's posted hub items, by key."""
+    return {
+        entry.key: entry.minted_id
+        for entry in ledger
+        if entry.tenant_id == tenant
+        and entry.kind == "hub_item"
+        and entry.store == "hub"
+        and entry.state == "done"
+        and entry.minted_id
+    }
+
+
+@dataclass(frozen=True)
+class HeldRunner:
+    """A runner the env holds: the project slugs it serves and the node names it imposes a gate at."""
+
+    projects: frozenset[str]
+    gates: frozenset[str]
+
+
+@dataclass(frozen=True)
+class ActivitySnapshot:
+    """The tenant's records by the slug or key a fixture names them by.
+
+    ``chunks`` holds the tenant's ledger rows of the referenced chunks, and ``held`` the ids among them the store
+    still holds; ``runners`` and ``people`` hold the referenced ones.
+    ``projects`` maps a project slug to the work sources linked to it, ``sources`` a work source slug to its locator,
+    and ``repositories`` a repository slug to its ``owner/repo``. ``issues`` holds the ledger id of each issue an
+    earlier apply wrote, and ``hub_items`` the keys of the hub items it posted. ``known`` is false for a tenant the
+    apply has yet to create, whose graphs and runners are then unknown.
+    """
+
+    instant: datetime
+    known: bool = True
+    chunks: Mapping[str, LedgerEntry] = field(default_factory=dict[str, LedgerEntry])
+    held: frozenset[str] = frozenset()
+    graphs: Mapping[str, GraphStructure] = field(default_factory=dict[str, GraphStructure])
+    projects: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    sources: Mapping[str, str] = field(default_factory=dict[str, str])
+    repositories: Mapping[str, str] = field(default_factory=dict[str, str])
+    urgencies: frozenset[str] = frozenset()
+    default_urgency: str = "standard"
+    runners: Mapping[str, HeldRunner] = field(default_factory=dict[str, HeldRunner])
+    people: Mapping[str, str] = field(default_factory=dict[str, str])
+    issues: Mapping[str, str] = field(default_factory=dict[str, str])
+    hub_items: frozenset[str] = frozenset()
+    #: The chunk the hub minted for each hub item an earlier apply posted, by the item's key.
+    hub_item_chunks: Mapping[str, str] = field(default_factory=dict[str, str])
+
+
+class ActivityReader(Protocol):
+    """The reads an activity plan makes, each only when it has something to ask."""
+
+    def snapshot(self, graphs: frozenset[str], references: References) -> ActivitySnapshot:
+        """The tenant's records the references name, with the structure of each named effective graph."""
+        ...
+
+    def held(self, chunk_ids: Collection[str]) -> Mapping[str, HeldChunk]:
+        """What each of the given chunks the store holds says of itself, one read per fact table and batch."""
+        ...
+
+    def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
+        """The forge's state, ``open`` or ``closed``, of each issue key given with its ledger id; one request."""
+        ...
+
+    def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
+        """The ids of the chunks naming each ``(work source slug, ref)`` given, for the refs some chunk names."""
+        ...
