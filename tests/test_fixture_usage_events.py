@@ -7,6 +7,7 @@ from blizzard_mock.mock_data.domain.fixture.enums import EVENT_LOG_SEVERITY
 from blizzard_mock.mock_data.domain.fixture.fillers.events import EVENT_PHRASES, generate_events
 from blizzard_mock.mock_data.domain.fixture.fillers.usage import generate_usage
 from blizzard_mock.mock_data.domain.fixture.models.filler import EventFiller, UsageFiller
+from blizzard_mock.mock_data.domain.hub.event_seed import HUB_EVENT_KINDS
 
 INSTANT = datetime(2025, 1, 1, tzinfo=UTC)
 
@@ -62,6 +63,19 @@ def test_event_severity_weights_determine_selection() -> None:
         rows = generate_events(filler, INSTANT, key="activity")
         assert len(rows) == 30
         assert {row.severity for row in rows} == {selected}
+
+
+def test_no_generated_event_is_a_hub_level_kind_at_any_severity() -> None:
+    for selected in ("info", "warning", "critical"):
+        filler = EventFiller.model_validate(
+            {
+                "count": 200,
+                "over": "2d",
+                "severities": {severity: float(severity == selected) for severity in ("info", "warning", "critical")},
+            }
+        )
+        kinds = {row.kind for row in generate_events(filler, INSTANT, key="activity")}
+        assert kinds and not kinds & HUB_EVENT_KINDS
 
 
 def test_generated_outputs_are_stable_across_processes() -> None:

@@ -71,6 +71,8 @@ SCHEMA = {
     "route_released": "chunk_id seq",
     "transitions": "chunk_id from_node_id to_node_id choice_name recorded_at epoch",
     "urgencies": "urgency_id slug",
+    "usage_facts": "id chunk_id node_id kind model input_tokens output_tokens cache_read_tokens cache_create_tokens "
+    "cost_usd estimated_cost_usd",
     "users": "id username display_name email created_at",
     "work_item_closures": "chunk_id",
     "work_sources": "work_source_id slug",

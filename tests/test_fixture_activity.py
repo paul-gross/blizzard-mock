@@ -17,6 +17,7 @@ from blizzard_mock.mock_data.domain.fixture.activity import (
 )
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldAnswer, HeldArtifact, HeldChunk, HeldQuestion
 from blizzard_mock.mock_data.domain.fixture.activity.self_runner import HeldMirror
+from blizzard_mock.mock_data.domain.fixture.activity.usage_events import HeldEvent
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -75,6 +76,8 @@ class Reader:
         self.held_mirrors: Mapping[str, HeldMirror] = {}
         self.leases: list[Mapping[str, str]] = []
         self.validated: list[Sequence[FactRow]] = []
+        self.held_events: Mapping[str, HeldEvent] = {}
+        self.asked_events: list[Collection[str]] = []
 
     def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
         return frozenset(repositories) & self.absent
@@ -91,6 +94,10 @@ class Reader:
     def held(self, chunk_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldChunk]:
         self.asked.append(set(chunk_ids))
         return {key: value for key, value in self.chunks.items() if key in chunk_ids}
+
+    def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
+        self.asked_events.append(set(event_ids))
+        return {key: value for key, value in self.held_events.items() if key in event_ids}
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
         self.probed.append(dict(issues))
@@ -179,31 +186,12 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
     assert result.differences == ()
 
 
-@pytest.mark.parametrize(
-    ("chunk", "field"),
-    [
-        (
-            "{key: c, work: [i1], status: running, node: build, runner: box, usage: [{kind: spawn, node: build, "
-            "model: m, input_tokens: 1, output_tokens: 1, cost_usd: 1.0}]}",
-            "usage",
-        ),
-    ],
-)
-def test_an_unapplied_chunk_field_is_refused_at_its_line_before_any_read(chunk: str, field: str) -> None:
-    text = fixture(f"  - {chunk}\n")
+def test_an_events_runner_self_is_refused_as_not_yet_applied_before_any_read() -> None:
     reader = Reader(world())
-    with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:\d+: {field} is not yet applied"):
+    text = fixture("", "events:\n  - {kind: worker-lost, at: now, runner: self}\n")
+    with pytest.raises(ApplicationRefusal, match=r"activity.yaml:5: runner self is not yet applied"):
         validate_application([document(text)], {"activity": ActivityHandler(reader)})
     assert reader.calls == 0
-
-
-def test_events_and_generate_are_refused_as_not_yet_applied() -> None:
-    for head, field in (
-        ("events: [{kind: needs-human, at: now}]\n", "events"),
-        ("generate: {count: 3, over: 1d, severities: {info: 1.0}}\n", "generate"),
-    ):
-        with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:4: {field} is not yet applied"):
-            plan(fixture("", head))
 
 
 def refuses(chunk: str, match: str, **changes: Any) -> None:

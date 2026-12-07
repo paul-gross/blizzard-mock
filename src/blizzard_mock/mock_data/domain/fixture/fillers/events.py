@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from ...hub.event_seed import HUB_EVENT_KINDS
 from ..enums import EVENT_LOG_SEVERITY, EventKind, EventSeverity
 from ..models.filler import EventFiller
 from ..prefix import generated_event_key
@@ -11,6 +12,9 @@ from .common import seeded_rng
 
 # Phrases are fixture data, not a mirror of the sibling's event vocabulary.
 EVENT_PHRASES: dict[EventKind, str] = {kind: kind.replace("-", " ").capitalize() + "." for kind in EVENT_LOG_SEVERITY}
+#: The kinds a filler draws from: a tenant's own, since a generated event names nothing and a hub-level kind naming
+#: nothing belongs to the hub's log, whose newest rows the hub reads back as its own export state.
+TENANT_KINDS: tuple[EventKind, ...] = tuple(kind for kind in EVENT_LOG_SEVERITY if kind not in HUB_EVENT_KINDS)
 
 
 @dataclass(frozen=True)
@@ -36,7 +40,7 @@ def generate_events(
     events: list[ExpandedEvent] = []
     for index in range(filler.count):
         severity = rng.choices(severities, weights=weights, k=1)[0]
-        kinds: list[EventKind] = [kind for kind, value in EVENT_LOG_SEVERITY.items() if value == severity]
+        kinds: list[EventKind] = [kind for kind in TENANT_KINDS if EVENT_LOG_SEVERITY[kind] == severity]
         kind = rng.choice(kinds)
         events.append(
             ExpandedEvent(

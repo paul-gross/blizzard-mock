@@ -26,12 +26,15 @@ from ..domain.fixture.activity.snapshot import (
     issue_ids,
 )
 from ..domain.fixture.backlog import ForgeItem, SeedResult, pack
+from ..domain.fixture.activity.usage_events import HeldEvent, event_detail
 from ..domain.fixture.graph_structure import GraphStructure
 from ..domain.fixture.persistence import LedgerEntry, ReadFixtureStore
+from ..domain.hub.event_seed import EVENT_LOG_TABLE, HUB_EVENT_LOG_TABLE
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC).isoformat()
 
 
+_TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_create_tokens")
 _ANSWER = {"question_id", "answer", "answered_by", "answered_at"}
 
 #: Each table a held chunk is read from: the column naming the chunk, and the columns read.
@@ -58,10 +61,17 @@ _FACTS: dict[str, tuple[str, set[str]]] = {
             "artifacts": {"name", "node_id", "node_name", "kind", "data", "seq"},
             "chunk_bounces": {"cause", "recorded_at"},
             "chunk_work_refs": {"source", "ref"},
+            "usage_facts": {"id", "node_id", "kind", "model", *_TOKENS, "cost_usd", "estimated_cost_usd"},
         }.items()
     },
     "chunk_dependencies": ("dependent_chunk_id", {"dependent_chunk_id", "prerequisite_chunk_id", "released_at"}),
 }
+
+
+def _instant(value: object) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return datetime.fromisoformat(str(value))
 
 
 class ProbeForge(Protocol):
@@ -227,6 +237,7 @@ class StoreActivityReader:
             hub_item_chunks=adoptable,
             self_facts=self_facts,
             mirrors=mirrors,
+            events={entry.key: entry for entry in held if entry.kind == "event" and entry.key in references.events},
         )
 
     def held(self, chunk_ids: Collection[str], self_id: str | None) -> Mapping[str, HeldChunk]:
@@ -314,6 +325,35 @@ class StoreActivityReader:
 
     def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
         self._self_runner().validate_rows(rows)
+    def events(self, event_ids: Collection[str]) -> Mapping[str, HeldEvent]:
+        tenant = self._tenant()
+        if tenant is None or not event_ids:
+            return {}
+        details = {event_detail(event_id): event_id for event_id in event_ids}
+        ledger = [
+            entry
+            for entry in self._ledger().values()
+            if entry.store == "hub" and entry.tenant_id == tenant and entry.minted_id
+        ]
+        chunks = {str(entry.minted_id): entry.key for entry in ledger if entry.kind == "chunk"}
+        runners = {str(entry.minted_id): entry.key for entry in ledger if entry.kind == "runner"}
+
+        def named(names: Mapping[str, str], value: object) -> str | None:
+            return None if value is None else names.get(str(value), str(value))
+
+        store = self._store()
+        found: dict[str, HeldEvent] = {}
+        columns = {"kind", "message", "recorded_at"}
+        for table, extra in ((EVENT_LOG_TABLE, {"chunk_id", "runner_id"}), (HUB_EVENT_LOG_TABLE, set[str]())):
+            for row in store.query_keyed(table, "detail", set(details), columns | extra):
+                found[details[str(row["detail"])]] = HeldEvent(
+                    str(row["kind"]),
+                    str(row["message"]),
+                    _instant(row["recorded_at"]),
+                    named(chunks, row.get("chunk_id")),
+                    named(runners, row.get("runner_id")),
+                )
+        return found
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
         """Probe every given issue, a batch per forge request: sent as open, a differing state answers with the held

@@ -35,6 +35,7 @@ from .timeline import (
     is_dated,
     status_facts,
 )
+from .usage_events.usage import PlannedUsage, usage_rows
 
 #: Who a seeded chunk's pending dependency and declaration are recorded as made by.
 OPERATOR = "operator"
@@ -66,6 +67,8 @@ class Placement:
     adopted: bool = False
     #: Each declared pull request as the forge holds it.
     pulls: Sequence[PullFacts] = ()
+    #: The chunk's usage rows.
+    usage: Sequence[PlannedUsage] = ()
 
 
 def derived_id(prefix: str, chunk_id: str, label: str, at: datetime) -> str:
@@ -239,7 +242,8 @@ def compose_chunk_rows(
     contents: Mapping[int, str],
     workspace: str,
 ) -> list[FactRow]:
-    """Every row of one chunk the apply creates."""
+    """Every row of one chunk the apply creates; its usage is dated against ``anchor`` and never moves its mint."""
+    instant = anchor
     anchor, minted = (anchor, None) if placement.adopted else mint_anchor(chunk, anchor, placement)
     timeline = build_timeline(claimed_shape(chunk, placement.graph), placement.graph, anchor, minted)
     timeline, bounces = place_bounces(chunk, placement.graph, timeline)
@@ -293,6 +297,7 @@ def compose_chunk_rows(
     rows += delivery_rows(
         chunk, chunk_id, timeline, bounces, placement.pulls, placement.refs, seq=len(chunk.artifacts) + 1
     )
+    rows += usage_rows(chunk_id, placement.usage, timeline, placement.runner_id, instant)
     return rows
 
 

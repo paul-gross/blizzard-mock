@@ -1,10 +1,10 @@
-"""The activity kind's chunks: reference resolution, the step-3 refusals, and the plan to create each one.
+"""The activity kind's chunks and events: reference resolution, the step-3 refusals, and the plan to create each one.
 
 A refusal names the fixture file and line of the field at fault and is made before any write. A field the kind does
 not apply is refused in :meth:`ActivityHandler.validate`, before any hub request.
 """
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import cast
@@ -34,7 +34,7 @@ from ..models import (
     WaitingOnHuman,
     WorkSource,
 )
-from . import delivery, usage_events
+from . import delivery
 from .compare import Declared, differences
 from .delivery import DeliveryRefusal, PlannedPull
 from .held import HeldChunk, derive_status
@@ -75,10 +75,13 @@ from .timeline import (
     status_facts,
     visited_nodes,
 )
+from .usage_events import HeldEvent, PlannedEvent, PlannedUsage, UsageRefusal
+from .usage_events import events as event_rules
+from .usage_events import usage as usage_rules
 
 #: The statuses whose issues no live chunk holds any longer.
 FINISHED = ("done", "stopped")
-_UNAPPLIED = (usage_events.unapplied,)
+_UNAPPLIED: tuple[Callable[[Chunk], Iterator[tuple[tuple[str | int, ...], str]]], ...] = ()
 #: The landing policy a repository that names none lands by, as the hub defaults it.
 _DEFAULT_LANDING: LandingPolicy = "merge-on-checks"
 
@@ -233,10 +236,6 @@ class _World:
 
 def interim_refusals(documents: Sequence[Document]) -> None:
     """Refuse the first field the kind does not apply, before anything is read."""
-    for document in documents:
-        fixture = cast(ActivityFixture, document.fixture)
-        for path, name in usage_events.unapplied_fixture(fixture):
-            raise ApplicationRefusal(f"{document.location(path)}: {name} is not yet applied")
     for entry in _entries(documents):
         for check in _UNAPPLIED:
             for path, name in check(entry.chunk):
@@ -267,6 +266,8 @@ def _validate_chunk(entry: _Entry) -> None:
         if name == chunk.key:
             raise entry.refuse(("after", index), "a chunk cannot come after itself")
     for path, message in delivery.static_refusals(chunk):
+        raise entry.refuse(path, message)
+    for path, message in usage_rules.static_refusals(chunk):
         raise entry.refuse(path, message)
 
 
@@ -318,13 +319,18 @@ class ActivityHandler:
         for position, path, message in delivery.duplicate_branches(list(enumerate(entry.chunk for entry in entries))):
             raise entries[position].refuse(path, message)
         _check_cycles(entries)
+        # A prefix is the same on every key, so it neither makes nor breaks a duplicate.
+        for where, message in event_rules.static_refusals(documents, "", _NOMINAL):
+            raise ApplicationRefusal(f"{where}: {message}")
 
     def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan:
         entries = list(_entries(documents))
-        if not entries:
+        keys = [key for _, _, key in event_rules.declared_keys(documents, prefix)]
+        if not entries and not keys:
             return ApplicationPlan((), ())
         graphs = frozenset(_graph_of(entry) for entry in entries)
-        world = _World(self._reader.snapshot(graphs, _references(entries)), declarations)
+        references = _references(entries, documents, frozenset(keys))
+        world = _World(self._reader.snapshot(graphs, references), declarations)
         snapshot = world.snapshot
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
         self._check_work(resolved, world)
@@ -340,7 +346,57 @@ class ActivityHandler:
             intentions.append(intention)
             unreconciled.extend(found)
         _hold_dependents(resolved, intentions, unreconciled)
+        unwritten = frozenset(item.key for item in intentions if item.context.get("unwritten"))
+        for intention, found in self._events(documents, world, prefix, unwritten):
+            intentions.append(intention)
+            unreconciled.extend(found)
         return ApplicationPlan(tuple(intentions), tuple(unreconciled))
+
+    def _events(
+        self, documents: Sequence[Document], world: _World, prefix: str, unwritten: frozenset[str]
+    ) -> list[tuple[Intention, list[Difference]]]:
+        """Each event: created, adopted from a pending ledger row the store holds, else compared with its held row. One
+        naming a chunk left unwritten is left unwritten too."""
+        snapshot = world.snapshot
+        planned = event_rules.expand(documents, snapshot.instant, seed=self._seed, prefix=prefix)
+        for event in planned:
+            self._check_event(event, world)
+        ids = {
+            ledger.minted_id
+            for event in planned
+            if (ledger := snapshot.events.get(event.key)) is not None and ledger.minted_id is not None
+        }
+        held: Mapping[str, HeldEvent] = self._reader.events(ids) if ids else {}
+        result: list[tuple[Intention, list[Difference]]] = []
+        for event in planned:
+            ledger = snapshot.events.get(event.key)
+            found = held.get(ledger.minted_id) if ledger is not None and ledger.minted_id is not None else None
+            context: dict[str, object] = {"record": event}
+            if ledger is not None and found is not None:
+                context["id"] = ledger.minted_id
+                if ledger.state == "pending":
+                    result.append((Intention("event", event.key, "adopt", context=context), []))
+                    continue
+                differing = event_rules.event_differences(event, found)
+                action = "unreconciled" if differing else "unchanged"
+                result.append((Intention("event", event.key, action, context=context), differing))
+                continue
+            if event.chunk is not None and event.chunk in unwritten:
+                difference = Difference("event", event.key, "chunk", None, event.chunk)
+                result.append((Intention("event", event.key, "unreconciled", context=context), [difference]))
+                continue
+            context["id"] = ledger.minted_id if ledger is not None and ledger.state == "pending" else None
+            result.append((Intention("event", event.key, "create", context=context), []))
+        return result
+
+    @staticmethod
+    def _check_event(event: PlannedEvent, world: _World) -> None:
+        snapshot = world.snapshot
+        chunk, runner = event.chunk, event.runner
+        if chunk is not None and world.declared("chunk", chunk) is None and chunk not in snapshot.chunks:
+            raise ApplicationRefusal(f"{event.where('chunk')}: unresolved chunk reference {chunk}")
+        if runner is not None and world.runner(runner) is None and snapshot.known:
+            raise ApplicationRefusal(f"{event.where('runner')}: unresolved runner reference {runner}")
 
     def _check_pulls(self, resolved: Sequence["_Resolved"], world: _World) -> list["_Resolved"]:
         """Ask the forge for every declared pull request, a batch per request; one in a repository the apply is about to
@@ -440,6 +496,10 @@ class ActivityHandler:
         timeline: Timeline | None = None
         if structure is not None:
             timeline = self._timeline(entry, world, structure, anchor, graph, project)
+        try:
+            usage = usage_rules.expand(chunk, timeline, anchor, seed=self._seed, prefix=prefix)
+        except UsageRefusal as exc:
+            raise entry.refuse(exc.path, str(exc)) from None
         work_repos = [ref.repo for ref in work if ref.repo is not None]
         try:
             pulls = delivery.expand(
@@ -496,6 +556,7 @@ class ActivityHandler:
             tuple(pulls),
             mirror,
             self_runner,
+            tuple(usage),
         )
 
     def _timeline(
@@ -772,6 +833,7 @@ class ActivityHandler:
             "pulls": item.pulls,
             # Written only with its chunk, so one an earlier apply wrote is held and not sent again.
             "send": tuple(pull for pull in item.pulls if pull.held is None),
+            "usage": item.usage,
         }
         if hub_item is not None:
             context["hub_item"] = hub_item
@@ -807,6 +869,7 @@ class ActivityHandler:
             ],
             item.usernames,
             item.contents,
+            item.usage,
         )
         found = [*differences(declared, state), *delivery.pull_differences(chunk.key, item.pulls, held_chunk=True)]
         context: dict[str, object] = {"record": chunk, "id": state.chunk_id}
@@ -866,6 +929,7 @@ class _Resolved:
     #: The mirror the chunk owes the env's runner: one run by ``self``, with a visit at a runner node.
     mirror: MirrorPlan | None = None
     self_runner: SelfRunner | None = None
+    usage: tuple[PlannedUsage, ...] = ()
 
 
 def _unwritten(chunk: Chunk) -> Intention:
@@ -912,12 +976,18 @@ def _held_id(item: _Resolved, snapshot: ActivitySnapshot) -> str | None:
     return None if hub is None else snapshot.hub_item_chunks.get(hub.key)
 
 
-def _references(entries: Sequence[_Entry]) -> References:
+def _references(entries: Sequence[_Entry], documents: Sequence[Document], events: frozenset[str]) -> References:
     """The keys the declarations name, which bound what the snapshot reads."""
     chunks: set[str] = set()
     work: set[str] = set()
     runners: set[str] = set()
     people: set[str] = set()
+    for document in documents:
+        for event in cast(ActivityFixture, document.fixture).events:
+            if event.chunk is not None:
+                chunks.add(event.chunk)
+            if event.runner is not None:
+                runners.add(event.runner)
     for entry in entries:
         chunk = entry.chunk
         chunks.update((chunk.key, *chunk.after))
@@ -936,7 +1006,9 @@ def _references(entries: Sequence[_Entry]) -> References:
         if isinstance(chunk, NeedsHuman) and chunk.takeover is not None:
             people.add(chunk.takeover.by)
     transcripts = any(entry.chunk.transcript is not None for entry in entries)
-    return References(frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people), transcripts)
+    return References(
+        frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people), transcripts, events
+    )
 
 
 def _graph_of(entry: _Entry) -> str:
