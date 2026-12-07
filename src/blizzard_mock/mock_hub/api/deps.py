@@ -244,6 +244,12 @@ class ReleaseBody(BaseModel):
     reason: str
 
 
+class ThrottleReleaseBody(MirroredWireBody):
+    epoch: int
+    route_id: str
+    route_token: str
+
+
 class IncompleteBindingReleaseBody(MirroredWireBody):
     kind: Literal["incomplete-binding"] = "incomplete-binding"
     epoch: int

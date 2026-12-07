@@ -76,6 +76,13 @@ class RecoveryRekeyBody(BaseModel):
     route_id: str
 
 
+class ReleaseThrottledBody(BaseModel):
+    chunk_id: str
+    epoch: int
+    route_id: str
+    route_token: str
+
+
 class ReleaseIncompleteBindingBody(BaseModel):
     chunk_id: str
     kind: Literal["incomplete-binding"] = "incomplete-binding"

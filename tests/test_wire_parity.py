@@ -526,6 +526,7 @@ _MIRRORED_BODIES: dict[str, tuple[str, frozenset[str]]] = {
     "RunnerSubscriptionDeclarationBody": ("RunnerSubscriptionDeclaration", frozenset()),
     "SidechainSegmentBody": ("SidechainSegmentView-Input", frozenset()),
     "ToolCallSegmentBody": ("ToolCallSegmentView", frozenset()),
+    "ThrottleReleaseBody": ("ThrottleReleaseRequest", frozenset()),
     "TranscriptSegmentBatchBody": ("TranscriptSegmentBatch", frozenset()),
     "TranscriptSegmentRecordBody": ("TranscriptSegmentRecord", frozenset()),
     "TurnSegmentBody": ("TurnSegmentView-Input", frozenset()),

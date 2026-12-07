@@ -887,6 +887,20 @@ class MockHubService:
         self._state.put_chunk(chunk)
         return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
 
+    def release_throttled(
+        self, chunk_id: str, *, runner_id: str, epoch: int, route_id: str, route_token: str
+    ) -> ReleaseResponse:
+        chunk = self._require(chunk_id)
+        if not chunk.claimed or chunk.route_runner_id != runner_id or chunk.live_route_token != route_token:
+            raise ReleaseNotHolder(chunk_id=chunk_id, runner_id=runner_id, detail="route not held")
+        chunk.refuse_release(runner_id=runner_id, epoch=epoch)
+        if chunk.route_id != route_id:
+            raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="route observation changed")
+        released_id = chunk.release_held_route(runner_id=runner_id, epoch=epoch, reason="throttled")
+        chunk.live_route_token = None
+        self._state.put_chunk(chunk)
+        return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
+
     def release_incomplete_binding(
         self,
         chunk_id: str,

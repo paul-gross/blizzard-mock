@@ -33,6 +33,7 @@ from blizzard_mock.mock_runner.domain.models import (
     RegisterBody,
     ReleaseActiveDormantBody,
     ReleaseIncompleteBindingBody,
+    ReleaseThrottledBody,
     ReportEventBody,
     ReportExternalUsageBody,
     ReportExternalUsageMissBody,
@@ -114,6 +115,13 @@ def drive_release_incomplete_binding(
     service: Annotated[MockRunnerService, Depends(get_service)],
 ) -> dict[str, Any]:
     return service.release_incomplete_binding(body.chunk_id, body.model_dump(exclude={"chunk_id"}))
+
+
+@drive_router.post("/release-throttled")
+def drive_release_throttled(
+    body: ReleaseThrottledBody, service: Annotated[MockRunnerService, Depends(get_service)]
+) -> dict[str, Any]:
+    return service.release_throttled(body.chunk_id, body.model_dump(exclude={"chunk_id"}))
 
 
 @drive_router.post("/rekey-for-recovery")

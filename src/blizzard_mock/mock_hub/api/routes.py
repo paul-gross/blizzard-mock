@@ -28,6 +28,7 @@ from blizzard_mock.mock_hub.api.deps import (
     RunnerFactBatchBody,
     RunnerRegistrationBody,
     RunnerRetireBody,
+    ThrottleReleaseBody,
     TranscriptSegmentBatchBody,
     fleet_tenant_bound,
     get_host_principal,
@@ -449,6 +450,35 @@ def release_chunk(
         return service.release(
             chunk_id, runner_id=runner_id, epoch=body.epoch, reason=body.reason, route_token=body.route_token
         )
+    except ChunkNotFound as exc:
+        return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
+    except ReleaseNotHolder as exc:
+        return _resource_refusal(
+            service, request, chunk_id, 403, "route-not-held", "Route not held", {"detail": str(exc)}
+        )
+    except ReleaseRefused as exc:
+        return _resource_refusal(
+            service,
+            request,
+            chunk_id,
+            409,
+            "release-refusal",
+            "Release refused",
+            {"chunk_id": exc.chunk_id, "reason": exc.reason, "detail": exc.detail},
+        )
+
+
+@fleet_router.post("/chunks/{chunk_id}/release-throttled")
+def release_throttled(
+    chunk_id: str,
+    body: ThrottleReleaseBody,
+    runner_id: Principal,
+    request: Request,
+    service: Annotated[MockHubService, Depends(get_service)],
+) -> object:
+    try:
+        service.refuse_foreign_runner_chunk(chunk_id, runner_id=runner_id)
+        return service.release_throttled(chunk_id, runner_id=runner_id, **body.model_dump())
     except ChunkNotFound as exc:
         return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
     except ReleaseNotHolder as exc:
