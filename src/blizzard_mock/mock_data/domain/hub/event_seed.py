@@ -54,6 +54,9 @@ HUB_EVENT_KINDS: frozenset[str] = EXPORT_EVENT_KINDS | {
     "tenant-deleted",
 }
 
+#: The kinds the hub only projects, never records, kept in step with its ``PROJECTED_EVENT_KINDS``.
+PROJECTED_EVENT_KINDS: frozenset[str] = frozenset({"needs-human"})
+
 
 class EventCompositionError(Exception):
     """A ``--severity``/``--detail`` ``compose_event`` cannot honor, or a hub-level kind
