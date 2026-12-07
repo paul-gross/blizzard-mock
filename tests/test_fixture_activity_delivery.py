@@ -1,7 +1,6 @@
 """Activity delivery planning against read-only snapshots: the pull-request, bounce and escalation refusals at their
 line, each pull request expanded into its forge seed item, and the forge's answer reconciled."""
 
-import math
 from datetime import datetime, timedelta
 from typing import Any, cast
 
@@ -10,7 +9,7 @@ import pytest
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler
 from blizzard_mock.mock_data.domain.fixture.activity.delivery import PlannedPull
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, ApplicationRefusal, plan_application
-from blizzard_mock.mock_data.domain.fixture.backlog import BATCH_ITEMS, SeedResult
+from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
 from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
 from tests.test_fixture_activity import NOW, BacklogStub, Reader, document, fixture, held, line_of, plan, world
 
@@ -220,6 +219,11 @@ def test_a_pull_request_takes_its_api_base_from_a_forge_declared_in_the_same_app
     )
     [pull] = pulls_of(result)
     assert pull.api_base == "http://127.0.0.1:9100"
+    reader.absent = frozenset({"o/r"})
+    plan_application(
+        [document(fixture(DELIVERING)), shell], {"activity": ActivityHandler(reader), "shell": BacklogStub()}
+    )
+    assert len(reader.checked) == 1
 
 
 def test_a_delivering_chunks_open_pull_request_is_sent_with_stable_defaults_and_checks_pending() -> None:
@@ -295,15 +299,11 @@ def test_a_held_chunks_declared_pull_request_the_forge_lacks_is_a_difference() -
     assert ("c", "pull_requests.0", None, "closed") in [(d.key, d.field, d.env, d.fixture) for d in result.differences]
 
 
-def test_n_pull_requests_take_one_check_request_per_batch() -> None:
-    count = BATCH_ITEMS + 1
-    chunks = "".join(
-        f"  - {{key: c{index}, work: [i1], status: done, history: [{{node: deliver, at: -1h}}], "
-        f"pull_requests: [{{repo: r, branch: b{index}, state: merged}}]}}\n"
-        for index in range(count)
+def test_an_undated_open_pull_request_opens_as_its_chunk_last_entered_a_land_visit() -> None:
+    chunk = DELIVERING.replace(
+        "{node: build, at: -3h}, {node: signoff, at: -2h}",
+        "{node: build, at: -6h}, {node: signoff, at: -5h}, {node: deliver, at: -4h, choice: conflict}, "
+        "{node: build, at: -3h}, {node: signoff, at: -2h}",
     )
-    reader = delivery_reader()
-    result = planned(chunks, reader)
-    assert len(reader.checked) == math.ceil(count / BATCH_ITEMS)
-    assert sum(len(batch) for batch in reader.checked) == count
-    assert [pull.batch for item in result.intentions for pull in pulls_of(result, item.key)] == [0] * BATCH_ITEMS + [1]
+    [pull] = pulls_of(planned(chunk))
+    assert pull.at == NOW - timedelta(hours=2, seconds=-1)

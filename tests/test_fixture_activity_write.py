@@ -311,11 +311,14 @@ def test_a_bounce_dated_after_the_fact_that_ends_its_chunks_visits_is_refused_at
 
 def test_a_written_chunk_reads_back_with_nothing_to_report() -> None:
     chunk = (
-        "  - key: c\n    work: [i1]\n    status: delivering\n    node: deliver\n    runner: box\n    history:\n"
+        "  - key: c\n    work: [i1]\n    repositories: [r, w]\n    status: delivering\n    node: deliver\n"
+        "    runner: box\n    history:\n"
         "      - {node: build, at: '2026-06-01T06:00:00Z'}\n      - {node: signoff, at: '2026-06-01T07:00:00Z'}\n"
         "      - {node: deliver, at: '2026-06-01T08:00:00Z', choice: conflict}\n"
         "      - {node: build, at: '2026-06-01T09:00:00Z'}\n      - {node: signoff, at: '2026-06-01T10:00:00Z'}\n"
-        "    pull_requests: [{repo: r, branch: feat, state: open}]\n    bounces:\n"
+        "    pull_requests: [{repo: r, branch: feat, state: open}, {repo: w, branch: feat, state: open}]\n"
+        "    artifacts:\n      - {name: work, kind: git_commit, node: build, repo: r, branch: feat}\n"
+        "      - {name: notes, kind: asset, node: build, content: found it}\n    bounces:\n"
         "      - {cause: conflict, at: '2026-06-01T08:30:00Z'}\n      - {cause: failure, at: '2026-06-01T06:30:00Z'}\n"
     )
     result = plan(fixture(chunk), delivery_reader())
@@ -334,6 +337,7 @@ def test_a_written_chunk_reads_back_with_nothing_to_report() -> None:
         runners={"rn_box": "box"},
     )
     held = held_chunk(minted, by_table, names)
+    assert {(item.kind, item.hub) for item in held.artifacts[2:]} == {("git_commit", False), ("asset", True)}
     assert held.entered[:5] == tuple(NOW.replace(hour=hour) for hour in (6, 7, 8, 9, 10))
     entry = LedgerEntry("t", "chunk", "c", "hub", "ch_c", None, "done", NOW.isoformat())
     reader = Reader(world(**{**DELIVERY, "chunks": {"c": entry}, "held": frozenset({"ch_c"})}))
@@ -363,3 +367,106 @@ def test_a_held_chunk_reports_a_bounce_of_another_cause_or_time() -> None:
         reader.pulls = {"c/o/r": SeedResult("c/o/r", False, 1, {}, "abc")}
         found = plan(fixture(chunk), reader).differences
         assert [difference.field for difference in found] == [field]
+
+
+def rows_of(chunk: str, **changes: Any) -> list[FactRow]:
+    result = plan(fixture(chunk), delivery_reader())
+    written = written_by(result, Forge())
+    keys = [item.key for item in result.intentions]
+    state = inputs(
+        identities={("runner", "box"): "rn_box", **{("chunk", key): f"ch_{key}" for key in keys}},
+        token_hashes={("chunk", key): f"hash_{key}" for key in keys},
+        pulls=written,
+        **changes,
+    )
+    return list(ActivityRecords().compose(result.intentions, {}, state).rows)
+
+
+STANDING = "    status: delivering\n    node: deliver\n    runner: box\n"
+
+
+@pytest.mark.parametrize("bounces", ["[{cause: conflict, at: -6h}]", "[]"])
+def test_a_chunk_is_minted_at_its_earliest_bounce_or_landing(bounces: str) -> None:
+    chunk = (
+        f"  - key: c\n    work: [i1]\n    repositories: [r, w]\n{STANDING}    pull_requests:\n"
+        f"      - {{repo: r, branch: feat, state: merged, at: {'-5h' if bounces != '[]' else '-6h'}}}\n"
+        f"      - {{repo: w, branch: feat, state: open}}\n    bounces: {bounces}\n"
+    )
+    [minted] = table(rows_of(chunk), "chunks")
+    assert minted["minted_at"] == NOW - 6 * HOUR
+
+
+def test_a_chunk_dated_only_by_a_bounce_is_minted_before_its_project_not_at_its_sources_later_link() -> None:
+    chunk = (
+        f"  - key: c\n    work: [i1]\n{STANDING}    pull_requests: [{{repo: r, branch: feat, state: open}}]\n"
+        "    bounces: [{cause: conflict, at: -1h}]\n"
+    )
+    created = NOW - 2 * HOUR
+    rows = rows_of(chunk, project_created={"pj": created}, source_links={("pj", "src"): NOW + MINUTE})
+    assert table(rows, "chunks")[0]["minted_at"] == created - timedelta(seconds=1)
+
+
+def test_a_merged_pull_request_with_no_date_lands_as_its_chunk_leaves_the_land_visit_else_as_it_enters() -> None:
+    done = (
+        "  - key: c\n    work: [i1]\n    status: done\n    runner: box\n"
+        "    history: [{node: build, at: -4h}, {node: signoff, at: -3h}, {node: deliver, at: -2h}]\n"
+        "    pull_requests: [{repo: r, branch: feat, state: merged}]\n"
+    )
+    [left] = table(rows_of(done), "delivery_repo_landed")
+    assert left["landed_at"] == NOW - 2 * HOUR + timedelta(seconds=1)
+    standing = (
+        f"  - key: c\n    work: [i1]\n    repositories: [r, w]\n{STANDING}"
+        "    history: [{node: build, at: -4h}, {node: signoff, at: -3h}]\n    pull_requests:\n"
+        "      - {repo: r, branch: feat, state: merged}\n      - {repo: w, branch: feat, state: open}\n"
+    )
+    [entered] = table(rows_of(standing), "delivery_repo_landed")
+    assert entered["landed_at"] == NOW - 3 * HOUR + timedelta(seconds=1)
+
+
+def test_a_poll_timeout_bounce_shares_the_epoch_of_the_land_visit_its_failure_choice_left() -> None:
+    chunk = (
+        f"  - key: c\n    work: [i1]\n{STANDING}    history:\n"
+        "      - {node: build, at: -6h}\n      - {node: signoff, at: -5h}\n"
+        "      - {node: deliver, at: -4h, choice: failure}\n      - {node: build, at: -3h}\n"
+        "      - {node: signoff, at: -2h}\n"
+        "    pull_requests: [{repo: r, branch: feat, state: open}]\n"
+        "    bounces: [{cause: poll-timeout, at: -210m}]\n"
+    )
+    rows = rows_of(chunk)
+    bounces, _, _ = epochs(rows)
+    left = [row["epoch"] for row in table(rows, "transitions") if row["choice_name"] == "failure"]
+    assert [epoch for epoch, _ in bounces] == left
+
+
+def test_a_bounce_after_the_standing_land_visit_began_moves_its_entry_and_the_transition_into_it() -> None:
+    chunk = (
+        f"  - key: c\n    work: [i1]\n{STANDING}    history: [{{node: build, at: -3h}}, {{node: signoff, at: -2h}}]\n"
+        "    pull_requests: [{repo: r, branch: feat, state: open}]\n    bounces: [{cause: conflict, at: -1h}]\n"
+    )
+    rows = rows_of(chunk)
+    [into] = [row for row in table(rows, "transitions") if row["choice_name"] == "approve"]
+    [route] = table(rows, "route_created")
+    assert into["recorded_at"] == route["created_at"] == NOW - HOUR
+
+
+def test_a_bounce_dated_after_the_status_facts_of_the_visit_it_would_move_is_refused_at_its_line() -> None:
+    chunk = (
+        "  - key: c\n    work: [i1]\n    status: paused\n    node: build\n    runner: box\n"
+        "    paused: {at: -2h, by: dana}\n    bounces:\n      - {cause: conflict, at: -1h}\n"
+    )
+    refused_at(chunk, "cause: conflict", "the facts of the chunk's visit at node build")
+
+
+def test_a_bounce_names_the_pull_requests_not_landed_by_then_and_a_done_chunk_skips_no_closure() -> None:
+    chunk = (
+        "  - key: c\n    work: [i1]\n    status: done\n    runner: box\n"
+        "    history:\n      - {node: build, at: -6h}\n      - {node: signoff, at: -5h}\n"
+        "      - {node: deliver, at: -4h, choice: conflict}\n      - {node: build, at: -3h}\n"
+        "      - {node: signoff, at: -2h}\n      - {node: deliver, at: -1h}\n"
+        "    pull_requests: [{repo: r, branch: feat, state: merged, at: -230m}]\n"
+        "    bounces: [{cause: conflict, at: -220m}, {cause: conflict, at: -235m}]\n"
+    )
+    rows = rows_of(chunk)
+    unlanded = [len(json.loads(str(row["envelope"]))["unlanded"]) for row in table(rows, "chunk_bounces")]
+    assert unlanded == [1, 0]
+    assert [row["outcome"] for row in table(rows, "work_item_closures")] == ["closed"]
