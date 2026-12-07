@@ -208,6 +208,7 @@ class FixtureApplyEnvironment:
                 "BZ_FORGE_REPOS_DIR": str(self.layout.origins),
                 "BZ_HUB_RUNTIME": str(hub_dir),
                 "BZ_RUNNER_RUNTIME": str(hub_dir.parent / "runner"),
+                "BZ_BASE_BRANCH": "main",
             }
             self._publish()
             return self
@@ -405,6 +406,7 @@ class FixtureApplyEnvironment:
                 "BZ_WORKSPACE_ROOT",
                 "BZ_HUB_RUNTIME",
                 "BZ_RUNNER_RUNTIME",
+                "BZ_BASE_BRANCH",
                 "BLIZZARD_MOCK_SCRATCH_ROOT",
                 "BZ_TRANSCRIPTS_ROOT",
             ):

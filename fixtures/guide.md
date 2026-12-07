@@ -1,10 +1,10 @@
 # Fixture documents
 
-Fixture documents are YAML data in this checkout, not commands. The library under [`env/`](env/) and
-[`starter/`](starter/) and the [JSON Schema](schema.json) are checkout-relative assets; they are not installed as wheel
-data. Application supports shell configuration, people and invitations, runners-kind hosts and runners, codebase
-history, backlogs, graphs, gardening configuration and historical proposals, and activity chunks, not whole-world
-seeding.
+Fixture documents are YAML data in this checkout, not commands. The library under [`env/`](env/),
+[`starter/`](starter/), and [`scale/`](scale/) and the [JSON Schema](schema.json) are checkout-relative assets; they are
+not installed as wheel data. Application supports shell configuration, people and invitations, runners-kind hosts and
+runners, codebase history, backlogs, graphs, gardening configuration and historical proposals, and activity chunks, not
+whole-world seeding.
 
 ## Check and apply
 
@@ -252,6 +252,41 @@ A `transcript` is one session file under `transcripts_root`, which the runner pa
 `transcript.finalized`, `transcript`, `takeover` or `takeover.at`, and nothing is written for that chunk; a `transcript`
 or `takeover` declared `null` differs from a held one. A mirror or session file the env has lost is written again while
 the chunk's hub side matches. The ledger holds each mirror as a `runner` row naming its lease.
+
+## Stress scale
+
+[`scale/`](scale/) is a 100-chunk world: a project with its own repository, 100 issues, and 100 chunks, each tied to one
+of the issues. Its chunks name no runner, so each is `not_ready`, `ready`, `paused`, or `stopped` at its graph's entry
+node. [`scale/build.py`](scale/build.py) grows it, from the mock checkout in the workspace, with the env's hub and mock
+forge running:
+
+```sh
+uv run python fixtures/scale/build.py copies --env my-env --count 1000
+uv run python fixtures/scale/build.py single --env my-env --chunks 100000
+```
+
+`copies` applies the world `--count` times, copy `n` with `--prefix s<n>-` and `--seed <n>`, so each copy has its own
+project, repository, issues, and chunks. `single` generates one world of `--chunks` chunks from the same files and
+applies it once under `--prefix one-`. Both build in the tenant `--tenant` names (default `scale`), apart from the env's
+first, whose `ready` chunks its runner would claim, and apply the env shell there first, for the forge and credential the
+world names. Each apply's seconds and creates are printed as it finishes. A rerun writes nothing, and a run stopped
+partway is finished by running it again with the same arguments; a larger count adds to what is there. A failed or
+unreconciled apply ends the run with that apply's exit status.
+
+Applied by hand, the world needs a `--prefix`, which is what creates its forge repository, in a tenant holding the env
+shell's forge and credential.
+
+Delete the tenant before `blizzard-mock-data reset --env`. A reset keeps tenants, and while the hub holds a second one
+the env's runner cannot be added again: the reset fails at its runner step, and the next `service up` leaves the runner
+down. With `$BZ_HUB_URL` from `winter env <env>`, read the tenant's id from the listing, then delete it:
+
+```sh
+curl -s "$BZ_HUB_URL/api/admin/tenants"
+curl -X DELETE "$BZ_HUB_URL/api/admin/tenants/<tenant_id>"
+```
+
+A large tenant's delete answers `202` and the hub finishes it in the background; reset once the listing no longer holds
+the tenant.
 
 ## Write and validate
 

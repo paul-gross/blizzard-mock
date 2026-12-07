@@ -2,13 +2,12 @@
 pending row and its confirmation; and the pull requests of the activity chunks the plan writes, a batch per request."""
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
 from ..domain.fixture.activity.delivery import PlannedPull
 from ..domain.fixture.application import Intention
 from ..domain.fixture.backlog import FORGE_KINDS, ForgeItem, SeedResult, issue_ledger_id
 from ..domain.fixture.persistence import ForgePull
-from .fixture_ledger import ENV_GLOBAL
 
 
 class SeedForge(Protocol):
@@ -26,6 +25,14 @@ class Record(Protocol):
         minted_id: str | None,
         after_ref: int | None = None,
     ) -> None: ...
+
+
+class Confirmed(NamedTuple):
+    """A label or issue the forge holds, under the id its ledger row records."""
+
+    kind: str
+    key: str
+    minted_id: str
 
 
 class PostHubItem(Protocol):
@@ -53,11 +60,13 @@ def write_hub_items(
             record(tenant, item.kind, item.key, minted_id=chunk)
 
 
-def write_forge_items(intentions: Sequence[Intention], forge: Callable[[], SeedForge], record: Record) -> None:
-    """Send each batch's created items in one request, then record every label and issue of the batch.
+def write_forge_items(
+    intentions: Sequence[Intention], forge: Callable[[], SeedForge], confirm: Callable[[Sequence[Confirmed]], None]
+) -> None:
+    """Send each batch's created items in one request, then confirm every label and issue of the batch at once.
 
     A batch with nothing to create sends nothing; the forge's seed keys are authoritative, so an item it already held
-    is recorded under the number its check answered. Forge rows belong to no tenant.
+    is confirmed under the number its check answered.
     """
     batches: dict[int, list[Intention]] = {}
     for item in intentions:
@@ -73,6 +82,7 @@ def write_forge_items(intentions: Sequence[Intention], forge: Callable[[], SeedF
         if creates:
             items = [entry for item in creates for entry in cast(tuple[ForgeItem, ...], item.context["items"])]
             written = {result.key: result for result in client.seed_batch(items, check=False)}
+        confirmed: list[Confirmed] = []
         for item in batch:
             if item.action == "adopt":
                 minted = str(item.context["minted_id"])
@@ -84,7 +94,8 @@ def write_forge_items(intentions: Sequence[Intention], forge: Callable[[], SeedF
                     raise ValueError(f"forge returned no number for issue {item.key}")
                 repo = str(cast(tuple[ForgeItem, ...], item.context["items"])[0]["repo"])
                 minted = issue_ledger_id(repo, result.number)
-            record(ENV_GLOBAL, item.kind, item.key, store="forge", minted_id=minted)
+            confirmed.append(Confirmed(item.kind, item.key, minted))
+        confirm(confirmed)
 
 
 def write_pulls(intentions: Sequence[Intention], forge: Callable[[], SeedForge]) -> dict[str, ForgePull]:

@@ -11,7 +11,7 @@ from sqlalchemy import Boolean, DateTime, Engine, Integer, MetaData, Table, crea
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityRecords, References
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldChunk, derive_status
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal
-from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
+from blizzard_mock.mock_data.domain.fixture.backlog import BATCH_ITEMS, SeedResult
 from blizzard_mock.mock_data.domain.fixture.persistence import ReadFixtureStore
 from blizzard_mock.mock_data.domain.fixture.records import compose_store_batch
 from blizzard_mock.mock_data.internal.fixture_activity import StoreActivityReader
@@ -256,3 +256,25 @@ def test_the_reader_resolves_repository_branches_and_links_and_checks_pulls_with
     assert adapter.absent_repositories({"o/fresh", "o/r"}) == frozenset({"o/fresh"})
     [result] = adapter.check_pulls([{"op": "pull", "key": "c/o/r"}])
     assert result.key == "c/o/r" and forge.batches == [([{"op": "pull", "key": "c/o/r"}], True)]
+
+
+def test_the_reader_probes_issue_states_a_batch_per_forge_request() -> None:
+    forge = _Forge()
+    adapter = StoreActivityReader(
+        instant=NOW,
+        tenant=lambda: "ten_1",
+        ledger=lambda: {},
+        store=lambda: pytest.fail("no store read"),
+        config=lambda: {},
+        graphs=lambda names: {},
+        sources=lambda: {},
+        forge=lambda: forge,
+        projects=lambda: {},
+        self_runner=lambda: pytest.fail("no runner read"),
+    )
+    adapter.issue_states({f"i{n}": f"o/r#{n}" for n in range(2 * BATCH_ITEMS + 1)})
+    assert [(len(items), check) for items, check in forge.batches] == [
+        (BATCH_ITEMS, True),
+        (BATCH_ITEMS, True),
+        (1, True),
+    ]

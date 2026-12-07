@@ -25,7 +25,7 @@ from ..domain.fixture.activity.snapshot import (
     hub_item_chunks,
     issue_ids,
 )
-from ..domain.fixture.backlog import ForgeItem, SeedResult
+from ..domain.fixture.backlog import ForgeItem, SeedResult, pack
 from ..domain.fixture.graph_structure import GraphStructure
 from ..domain.fixture.persistence import LedgerEntry, ReadFixtureStore
 
@@ -316,7 +316,8 @@ class StoreActivityReader:
         self._self_runner().validate_rows(rows)
 
     def issue_states(self, issues: Mapping[str, str]) -> Mapping[str, str]:
-        """Probe every given issue in one forge request: sent as open, a differing state answers with the held one."""
+        """Probe every given issue, a batch per forge request: sent as open, a differing state answers with the held
+        one."""
         items: list[ForgeItem] = [
             {
                 "op": "issue",
@@ -332,9 +333,11 @@ class StoreActivityReader:
             for key, ledger_id in issues.items()
         ]
         states: dict[str, str] = {}
-        for result in self._forge().seed_batch(items, check=True):
-            if not result.created:
-                states[result.key] = str(result.differs.get("state", "open"))
+        forge = self._forge()
+        for batch in pack([(item,) for item in items]):
+            for result in forge.seed_batch([item for group in batch for item in group], check=True):
+                if not result.created:
+                    states[result.key] = str(result.differs.get("state", "open"))
         return states
 
     def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
