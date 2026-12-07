@@ -218,8 +218,8 @@ pointers and hub-node assets the hub's polling or the apply adds are left out of
 
 A chunk's `usage` is written as one `usage_facts` row per entry, with the epoch and runner of the visit it sits at. A
 written-out row belongs to the chunk's last visit at its `node` and is dated when that visit began; a row with
-`cost_usd: null` and no `estimated_cost_usd` reads cost-partial. Generated usage, one row per `every` across `for`, sits at the last runner node the chunk
-visited, its `node` whenever that is a runner node, and ends at the apply instant. Usage never moves a chunk's mint
+`cost_usd: null` and no `estimated_cost_usd` reads cost-partial. Generated usage, one row per `every` across `for`,
+sits at the last runner node the chunk visited, its `node` whenever that is a runner node, and ends at the apply instant. Usage never moves a chunk's mint
 instant.
 
 An event is keyed by its `key`, else `<fixture name>#<n>` by its position, and a generated one
@@ -243,8 +243,8 @@ row count is one `usage` difference, a written-out row differs as `usage.<n>.<fi
 one `usage` difference however many rows do. A held event is compared on `kind`, on `chunk`, `runner` and `message`
 where declared, and on `at` when absolute; a generated one on `kind` and `message`, so another `--seed` against
 events the env already holds is unreconciled. An event naming a chunk the apply leaves unwritten is left unwritten too,
-unreconciled on `chunk`; one naming a chunk the env holds names that chunk, whether or not an apply recorded it. A retry adopts an event its pending ledger row reserved, writes one the store lacks under the
-same id, and writes again, under a new id, one whose row is gone.
+unreconciled on `chunk`; one naming a chunk the env holds names that chunk, whether or not an apply recorded it. A
+retry adopts an event its pending ledger row reserved, writes one the store lacks under the same id, and writes again, under a new id, one whose row is gone.
 
 Not yet applied, refused with exit 2 naming the field: an event's `runner: self`.
 
