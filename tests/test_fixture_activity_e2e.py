@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -629,6 +630,15 @@ def fixture_events(target: FixtureApplyEnvironment, tenant: str) -> list[dict[st
     return [row for row in rows if isinstance(row["detail"], dict) and "fixture_event" in row["detail"]]
 
 
+def drawn_events(events: list[dict[str, Any]]) -> list[tuple[float, str]]:
+    """Each event's offset from its apply's instant, read off the ``noted`` event at ``-30m``, with its kind."""
+    [noted] = [row for row in events if row["message"] == "Shipped the fix."]
+    instant = datetime.fromisoformat(noted["recorded_at"]) + timedelta(minutes=30)
+    return sorted(
+        (round((datetime.fromisoformat(row["recorded_at"]) - instant).total_seconds()), row["kind"]) for row in events
+    )
+
+
 def tenant_named(target: FixtureApplyEnvironment, name: str) -> str:
     return next(row["tenant_id"] for row in get(target, "/api/admin/tenants") if row["name"] == name)
 
@@ -712,7 +722,8 @@ def test_another_seed_into_a_fresh_tenant_gives_as_many_rows_with_other_values(
     assert [row["cost_usd"] for row in usage[0]] != [row["cost_usd"] for row in usage[1]]
     events = [fixture_events(target, tenant) for tenant in (first, second)]
     assert len(events[0]) == len(events[1]) == 32
-    assert sorted(row["recorded_at"] for row in events[0]) != sorted(row["recorded_at"] for row in events[1])
+    drawn = [drawn_events(rows) for rows in events]
+    assert drawn[0] != drawn[1]
 
 
 @pytest.mark.parametrize("boundary", ["after_pending", "after_store_commit"])
