@@ -4,8 +4,9 @@
 
 A CLI tool for setting up test cases repeatably. Its create, reset, and scenario
 verbs operate on hub or runner data stores (sqlite or postgres); fixture application
-uses service APIs and direct store writes for people, invitations, runners-kind hosts and runners, activity chunks, and historical garden
-proposals and closures, forge batches for backlog labels and issues, and the hub route for backlog work items.
+uses service APIs and direct store writes for people, invitations, runners-kind hosts and runners, activity chunks with
+their landings and bounces, and historical garden proposals and closures, forge batches for backlog labels and issues and
+activity pull requests, and the hub route for backlog work items.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk
   parked on a question," not for rows.
@@ -349,6 +350,8 @@ before.
   failure; check writes nothing, and an unchanged apply is a store and ledger no-op.
   Backlog fixtures write labels, issues, and threads to the forge in batches, and
   hub items one request each, with pending-row recovery after an interruption.
+  Activity fixtures write a chunk's pull requests to the forge in batches, and
+  its landings and bounces to the hub store with the chunk.
   See the checkout's [fixture guide](../../../fixtures/guide.md) for usage and limits.
 
 ## Design

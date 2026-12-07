@@ -200,7 +200,10 @@ models in `domain/seed.py`, and the history and transaction ports in
 
 - `POST /_seed/repos` creates a bare repository with the supplied default branch
   and commit history. An existing matching history answers `200`, a new repository
-  `201`, and a differing one `409`; it does not overwrite existing history.
+  `201`, and a differing one `409`; it does not overwrite existing history. Merge
+  commits on the default branch's first-parent line after the declared history, as
+  a merged pull request leaves, do not make it differ; a differing, missing or extra
+  non-merge commit does.
   Set `check: true` to get the decision without creating the repository.
 - `POST /_seed/batch` seeds labels, issues, comments, and pulls against existing
   repositories. Supply comments alongside their issue in the same batch; issue and
