@@ -1,5 +1,5 @@
-"""Activity planning against read-only snapshots: the step-3 refusals at their line, creation, and the later
-slices' fields refused as not yet applied before any read."""
+"""Activity planning against read-only snapshots: the step-3 refusals at their line, creation, and the fields not yet
+applied, refused before any read."""
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
@@ -184,7 +184,7 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
         ),
     ],
 )
-def test_a_later_slices_chunk_field_is_refused_at_its_line_before_any_read(chunk: str, field: str) -> None:
+def test_an_unapplied_chunk_field_is_refused_at_its_line_before_any_read(chunk: str, field: str) -> None:
     text = fixture(f"  - {chunk}\n")
     reader = Reader(world())
     with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:\d+: {field} is not yet applied"):

@@ -57,7 +57,7 @@ from .timeline import (
 
 #: The statuses whose issues no live chunk holds any longer.
 FINISHED = ("done", "stopped")
-_SLICES = (delivery.unapplied, self_runner.unapplied, usage_events.unapplied)
+_UNAPPLIED = (delivery.unapplied, self_runner.unapplied, usage_events.unapplied)
 
 Path = tuple[str | int, ...]
 
@@ -171,7 +171,7 @@ def interim_refusals(documents: Sequence[Document]) -> None:
         for path, name in usage_events.unapplied_fixture(fixture):
             raise ApplicationRefusal(f"{document.location(path)}: {name} is not yet applied")
     for entry in _entries(documents):
-        for check in _SLICES:
+        for check in _UNAPPLIED:
             for path, name in check(entry.chunk):
                 raise entry.refuse(path, f"{name} is not yet applied")
 

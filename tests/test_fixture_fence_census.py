@@ -42,7 +42,7 @@ def test_unsupported_second_file_is_refused_before_any_hub_request(
 ) -> None:
     (tmp_path / "a.yaml").write_text("fixture: 1\nkind: shell\nname: safe\n")
     (tmp_path / "b.yaml").write_text(
-        "fixture: 1\nkind: activity\nname: later\ngenerate: {count: 3, over: 1d, severities: {info: 1.0}}\n"
+        "fixture: 1\nkind: activity\nname: unapplied\ngenerate: {count: 3, over: 1d, severities: {info: 1.0}}\n"
     )
     target = FixtureEnvironment(
         {"BZ_FORGE_PORT": "1235"}, "http://127.0.0.1:1234", "http://127.0.0.1:1235", tmp_path, tmp_path

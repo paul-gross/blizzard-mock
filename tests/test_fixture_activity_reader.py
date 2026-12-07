@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Boolean, DateTime, Engine, Integer, MetaData, Table
+from sqlalchemy import Boolean, DateTime, Engine, Integer, MetaData, Table, create_engine
 
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityRecords, References
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldChunk, derive_status
@@ -50,7 +50,12 @@ def _insert(engine: Engine, table: str, **values: object) -> None:
     meta = MetaData()
     reflected = Table(table, meta, autoload_with=engine)
     for column in reflected.columns:
-        if column.name in values or column.nullable or column.server_default is not None or column.primary_key:
+        if (
+            column.name in values
+            or column.nullable
+            or column.server_default is not None
+            or (column.primary_key and isinstance(column.type, Integer))
+        ):
             continue
         kind = column.type
         values[column.name] = (
@@ -170,3 +175,28 @@ def test_only_a_live_held_chunk_keeps_another_from_its_issue(
     with pytest.raises(ApplicationRefusal, match=f"held by live chunk {ids['a']}"):
         claim("i1")
     assert (claim("i3"), claim("i6")) == ("create", "create")  # held by the done and the stopped chunk
+
+
+@pytest.mark.needs_blizzard
+def test_a_held_chunk_reads_every_fact_an_operator_or_the_hub_may_add_and_completion_frees_its_issue(
+    written: tuple[StoreActivityReader, dict[str, str]], tmp_path: Path
+) -> None:
+    adapter, ids = written
+    engine = create_engine(f"sqlite:///{tmp_path / 'hub.db'}")
+    for table in (
+        "chunk_demoted",
+        "chunk_stopped",
+        "chunk_completed",
+        "transitions",
+        "chunk_migrations",
+        "chunk_restarts",
+        "escalations",
+        "requeues",
+        "chunk_pause_facts",
+        "route_released",
+    ):
+        _insert(engine, table, chunk_id=ids["a"], tenant_id="ten_1")
+    assert derive_status(adapter.held([ids["a"]])[ids["a"]]) == "done"
+    chunk = "  - {key: x, work: [i1], status: ready}\n"
+    [item] = plan(fixture(chunk), _Held(_world(), adapter)).intentions
+    assert item.action == "create"

@@ -32,6 +32,7 @@ _FACTS: dict[str, tuple[str, set[str]]] = {
         for table, columns in {
             "chunk_promoted": {"promoted_at"},
             "chunk_demoted": {"demoted_at"},
+            "chunk_completed": {"completed_at"},
             "chunk_stopped": {"stopped_at", "stopped_by"},
             "transitions": {"from_node_id", "to_node_id", "choice_name", "recorded_at", "epoch"},
             "chunk_migrations": {"landed_node_id", "recorded_at", "epoch"},
