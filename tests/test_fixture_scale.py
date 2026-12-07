@@ -25,9 +25,9 @@ from blizzard_mock.mock_data.internal.fixture_forge import FixtureForge
 from blizzard_mock.mock_data.internal.fixture_hub import HubSnapshot
 from blizzard_mock.mock_data.internal.reflected_store import create_seed_engine
 from tests.forge_world import forge
+from tests.support.forge_bridge import ForgeBridge
 from tests.support.round_trips import HTTPObserver, SQLObserver
 from tests.test_fixture_activity_records import GRAPH
-from tests.test_fixture_backlog_writer import _Bridge  # pyright: ignore[reportPrivateUsage]
 
 WORLD = Path(__file__).resolve().parents[1] / "fixtures" / "scale"
 INSTANT = datetime(2026, 3, 1, tzinfo=UTC)
@@ -134,7 +134,7 @@ class Applies:
 
     def __init__(self, tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
         self.runtime = tmp_path
-        self.http = HTTPObserver(_Bridge(client))
+        self.http = HTTPObserver(ForgeBridge(client))
         forge_url = "http://127.0.0.1:4421"
         environment = FixtureEnvironment(
             {"BZ_FORGE_PORT": "4421"}, "http://127.0.0.1:1234", forge_url, tmp_path, tmp_path

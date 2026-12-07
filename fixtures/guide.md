@@ -276,6 +276,18 @@ unreconciled apply ends the run with that apply's exit status.
 Applied by hand, the world needs a `--prefix`, which is what creates its forge repository, in a tenant holding the env
 shell's forge and credential.
 
+Delete the tenant before `blizzard-mock-data reset --env`. A reset keeps tenants, and while the hub holds a second one
+the env's runner cannot be added again: the reset fails at its runner step, and the next `service up` leaves the runner
+down. With `$BZ_HUB_URL` from `winter env <env>`, read the tenant's id from the listing, then delete it:
+
+```sh
+curl -s "$BZ_HUB_URL/api/admin/tenants"
+curl -X DELETE "$BZ_HUB_URL/api/admin/tenants/<tenant_id>"
+```
+
+A large tenant's delete answers `202` and the hub finishes it in the background; reset once the listing no longer holds
+the tenant.
+
 ## Write and validate
 
 Choose a kind and give the document `fixture: 1`, `kind`, and `name`. Use the library examples and [schema](schema.json)

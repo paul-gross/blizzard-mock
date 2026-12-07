@@ -16,38 +16,17 @@ from blizzard_mock.mock_data.internal.fixture_environment import FixtureEnvironm
 from blizzard_mock.mock_data.internal.fixture_forge import FixtureForge
 from blizzard_mock.mock_data.internal.fixture_hub import HubRefusal, HubSnapshot, MintedHubItem
 from tests.forge_world import REPO, forge
+from tests.support.forge_bridge import ForgeBridge
 from tests.support.round_trips import HTTPObserver
 
 INSTANT = datetime(2026, 3, 1, tzinfo=UTC)
 SEED = ("POST", "/_seed/batch")
 
 
-class _Bridge(httpx.BaseTransport):
-    """Carries each request to an in-process forge app; after ``fail_after`` writes, every write fails."""
-
-    def __init__(self, client: TestClient) -> None:
-        self.client = client
-        self.fail_after: int | None = None
-        self.writes = 0
-
-    def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/_seed/batch" and b'"check":false' in request.content.replace(b" ", b""):
-            if self.fail_after is not None and self.writes >= self.fail_after:
-                raise httpx.ConnectError("injected forge failure", request=request)
-            self.writes += 1
-        response = self.client.request(
-            request.method,
-            request.url.raw_path.decode(),
-            content=request.content,
-            headers={"content-type": request.headers.get("content-type", "application/json")},
-        )
-        return httpx.Response(response.status_code, content=response.content, headers=dict(response.headers))
-
-
 @pytest.fixture
-def world(tmp_path: Path) -> Iterator[tuple[TestClient, _Bridge, HTTPObserver]]:
+def world(tmp_path: Path) -> Iterator[tuple[TestClient, ForgeBridge, HTTPObserver]]:
     with forge(tmp_path / "forge") as client:
-        bridge = _Bridge(client)
+        bridge = ForgeBridge(client)
         yield client, bridge, HTTPObserver(bridge)
 
 
@@ -113,7 +92,7 @@ def _forge_rows(tmp_path: Path) -> list[tuple[object, ...]]:
 
 
 def test_first_apply_checks_and_writes_each_batch_once_and_a_rerun_only_checks(
-    tmp_path: Path, world: tuple[TestClient, _Bridge, HTTPObserver]
+    tmp_path: Path, world: tuple[TestClient, ForgeBridge, HTTPObserver]
 ) -> None:
     client, _bridge, observer = world
     document = _backlog(tmp_path, issues=3, comments=60)
@@ -149,7 +128,7 @@ def test_first_apply_checks_and_writes_each_batch_once_and_a_rerun_only_checks(
 
 @pytest.mark.parametrize("fail_after", [0, 1, 2])
 def test_an_apply_stopped_after_any_write_finishes_on_rerun_with_whole_threads(
-    tmp_path: Path, world: tuple[TestClient, _Bridge, HTTPObserver], fail_after: int
+    tmp_path: Path, world: tuple[TestClient, ForgeBridge, HTTPObserver], fail_after: int
 ) -> None:
     client, bridge, observer = world
     document = _backlog(tmp_path, issues=3, comments=60)
@@ -298,7 +277,7 @@ def test_a_post_whose_answer_is_lost_leaves_a_pending_row_the_rerun_adopts(tmp_p
 
 
 def test_an_issue_the_forge_holds_differently_is_unreconciled_and_not_written(
-    tmp_path: Path, world: tuple[TestClient, _Bridge, HTTPObserver]
+    tmp_path: Path, world: tuple[TestClient, ForgeBridge, HTTPObserver]
 ) -> None:
     client, _bridge, observer = world
     document = _backlog(tmp_path, issues=2, comments=1)
