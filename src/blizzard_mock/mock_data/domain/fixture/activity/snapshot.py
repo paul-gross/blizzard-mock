@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
+from ..backlog import ForgeItem, SeedResult
 from ..graph_structure import GraphStructure
 from ..persistence import LedgerEntry
 from .held import HeldChunk
@@ -77,6 +78,12 @@ class ActivitySnapshot:
     projects: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
     sources: Mapping[str, str] = field(default_factory=dict[str, str])
     repositories: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: Each repository's base branch and landing policy, by its slug.
+    base_branches: Mapping[str, str] = field(default_factory=dict[str, str])
+    landing_policies: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: The slugs of the repositories linked to each project, and the base branch each project overrides, by project.
+    project_repositories: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    repository_branches: Mapping[str, Mapping[str, str]] = field(default_factory=dict[str, Mapping[str, str]])
     urgencies: frozenset[str] = frozenset()
     default_urgency: str = "standard"
     runners: Mapping[str, HeldRunner] = field(default_factory=dict[str, HeldRunner])
@@ -104,4 +111,12 @@ class ActivityReader(Protocol):
 
     def holders(self, refs: Collection[tuple[str, str]]) -> Mapping[tuple[str, str], Sequence[str]]:
         """The ids of the chunks naming each ``(work source slug, ref)`` given, for the refs some chunk names."""
+        ...
+
+    def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
+        """The given ``owner/repo`` names the forge does not hold yet; one lookup per repository."""
+        ...
+
+    def check_pulls(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]:
+        """The forge's answer for each pull seed item, writing nothing; one request."""
         ...

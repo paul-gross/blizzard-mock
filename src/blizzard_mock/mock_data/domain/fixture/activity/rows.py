@@ -39,7 +39,7 @@ OPERATOR = "operator"
 _ROUTE_PREFIX = "route"
 
 #: Statuses whose claimed chunk holds a live route: a pause brakes the worker and keeps the claim.
-CLAIMED = ("running", "paused", "waiting_on_human", "needs_human")
+CLAIMED = ("running", "delivering", "paused", "waiting_on_human", "needs_human")
 
 
 @dataclass(frozen=True)

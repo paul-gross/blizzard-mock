@@ -19,7 +19,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from blizzard_mock.clock import SystemClock
 
 from ..domain.facts import FactRow
-from ..domain.fixture.activity import ActivityHandler, ActivityRecords, WorkRef, hub_item_chunks, issue_ids
+from ..domain.fixture.activity import (
+    ActivityHandler,
+    ActivityRecords,
+    WorkRef,
+    delivery_interim_refusals,
+    hub_item_chunks,
+    issue_ids,
+)
 from ..domain.fixture.application import (
     ApplicationPlan,
     ApplicationRefusal,
@@ -884,6 +891,7 @@ def _plan(
             _handlers(reader, loaded.documents, prefix, loaded.environment, collaborators, instant, seed),
             prefix,
         )
+        delivery_interim_refusals([document for document in loaded.documents if document.fixture.kind == "activity"])
         repositories: tuple[tuple[Intention, bool, bool], ...] = ()
         if prefix:
             forge = collaborators.forge(loaded.environment, loaded.environment.forge_url)

@@ -8,7 +8,13 @@ from typing import Any, Literal
 
 import pytest
 
-from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler, ActivitySnapshot, HeldRunner, References
+from blizzard_mock.mock_data.domain.fixture.activity import (
+    ActivityHandler,
+    ActivitySnapshot,
+    HeldRunner,
+    References,
+    delivery_interim_refusals,
+)
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldAnswer, HeldArtifact, HeldChunk, HeldQuestion
 from blizzard_mock.mock_data.domain.fixture.application import (
     ApplicationPlan,
@@ -18,6 +24,7 @@ from blizzard_mock.mock_data.domain.fixture.application import (
     plan_application,
     validate_application,
 )
+from blizzard_mock.mock_data.domain.fixture.backlog import ForgeItem, SeedResult
 from blizzard_mock.mock_data.domain.fixture.graph_structure import GraphStructure, structure_of_definition
 from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
 from blizzard_mock.mock_data.internal.fixture_loader import parse_fixture
@@ -61,6 +68,16 @@ class Reader:
         self.named: Mapping[tuple[str, str], list[str]] = {}
         self.chunks: Mapping[str, HeldChunk] = {}
         self.asked: list[Collection[str]] = []
+        self.checked: list[list[ForgeItem]] = []
+        self.pulls: Mapping[str, SeedResult] = {}
+        self.absent: frozenset[str] = frozenset()
+
+    def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
+        return frozenset(repositories) & self.absent
+
+    def check_pulls(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]:
+        self.checked.append(list(items))
+        return [self.pulls.get(str(item["key"]), SeedResult(str(item["key"]), True)) for item in items]
 
     def snapshot(self, graphs: frozenset[str], references: References) -> ActivitySnapshot:
         self.references = references
@@ -167,6 +184,16 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
             "escalation: {cause: bounce-cap, at: -1h}}",
             "escalation cause bounce-cap",
         ),
+    ],
+)
+def test_a_delivery_field_is_refused_at_its_line_until_the_apply_writes_it(chunk: str, field: str) -> None:
+    with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:\d+: {field} is not yet applied"):
+        delivery_interim_refusals([document(fixture(f"  - {chunk}\n"))])
+
+
+@pytest.mark.parametrize(
+    ("chunk", "field"),
+    [
         ("{key: c, work: [i1], status: running, node: build, runner: self}", "runner self"),
         (
             "{key: c, work: [i1], status: running, node: build, runner: box, transcript: {generate: {turns: 2}}}",
