@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Protocol
 
 from ...facts import FactRow
+from ..backlog import ForgeItem, SeedResult
 from ..graph_structure import GraphStructure
 from ..persistence import LedgerEntry
 from .held import HeldChunk
@@ -78,6 +79,15 @@ class ActivitySnapshot:
     #: Each work source's locator, and each repository's ``owner/repo``, by slug.
     sources: Mapping[str, str] = field(default_factory=dict[str, str])
     repositories: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: Each repository's base branch and landing policy, by its slug.
+    base_branches: Mapping[str, str] = field(default_factory=dict[str, str])
+    landing_policies: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: The slugs of the repositories linked to each project, and the base branch each project overrides, by project.
+    project_repositories: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    repository_branches: Mapping[str, Mapping[str, str]] = field(default_factory=dict[str, Mapping[str, str]])
+    #: The forge record each repository lives on, by the repository's slug, and each forge record's ``api_base``.
+    repository_forges: Mapping[str, str] = field(default_factory=dict[str, str])
+    forge_bases: Mapping[str, str] = field(default_factory=dict[str, str])
     urgencies: frozenset[str] = frozenset()
     default_urgency: str = "standard"
     runners: Mapping[str, HeldRunner] = field(default_factory=dict[str, HeldRunner])
@@ -119,4 +129,12 @@ class ActivityReader(Protocol):
 
     def validate_runner_rows(self, rows: Sequence[FactRow]) -> None:
         """Refuse a runner store whose shape would not take ``rows``."""
+        ...
+
+    def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
+        """The given ``owner/repo`` names the forge does not hold yet; one lookup per repository."""
+        ...
+
+    def check_pulls(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]:
+        """The forge's answer for each pull seed item, writing nothing; one request."""
         ...

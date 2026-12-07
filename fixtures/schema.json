@@ -2554,6 +2554,13 @@
           "default": null,
           "title": "Checks"
         },
+        "commits": {
+          "items": {
+            "$ref": "#/$defs/Commit"
+          },
+          "title": "Commits",
+          "type": "array"
+        },
         "repo": {
           "pattern": "^[a-z0-9][a-z0-9-]*$",
           "title": "Repo",

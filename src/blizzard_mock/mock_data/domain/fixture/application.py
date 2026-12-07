@@ -102,6 +102,7 @@ class DeclarationView:
             fixture = document.fixture
             if isinstance(fixture, ShellFixture):
                 for kind, items, field in (
+                    ("forge", fixture.forges, "slug"),
                     ("project", fixture.projects, "slug"),
                     ("person", fixture.people, "key"),
                     ("urgency", fixture.urgencies, "slug"),

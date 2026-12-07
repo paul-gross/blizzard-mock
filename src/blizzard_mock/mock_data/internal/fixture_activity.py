@@ -55,7 +55,8 @@ _FACTS: dict[str, tuple[str, set[str]]] = {
             "chunk_pause_facts": {"paused", "set_at", "set_by"},
             "route_created": {"runner_id", "seq"},
             "route_released": {"seq"},
-            "artifacts": {"name", "node_name", "data", "seq"},
+            "artifacts": {"name", "node_id", "node_name", "kind", "data", "seq"},
+            "chunk_bounces": {"cause", "recorded_at"},
             "chunk_work_refs": {"source", "ref"},
         }.items()
     },
@@ -65,6 +66,8 @@ _FACTS: dict[str, tuple[str, set[str]]] = {
 
 class ProbeForge(Protocol):
     def seed_batch(self, items: Sequence[ForgeItem], *, check: bool) -> Sequence[SeedResult]: ...
+
+    def lookup(self, owner: str, name: str) -> object | None: ...
 
 
 def _list(config: Mapping[str, object], name: str) -> list[dict[str, object]]:
@@ -187,6 +190,33 @@ class StoreActivityReader:
             sources={str(item["slug"]): str(item.get("locator")) for item in _list(config, "work_sources")},
             repositories={
                 str(item["slug"]): f"{item.get('owner')}/{item.get('repo')}" for item in _list(config, "repositories")
+            },
+            base_branches={
+                str(item["slug"]): str(item["base_branch"])
+                for item in _list(config, "repositories")
+                if item.get("base_branch")
+            },
+            landing_policies={
+                str(item["slug"]): str(item["landing_policy"])
+                for item in _list(config, "repositories")
+                if item.get("landing_policy")
+            },
+            project_repositories={
+                str(item["slug"]): frozenset(str(name) for name in cast(list[object], item.get("repositories") or []))
+                for item in _list(config, "projects")
+            },
+            repository_branches={
+                str(item["slug"]): {
+                    str(slug): str(branch)
+                    for slug, branch in cast(dict[str, object], item.get("repository_branches") or {}).items()
+                }
+                for item in _list(config, "projects")
+            },
+            repository_forges={
+                str(item["slug"]): str(item["forge"]) for item in _list(config, "repositories") if item.get("forge")
+            },
+            forge_bases={
+                str(item["slug"]): str(item["api_base"]) for item in _list(config, "forges") if item.get("api_base")
             },
             urgencies=frozenset(str(item["slug"]) for item in _list(config, "urgencies")),
             default_urgency=str(settings.get("default_urgency") or "standard"),
@@ -322,3 +352,10 @@ class StoreActivityReader:
             if ref is not None:
                 found.setdefault(ref, []).append(str(row["chunk_id"]))
         return found
+
+    def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
+        forge = self._forge()
+        return frozenset(full for full in repositories if forge.lookup(*full.split("/", 1)) is None)
+
+    def check_pulls(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]:
+        return self._forge().seed_batch(items, check=True)

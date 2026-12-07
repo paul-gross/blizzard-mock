@@ -21,6 +21,7 @@ from ...hub.question_seed import compose_question
 from ...ids import ARTIFACT_PREFIX, DEPENDENCY_PREFIX, TRANSITION_PREFIX
 from ..graph_structure import GraphStructure
 from ..models import Chunk, Done, NeedsHuman, Paused, Stopped, WaitingOnHuman
+from .delivery import PullFacts, commit_artifact, covering, delivery_rows, place_bounces
 from .snapshot import HUB_SOURCE
 from .timeline import (
     HUB,
@@ -29,6 +30,7 @@ from .timeline import (
     Visit,
     build_timeline,
     claimed_shape,
+    delivery_instants,
     history_instants,
     is_dated,
     status_facts,
@@ -39,7 +41,7 @@ OPERATOR = "operator"
 _ROUTE_PREFIX = "route"
 
 #: Statuses whose claimed chunk holds a live route: a pause brakes the worker and keeps the claim.
-CLAIMED = ("running", "paused", "waiting_on_human", "needs_human")
+CLAIMED = ("running", "delivering", "paused", "waiting_on_human", "needs_human")
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,8 @@ class Placement:
     source_linked: datetime | None
     #: Whether the chunk is one the hub minted for a hub item, so its ``chunks`` and work-ref rows already exist.
     adopted: bool = False
+    #: Each declared pull request as the forge holds it.
+    pulls: Sequence[PullFacts] = ()
 
 
 def derived_id(prefix: str, chunk_id: str, label: str, at: datetime) -> str:
@@ -81,7 +85,11 @@ def mint_anchor(chunk: Chunk, anchor: datetime, placement: Placement) -> tuple[d
     link, created = placement.source_linked, placement.project_created
     if link is None:
         return anchor, None
-    facts = [*history_instants(chunk, anchor), *(at for _, at in status_facts(chunk, anchor))]
+    facts = [
+        *history_instants(chunk, anchor),
+        *(at for _, at in status_facts(chunk, anchor)),
+        *delivery_instants(chunk, anchor),
+    ]
     first = min(facts, default=anchor)
     if link > first and (created is None or created <= first):
         if not is_dated(chunk):
@@ -234,6 +242,7 @@ def compose_chunk_rows(
     """Every row of one chunk the apply creates."""
     anchor, minted = (anchor, None) if placement.adopted else mint_anchor(chunk, anchor, placement)
     timeline = build_timeline(claimed_shape(chunk, placement.graph), placement.graph, anchor, minted)
+    timeline, bounces = place_bounces(chunk, placement.graph, timeline)
     chunk_id, at = placement.chunk_id, timeline.minted
     rows: list[FactRow] = []
     if not placement.adopted:
@@ -272,12 +281,18 @@ def compose_chunk_rows(
         rows.append(FactRow("chunk_promoted", {"chunk_id": chunk_id, "promoted_at": at}))
     if isinstance(chunk, Done) and not timeline.visits:
         author = HUB_RUNNER_ID if placement.runner_id is None else placement.runner_id
-        rows += compose_lease_rows(chunk_id=chunk_id, epoch=1, runner_id=author, minted_at=at)
-        rows.append(_transition(placement, source=None, target=TERMINAL, choice=None, epoch=1, author=author, at=at))
+        epoch = max((bounce.epoch for bounce in bounces), default=0) + 1
+        rows += compose_lease_rows(chunk_id=chunk_id, epoch=epoch, runner_id=author, minted_at=at)
+        rows.append(
+            _transition(placement, source=None, target=TERMINAL, choice=None, epoch=epoch, author=author, at=at)
+        )
     rows += _visit_rows(placement, timeline)
     rows += _route_rows(placement, chunk, timeline, workspace)
     rows += _artifact_rows(chunk, placement, timeline, contents)
     rows += _status_rows(chunk, placement, timeline, usernames)
+    rows += delivery_rows(
+        chunk, chunk_id, timeline, bounces, placement.pulls, placement.refs, seq=len(chunk.artifacts) + 1
+    )
     return rows
 
 
@@ -285,8 +300,13 @@ def _artifact_rows(
     chunk: Chunk, placement: Placement, timeline: Timeline, contents: Mapping[int, str]
 ) -> list[FactRow]:
     rows: list[FactRow] = []
+    commits = covering(chunk, placement.pulls)
     for sequence, (index, artifact) in enumerate(enumerate(chunk.artifacts), start=1):
         visit = next(v for v in reversed(timeline.visits) if v.node.name == artifact.node)
+        if index in commits:
+            label = f"{artifact.name}/{index}"
+            rows.append(commit_artifact(placement.chunk_id, visit, artifact.name, commits[index], sequence, label))
+            continue
         rows.append(
             compose_artifact(
                 chunk_id=placement.chunk_id,
@@ -387,7 +407,8 @@ def _waiting_rows(
         rows += seed.rows
     if chunk.decision is not None:
         imposed = chunk.decision.imposed_by
-        epoch = current.epoch if imposed is not None else max(1, current.epoch - 1)
+        arrived = timeline.visits[-2].epoch if len(timeline.visits) > 1 else current.epoch
+        epoch = current.epoch if imposed is not None else arrived
         rows += compose_decision(
             chunk_id=placement.chunk_id,
             node_id=current.node.node_id,

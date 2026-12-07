@@ -324,6 +324,7 @@ class PullRequest(Model):
     checks: Literal["pending", "passed"] | None = None
     title: str | None = None
     body: Text | None = None
+    commits: list[Commit] = Field(default_factory=list[Commit])
 
 
 class Artifact(Model):

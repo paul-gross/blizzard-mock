@@ -1,13 +1,14 @@
 """The activity kind's rows: the facts each status derives from, ids that survive a retry, and one column set per
 table."""
 
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 from blizzard_mock.mock_data.domain.facts import FactRow
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityRecords
-from blizzard_mock.mock_data.domain.fixture.persistence import EntropyNeed, LedgerEntry, StoreInputs
+from blizzard_mock.mock_data.domain.fixture.persistence import EntropyNeed, ForgePull, LedgerEntry, StoreInputs
 from tests.test_fixture_activity import NOW, fixture, plan, structure
 
 HOUR = timedelta(hours=1)
@@ -286,7 +287,9 @@ def test_a_stopped_chunk_a_runner_claimed_holds_a_route_the_stop_released() -> N
     assert table(rows, "route_token_minted")
 
 
-def _adopted(chunk: str, **changes: Any) -> tuple[list[FactRow], list[LedgerEntry]]:
+def _adopted(
+    chunk: str, found: Mapping[str, Any] | None = None, **changes: Any
+) -> tuple[list[FactRow], list[LedgerEntry]]:
     from tests.test_fixture_activity import (
         BACKLOG_HUB_ITEM,
         ActivityHandler,
@@ -298,7 +301,7 @@ def _adopted(chunk: str, **changes: Any) -> tuple[list[FactRow], list[LedgerEntr
 
     handlers: Any = {
         "activity": ActivityHandler(
-            Reader(world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"})))
+            Reader(world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"}), **(found or {})))
         )
     }
     documents = [
@@ -331,3 +334,22 @@ def test_a_done_hub_items_chunk_leaves_a_pending_close_intent_and_no_closure() -
     [intent] = table(rows, "close_intents")
     assert (intent["chunk_id"], intent["source"], intent["ref"], intent["retired_at"]) == ("ch_hub", "hub", "12", None)
     assert table(rows, "delivery_landed")
+
+
+def test_a_hub_items_chunk_not_done_with_a_landing_leaves_a_pending_close_intent_and_no_closure() -> None:
+    from tests.test_fixture_activity_delivery import DELIVERY
+
+    rows, _ = _adopted(
+        "  - {key: a, work: [hi], repositories: [r, w], status: delivering, node: deliver, runner: box, "
+        "pull_requests: [{repo: r, branch: feat, state: merged, at: -1h}, {repo: w, branch: feat, state: open}]}\n",
+        DELIVERY,
+        pulls={"a/o/r": ForgePull(41, "head", "merge"), "a/o/w": ForgePull(42, "head")},
+    )
+    assert not table(rows, "work_item_closures")
+    [intent] = table(rows, "close_intents")
+    assert (intent["source"], intent["ref"], intent["enqueued_at"], intent["retired_at"]) == (
+        "hub",
+        "12",
+        NOW - HOUR,
+        None,
+    )

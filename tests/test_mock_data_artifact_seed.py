@@ -17,6 +17,7 @@ from blizzard_mock.mock_data.domain.hub.artifact_seed import (
     ArtifactCompositionError,
     compose_artifact,
     generate_asset_content,
+    git_commit_branch,
 )
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -53,6 +54,7 @@ def test_compose_artifact_git_commit_lands_the_pinned_ref() -> None:
     assert row.values["forge"] is None
     assert row.values["produced_at"] == _NOW
     assert str(row.values["artifact_id"]).startswith("art_")
+    assert git_commit_branch(str(row.values["data"])) == "feature/x"
 
 
 def test_compose_artifact_git_commit_carries_an_optional_forge() -> None:

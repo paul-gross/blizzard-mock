@@ -38,28 +38,39 @@ class EntropyNeed(NamedTuple):
     token: bool
 
 
+class ForgePull(NamedTuple):
+    """A pull request as the forge holds it; ``merge_commit_sha`` is the commit its merge put on the base."""
+
+    number: int
+    head_sha: str
+    merge_commit_sha: str | None = None
+
+
 @dataclass(frozen=True)
 class StoreInputs:
     """A contributor's composing inputs: tenant, apply instant, the answers to its entropy needs (``identities``,
-    ``token_hashes``), and ``hub_ids``, the hub's ids as read after config apply.
-
-    What the write phase learned, for the kinds that name other kinds' records: ``issue_ids`` maps an issue key to its
-    ledger id ``<owner>/<repo>#<number>``, ``hub_item_chunks`` a hub item key to the chunk the hub minted for it,
-    ``hub_item_refs`` a hub item key to its ref in the ``hub`` work source, ``graphs`` a graph name to its effective
-    structure, ``project_created`` a project id to its creation instant, and ``source_links`` a (project id, work
-    source id) to the earliest instant the link was set. All are read after ``config apply``."""
+    ``token_hashes``), ``hub_ids`` as read after config apply, and what the write phase learned for the kinds that name
+    other kinds' records."""
 
     tenant: str
     instant: datetime
     identities: Mapping[tuple[str, str], str]
     token_hashes: Mapping[tuple[str, str], str]
     hub_ids: Mapping[tuple[str, str], str]
+    #: An issue key's ledger id ``<owner>/<repo>#<number>``.
     issue_ids: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: A hub item key's chunk, as the hub minted it.
     hub_item_chunks: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: A hub item key's ref in the ``hub`` work source.
     hub_item_refs: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: A graph name's effective structure.
     graphs: Mapping[str, GraphStructure] = field(default_factory=dict[str, GraphStructure])
+    #: A project id's creation instant.
     project_created: Mapping[str, datetime] = field(default_factory=dict[str, datetime])
+    #: The earliest instant a (project id, work source id) link was set.
     source_links: Mapping[tuple[str, str], datetime] = field(default_factory=dict[tuple[str, str], datetime])
+    #: A pull request's seed key's forge answer, as the forge wrote it.
+    pulls: Mapping[str, ForgePull] = field(default_factory=dict[str, ForgePull])
 
 
 class StoreContributor(Protocol):

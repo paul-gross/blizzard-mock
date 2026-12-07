@@ -8,7 +8,8 @@ from ...facts import FactRow
 from ...ids import CHUNK_PREFIX
 from ..application import Intention
 from ..models import Chunk
-from ..persistence import EntropyNeed, LedgerEntry, StoreBatch, StoreInputs
+from ..persistence import EntropyNeed, ForgePull, LedgerEntry, StoreBatch, StoreInputs
+from .delivery import PlannedPull, PullFacts
 from .handler import WorkRef
 from .rows import Placement, compose_chunk_rows
 from .self_runner import SELF, SelfRunner, imposed_by
@@ -150,6 +151,7 @@ class ActivityRecords:
             project_created=inputs.project_created.get(project_id),
             source_linked=inputs.source_links.get((project_id, sources[0][0])) if sources else None,
             adopted=item.action == "adopt-write",
+            pulls=_pulls(item, inputs),
         )
         return compose_chunk_rows(
             chunk,
@@ -161,6 +163,40 @@ class ActivityRecords:
             if chunk.runner == SELF
             else chunk.runner or "workspace",
         )
+
+
+def _pulls(item: Intention, inputs: StoreInputs) -> list[PullFacts]:
+    """Each declared pull request as the forge holds it: as its check answered, else as its write returned."""
+    found: list[PullFacts] = []
+    for pull in cast(Sequence[PlannedPull], item.context.get("pulls", ())):
+        forge = _forge_pull(pull, inputs)
+        if forge is None:
+            raise ValueError(f"the forge returned no number and head for pull request {pull.key}")
+        if pull.state == "merged" and forge.merge_commit_sha is None:
+            raise ValueError(f"the forge returned no merge commit for merged pull request {pull.key}")
+        found.append(
+            PullFacts(
+                pull.index,
+                pull.slug,
+                pull.repo,
+                pull.branch,
+                pull.state,
+                forge.number,
+                forge.head_sha,
+                pull.api_base,
+                forge.merge_commit_sha,
+            )
+        )
+    return found
+
+
+def _forge_pull(pull: PlannedPull, inputs: StoreInputs) -> ForgePull | None:
+    held = pull.held
+    if held is None:
+        return inputs.pulls.get(pull.key)
+    if held.number is None or held.head_sha is None:
+        return None
+    return ForgePull(held.number, held.head_sha, held.merge_commit_sha)
 
 
 def _hub_id(inputs: StoreInputs, kind: str, key: str) -> str:

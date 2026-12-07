@@ -2,7 +2,9 @@ import json
 
 import httpx2 as httpx
 import pytest
+import yaml
 
+from blizzard_mock.mock_data.domain.fixture.graph_structure import LAND_ACTION, structure_of_definition
 from blizzard_mock.mock_data.domain.fixture.tenant import TenantRecord
 from blizzard_mock.mock_data.internal.fixture_hub import (
     GraphSync,
@@ -328,6 +330,7 @@ def test_graph_structure_reads_the_nodes_choices_and_edges_of_each_named_effecti
             200,
             json={
                 "entry_node_id": "n1",
+                "definition_yaml": "name: gated\nentry: build\nnodes: {}\n",
                 "nodes": [
                     {
                         "node_id": "n1",
@@ -349,9 +352,9 @@ def test_graph_structure_reads_the_nodes_choices_and_edges_of_each_named_effecti
     graph = found["gated"]
     assert set(found) == {"gated"}
     assert (graph.graph_id, graph.entry_node_id) == ("g_new", "n1")
-    assert [(node.node_id, node.name, node.executor, node.judged_by) for node in graph.nodes] == [
-        ("n1", "build", "runner", "graph"),
-        ("n2", "signoff", "hub", "human"),
+    assert [(node.node_id, node.name, node.executor, node.judged_by, node.action) for node in graph.nodes] == [
+        ("n1", "build", "runner", "graph", None),
+        ("n2", "signoff", "hub", "human", None),
     ]
     build = graph.node("build")
     assert build is not None
@@ -369,3 +372,59 @@ def test_graph_structure_refuses_a_node_without_an_id() -> None:
 
     with pytest.raises(HubRefusal):
         read_graph_structures("http://localhost:1234", "first", {"gated"}, transport=httpx.MockTransport(handle))
+
+
+_LANDING = """\
+name: landing
+entry: build
+nodes:
+  build:
+    executor: runner
+    judgement:
+      choices:
+        built: {to: deliver}
+  deliver:
+    executor: hub
+    action: land
+    bounce_cap: 3
+    judgement:
+      choices:
+        landed: {to: done}
+        conflict: {to: build}
+  record:
+    executor: hub
+    action: record-findings
+    judgement:
+      choices:
+        recorded: {to: done}
+"""
+
+
+def test_a_held_and_a_declared_graph_give_the_same_land_node_and_cap() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/graphs":
+            return httpx.Response(200, json=[{"name": "landing", "graph_id": "g", "effective": True}])
+        node = {"executor": "hub", "judged_by": "graph"}
+        return httpx.Response(
+            200,
+            json={
+                "entry_node_id": "n1",
+                "definition_yaml": _LANDING,
+                "nodes": [
+                    {**node, "node_id": "n1", "name": "build", "executor": "runner", "judged_by": "worker"},
+                    {**node, "node_id": "n2", "name": "deliver", "action": "land"},
+                    {**node, "node_id": "n3", "name": "record", "action": "record-findings"},
+                ],
+                "edges": [],
+            },
+        )
+
+    held = read_graph_structures("http://localhost:1234", "first", {"landing"}, transport=httpx.MockTransport(handle))
+    declared = structure_of_definition(yaml.safe_load(_LANDING))
+    assert declared is not None
+    for graph in (held["landing"], declared):
+        assert [(node.name, node.action, node.bounce_cap) for node in graph.nodes] == [
+            ("build", None, None),
+            ("deliver", LAND_ACTION, 3),
+            ("record", "record-findings", None),
+        ]

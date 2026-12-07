@@ -3,7 +3,7 @@
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import Boolean, DateTime, Engine, Integer, MetaData, Table, create_engine
@@ -11,6 +11,8 @@ from sqlalchemy import Boolean, DateTime, Engine, Integer, MetaData, Table, crea
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityRecords, References
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldChunk, derive_status
 from blizzard_mock.mock_data.domain.fixture.application import ApplicationRefusal
+from blizzard_mock.mock_data.domain.fixture.backlog import SeedResult
+from blizzard_mock.mock_data.domain.fixture.persistence import ReadFixtureStore
 from blizzard_mock.mock_data.domain.fixture.records import compose_store_batch
 from blizzard_mock.mock_data.internal.fixture_activity import StoreActivityReader
 from blizzard_mock.mock_data.internal.fixture_ledger import read_ledger
@@ -202,3 +204,55 @@ def test_a_held_chunk_reads_every_fact_an_operator_or_the_hub_may_add_and_comple
     chunk = "  - {key: x, work: [i1], status: ready}\n"
     [item] = plan(fixture(chunk), _Held(_world(), adapter)).intentions
     assert item.action == "create"
+
+
+class _Forge:
+    def __init__(self) -> None:
+        self.batches: list[tuple[list[Mapping[str, object]], bool]] = []
+        self.looked: list[tuple[str, str]] = []
+
+    def seed_batch(self, items: Sequence[Mapping[str, object]], *, check: bool) -> Sequence[SeedResult]:
+        self.batches.append((list(items), check))
+        return [SeedResult(str(item["key"]), True) for item in items]
+
+    def lookup(self, owner: str, name: str) -> object | None:
+        self.looked.append((owner, name))
+        return None if name == "fresh" else object()
+
+
+class _EmptyStore:
+    def query_keyed(
+        self, table: str, column: str, keys: Collection[str], required: set[str]
+    ) -> list[Mapping[str, object]]:
+        return []
+
+
+def test_the_reader_resolves_repository_branches_and_links_and_checks_pulls_without_writing() -> None:
+    forge = _Forge()
+    config: dict[str, object] = {
+        "repositories": [
+            {"slug": "r", "owner": "o", "repo": "r", "base_branch": "main", "landing_policy": "fast-forward"},
+            {"slug": "w", "owner": "o", "repo": "w", "base_branch": "dev"},
+        ],
+        "projects": [{"slug": "default", "repositories": ["r"], "repository_branches": {"r": "trunk"}}],
+    }
+    adapter = StoreActivityReader(
+        instant=NOW,
+        tenant=lambda: "ten_1",
+        ledger=lambda: {},
+        store=lambda: cast(ReadFixtureStore, _EmptyStore()),
+        config=lambda: config,
+        graphs=lambda names: {},
+        sources=lambda: {},
+        forge=lambda: forge,
+        projects=lambda: {},
+        self_runner=lambda: pytest.fail("no runner read"),
+    )
+    snapshot = adapter.snapshot(frozenset(), References())
+    assert snapshot.base_branches == {"r": "main", "w": "dev"}
+    assert snapshot.landing_policies == {"r": "fast-forward"}
+    assert snapshot.project_repositories == {"default": frozenset({"r"})}
+    assert snapshot.repository_branches == {"default": {"r": "trunk"}}
+    assert adapter.absent_repositories({"o/fresh", "o/r"}) == frozenset({"o/fresh"})
+    [result] = adapter.check_pulls([{"op": "pull", "key": "c/o/r"}])
+    assert result.key == "c/o/r" and forge.batches == [([{"op": "pull", "key": "c/o/r"}], True)]

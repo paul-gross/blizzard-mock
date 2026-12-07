@@ -2816,6 +2816,15 @@ def test_create_bounce_refuses_a_non_object_envelope(tmp_path: Path) -> None:
     assert "JSON object" in result.output
 
 
+def test_create_bounce_refuses_a_cause_outside_its_choices(tmp_path: Path) -> None:
+    url, _meta = _full_hub_store(tmp_path)
+    result = _runner().invoke(
+        cli, ["create", "bounce", "--store", "hub", "--url", url, "--chunk", "ch_1", "--cause", "poll-timeout"]
+    )
+    assert result.exit_code != 0
+    assert "--cause" in result.output
+
+
 def test_create_bounce_refuses_the_runner_store(tmp_path: Path) -> None:
     result = _runner().invoke(
         cli, ["create", "bounce", "--store", "runner", "--url", f"sqlite:///{tmp_path / 'r.db'}", "--chunk", "ch_1"]

@@ -9,7 +9,12 @@ from typing import Any, Literal
 import pytest
 
 from blizzard_mock.mock_data.domain.facts import FactRow
-from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler, ActivitySnapshot, HeldRunner, References
+from blizzard_mock.mock_data.domain.fixture.activity import (
+    ActivityHandler,
+    ActivitySnapshot,
+    HeldRunner,
+    References,
+)
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldAnswer, HeldArtifact, HeldChunk, HeldQuestion
 from blizzard_mock.mock_data.domain.fixture.activity.self_runner import HeldMirror
 from blizzard_mock.mock_data.domain.fixture.application import (
@@ -20,6 +25,7 @@ from blizzard_mock.mock_data.domain.fixture.application import (
     plan_application,
     validate_application,
 )
+from blizzard_mock.mock_data.domain.fixture.backlog import ForgeItem, SeedResult
 from blizzard_mock.mock_data.domain.fixture.graph_structure import GraphStructure, structure_of_definition
 from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
 from blizzard_mock.mock_data.internal.fixture_loader import parse_fixture
@@ -63,9 +69,19 @@ class Reader:
         self.named: Mapping[tuple[str, str], list[str]] = {}
         self.chunks: Mapping[str, HeldChunk] = {}
         self.asked: list[Collection[str]] = []
+        self.checked: list[list[ForgeItem]] = []
+        self.pulls: Mapping[str, SeedResult] = {}
+        self.absent: frozenset[str] = frozenset()
         self.held_mirrors: Mapping[str, HeldMirror] = {}
         self.leases: list[Mapping[str, str]] = []
         self.validated: list[Sequence[FactRow]] = []
+
+    def absent_repositories(self, repositories: Collection[str]) -> frozenset[str]:
+        return frozenset(repositories) & self.absent
+
+    def check_pulls(self, items: Sequence[ForgeItem]) -> Sequence[SeedResult]:
+        self.checked.append(list(items))
+        return [self.pulls.get(str(item["key"]), SeedResult(str(item["key"]), True)) for item in items]
 
     def snapshot(self, graphs: frozenset[str], references: References) -> ActivitySnapshot:
         self.references = references
@@ -166,19 +182,6 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
 @pytest.mark.parametrize(
     ("chunk", "field"),
     [
-        ("{key: c, work: [i1], status: ready, pull_requests: [{repo: r, branch: b, state: open}]}", "pull_requests"),
-        (
-            "{key: c, work: [i1], status: ready, artifacts: [{name: x, kind: git_commit, node: build, repo: r, "
-            "branch: b}]}",
-            "git_commit artifacts",
-        ),
-        ("{key: c, work: [i1], status: ready, bounces: [{cause: conflict, at: -1h}]}", "bounces"),
-        ("{key: c, work: [i1], status: delivering, node: deliver, runner: box}", "status delivering"),
-        (
-            "{key: c, work: [i1], status: needs_human, node: build, runner: box, "
-            "escalation: {cause: bounce-cap, at: -1h}}",
-            "escalation cause bounce-cap",
-        ),
         (
             "{key: c, work: [i1], status: running, node: build, runner: box, usage: [{kind: spawn, node: build, "
             "model: m, input_tokens: 1, output_tokens: 1, cost_usd: 1.0}]}",

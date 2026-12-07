@@ -99,10 +99,15 @@ def test_batch_atomic_and_merged_lifecycle(tmp_path: Path) -> None:
         assert detail["merged"] is True
         assert detail["created_at"].startswith("2026-01-01T00:00:00")
         assert bare_git(tmp_path, "show", "-s", "--format=%aI", result["head_sha"]).endswith("Z")
+        merge = bare_git(tmp_path, "rev-parse", "main").strip()
+        assert result["merge_commit_sha"] == merge != result["head_sha"]
         assert client.delete(f"/repos/{REPO}/git/refs/heads/seed").status_code == 204
         again = client.post("/_seed/batch", json={"items": [pull]})
         assert again.status_code == 200, again.text
         assert again.json()["results"][0]["head_sha"] == result["head_sha"]
+        assert again.json()["results"][0]["merge_commit_sha"] == merge
+        checked = client.post("/_seed/batch", json={"items": [pull], "check": True}).json()["results"][0]
+        assert checked["merge_commit_sha"] == merge
         assert not again.json()["results"][0].get("differs")
 
 

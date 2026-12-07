@@ -19,7 +19,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from blizzard_mock.clock import SystemClock
 
 from ..domain.facts import FactRow
-from ..domain.fixture.activity import ActivityHandler, ActivityRecords, WorkRef, hub_item_chunks, issue_ids
+from ..domain.fixture.activity import (
+    ActivityHandler,
+    ActivityRecords,
+    WorkRef,
+    hub_item_chunks,
+    issue_ids,
+)
 from ..domain.fixture.activity.self_runner import (
     MirrorInputs,
     SelfRunnerWriter,
@@ -70,7 +76,7 @@ from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
 from .fixture_activity import StoreActivityReader
-from .fixture_backlog_writer import Record, write_forge_items, write_hub_items
+from .fixture_backlog_writer import Record, write_forge_items, write_hub_items, write_pulls
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
 from .fixture_forge_plan import plan_forge_repositories
@@ -1332,6 +1338,7 @@ def _write(
                     minted_id=f"{item.context['owner']}/{item.context['repo']}",
                 )
     write_forge_items(plan.intentions, lambda: collaborators.forge(environment, environment.forge_url), record)
+    pulls = write_pulls(plan.intentions, lambda: collaborators.forge(environment, environment.forge_url))
     opened: list[ReadStoreAccess] = []
 
     def next_ref() -> int:
@@ -1386,7 +1393,7 @@ def _write(
         intentions = tuple(resolved)
     # Store writes follow config writes, so a row may name a record the same apply created.
     inputs = _store_inputs(
-        StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
+        StoreInputs(tenant, instant, minted, token_hashes, hub_ids, pulls=pulls),
         loaded,
         tenant,
         plan.intentions,
