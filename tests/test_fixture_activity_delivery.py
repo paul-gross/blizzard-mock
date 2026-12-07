@@ -6,11 +6,12 @@ from typing import Any, cast
 
 import pytest
 
+from blizzard_mock.mock_data.domain.fixture.activity import ActivityHandler
 from blizzard_mock.mock_data.domain.fixture.activity.delivery import PlannedPull
-from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, ApplicationRefusal
+from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, ApplicationRefusal, plan_application
 from blizzard_mock.mock_data.domain.fixture.backlog import BATCH_ITEMS, SeedResult
 from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
-from tests.test_fixture_activity import NOW, Reader, fixture, held, line_of, plan, world
+from tests.test_fixture_activity import NOW, BacklogStub, Reader, document, fixture, held, line_of, plan, world
 
 #: The env every case plans against: ``r`` and ``w`` linked to the default project, landing on ``main``, on one forge.
 DELIVERY: dict[str, Any] = {
@@ -196,6 +197,20 @@ def test_a_bounce_cap_escalation_plans_one_bounce_past_the_cap_and_is_refused_at
     [item] = planned(bounce_capped(6)).intentions
     assert item.action == "create"
     refused_at(bounce_capped(5), "bounce-cap", "follows more than 5 bounces at node deliver, not 5")
+
+
+def test_a_pull_request_takes_its_api_base_from_a_forge_declared_in_the_same_apply() -> None:
+    shell = document(
+        "fixture: 1\nkind: shell\nname: s\nforges: [{slug: fresh, kind: github, api_base: 'http://127.0.0.1:9100/'}]\n"
+        "repositories: [{slug: r, name: r, forge: fresh, owner: o, repo: r, base_branch: main, credential: c}]\n",
+        "shell.yaml",
+    )
+    reader = delivery_reader(repository_forges={}, forge_bases={})
+    result = plan_application(
+        [document(fixture(DELIVERING)), shell], {"activity": ActivityHandler(reader), "shell": BacklogStub()}
+    )
+    [pull] = pulls_of(result)
+    assert pull.api_base == "http://127.0.0.1:9100"
 
 
 def test_a_delivering_chunks_open_pull_request_is_sent_with_stable_defaults_and_checks_pending() -> None:
