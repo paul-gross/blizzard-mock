@@ -71,6 +71,11 @@ class ClaimNextBody(BaseModel):
     strict: bool = False
 
 
+class RecoveryRekeyBody(BaseModel):
+    chunk_id: str
+    route_id: str
+
+
 class ReleaseIncompleteBindingBody(BaseModel):
     chunk_id: str
     epoch: int

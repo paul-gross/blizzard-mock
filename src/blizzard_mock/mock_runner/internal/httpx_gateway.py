@@ -122,6 +122,9 @@ class HttpxHubGateway:
     def release_incomplete_binding(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return self._post(f"{_API}/chunks/{chunk_id}/release-incomplete-binding", body)
 
+    def rekey_for_recovery(self, chunk_id: str, route_id: str) -> tuple[int, dict[str, Any]]:
+        return self._post(f"{_API}/chunks/{chunk_id}/route-token/recovery", {}, params={"route_id": route_id})
+
     def get_chunk(self, chunk_id: str) -> tuple[int, dict[str, Any]]:
         return self._get(f"{_API}/chunks/{chunk_id}")
 
@@ -148,9 +151,11 @@ class HttpxHubGateway:
             self.nonclaim_refusal = None
             return 0, {"error": f"GET {path} failed: {exc}"}
 
-    def _post(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def _post(
+        self, path: str, body: dict[str, Any], *, params: dict[str, Any] | None = None
+    ) -> tuple[int, dict[str, Any]]:
         try:
-            return self._result(self._client.post(path, json=body, headers=self._headers))
+            return self._result(self._client.post(path, json=body, params=params, headers=self._headers))
         except httpx.HTTPError as exc:
             self.response_headers = {}
             self.nonclaim_refusal = None

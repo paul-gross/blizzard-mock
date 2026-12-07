@@ -194,6 +194,10 @@ class MockRunnerService:
             self._held.pop(chunk_id, None)
         return self._observed(status, response)
 
+    def rekey_for_recovery(self, chunk_id: str, route_id: str) -> dict[str, Any]:
+        status, response = self._gw.rekey_for_recovery(chunk_id, route_id)
+        return self._observed(status, response)
+
     @staticmethod
     def _select_next(entries: list[dict[str, Any]], *, strict: bool, capacity: int = 1) -> dict[str, Any] | None:
         entries = [entry for entry in entries if entry.get("environments_wanted", 1) <= capacity]
