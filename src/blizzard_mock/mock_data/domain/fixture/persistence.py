@@ -47,7 +47,8 @@ class StoreInputs:
     ledger id ``<owner>/<repo>#<number>``, ``hub_item_chunks`` a hub item key to the chunk the hub minted for it,
     ``hub_item_refs`` a hub item key to its ref in the ``hub`` work source, ``graphs`` a graph name to its effective
     structure, ``project_created`` a project id to its creation instant, and ``source_links`` a (project id, work
-    source id) to the earliest instant the link was set. All are read after ``config apply``."""
+    source id) to the earliest instant the link was set. All are read after ``config apply``. ``pulls`` maps a pull
+    request's seed key to the number and ``head_sha`` the forge returned as it wrote the pull request."""
 
     tenant: str
     instant: datetime
@@ -60,6 +61,7 @@ class StoreInputs:
     graphs: Mapping[str, GraphStructure] = field(default_factory=dict[str, GraphStructure])
     project_created: Mapping[str, datetime] = field(default_factory=dict[str, datetime])
     source_links: Mapping[tuple[str, str], datetime] = field(default_factory=dict[tuple[str, str], datetime])
+    pulls: Mapping[str, tuple[int, str]] = field(default_factory=dict[str, tuple[int, str]])
 
 
 class StoreContributor(Protocol):

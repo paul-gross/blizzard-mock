@@ -23,7 +23,6 @@ from ..domain.fixture.activity import (
     ActivityHandler,
     ActivityRecords,
     WorkRef,
-    delivery_interim_refusals,
     hub_item_chunks,
     issue_ids,
 )
@@ -70,7 +69,7 @@ from ..domain.ids import mint
 from ..domain.schema_contract import SchemaDriftError
 from ..domain.seeding import SeedIntegrityError
 from .fixture_activity import StoreActivityReader
-from .fixture_backlog_writer import Record, write_forge_items, write_hub_items
+from .fixture_backlog_writer import Record, write_forge_items, write_hub_items, write_pulls
 from .fixture_environment import FixtureEnvironment, resolve_environment
 from .fixture_forge import FixtureForge, ForgeRepository
 from .fixture_forge_plan import plan_forge_repositories
@@ -891,7 +890,6 @@ def _plan(
             _handlers(reader, loaded.documents, prefix, loaded.environment, collaborators, instant, seed),
             prefix,
         )
-        delivery_interim_refusals([document for document in loaded.documents if document.fixture.kind == "activity"])
         repositories: tuple[tuple[Intention, bool, bool], ...] = ()
         if prefix:
             forge = collaborators.forge(loaded.environment, loaded.environment.forge_url)
@@ -1283,6 +1281,7 @@ def _write(
                     minted_id=f"{item.context['owner']}/{item.context['repo']}",
                 )
     write_forge_items(plan.intentions, lambda: collaborators.forge(environment, environment.forge_url), record)
+    pulls = write_pulls(plan.intentions, lambda: collaborators.forge(environment, environment.forge_url))
     opened: list[ReadStoreAccess] = []
 
     def next_ref() -> int:
@@ -1341,7 +1340,7 @@ def _write(
         intentions,
         loaded.ledger,
         _store_inputs(
-            StoreInputs(tenant, instant, minted, token_hashes, hub_ids),
+            StoreInputs(tenant, instant, minted, token_hashes, hub_ids, pulls=pulls),
             loaded,
             tenant,
             plan.intentions,

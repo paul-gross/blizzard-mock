@@ -13,7 +13,6 @@ from blizzard_mock.mock_data.domain.fixture.activity import (
     ActivitySnapshot,
     HeldRunner,
     References,
-    delivery_interim_refusals,
 )
 from blizzard_mock.mock_data.domain.fixture.activity.held import HeldAnswer, HeldArtifact, HeldChunk, HeldQuestion
 from blizzard_mock.mock_data.domain.fixture.application import (
@@ -166,29 +165,6 @@ def test_a_chunk_in_each_status_is_planned_for_creation() -> None:
         ("chunk", key, "create") for key in ("nr", "rd", "rn", "ps", "wq")
     ]
     assert result.differences == ()
-
-
-@pytest.mark.parametrize(
-    ("chunk", "field"),
-    [
-        ("{key: c, work: [i1], status: ready, pull_requests: [{repo: r, branch: b, state: open}]}", "pull_requests"),
-        (
-            "{key: c, work: [i1], status: ready, artifacts: [{name: x, kind: git_commit, node: build, repo: r, "
-            "branch: b}]}",
-            "git_commit artifacts",
-        ),
-        ("{key: c, work: [i1], status: ready, bounces: [{cause: conflict, at: -1h}]}", "bounces"),
-        ("{key: c, work: [i1], status: delivering, node: deliver, runner: box}", "status delivering"),
-        (
-            "{key: c, work: [i1], status: needs_human, node: build, runner: box, "
-            "escalation: {cause: bounce-cap, at: -1h}}",
-            "escalation cause bounce-cap",
-        ),
-    ],
-)
-def test_a_delivery_field_is_refused_at_its_line_until_the_apply_writes_it(chunk: str, field: str) -> None:
-    with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:\d+: {field} is not yet applied"):
-        delivery_interim_refusals([document(fixture(f"  - {chunk}\n"))])
 
 
 @pytest.mark.parametrize(

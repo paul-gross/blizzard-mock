@@ -45,7 +45,8 @@ _FACTS: dict[str, tuple[str, set[str]]] = {
             "chunk_pause_facts": {"paused", "set_at", "set_by"},
             "route_created": {"runner_id", "seq"},
             "route_released": {"seq"},
-            "artifacts": {"name", "node_name", "data", "seq"},
+            "artifacts": {"name", "node_id", "node_name", "kind", "data", "seq"},
+            "chunk_bounces": {"cause", "recorded_at"},
             "chunk_work_refs": {"source", "ref"},
         }.items()
     },
@@ -165,6 +166,12 @@ class StoreActivityReader:
                     for slug, branch in cast(dict[str, object], item.get("repository_branches") or {}).items()
                 }
                 for item in _list(config, "projects")
+            },
+            repository_forges={
+                str(item["slug"]): str(item["forge"]) for item in _list(config, "repositories") if item.get("forge")
+            },
+            forge_bases={
+                str(item["slug"]): str(item["api_base"]) for item in _list(config, "forges") if item.get("api_base")
             },
             urgencies=frozenset(str(item["slug"]) for item in _list(config, "urgencies")),
             default_urgency=str(settings.get("default_urgency") or "standard"),

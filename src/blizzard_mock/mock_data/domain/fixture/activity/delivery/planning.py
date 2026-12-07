@@ -1,6 +1,6 @@
-"""Pull requests, landings and bounces: the step-3 refusals, and each pull request expanded into its forge seed item.
+"""Planning a chunk's delivery: the step-3 refusals, and each pull request expanded into its forge seed item.
 
-A *land node* is a graph node whose hub action is :data:`~..graph_structure.LAND_ACTION`. The rules that need no read
+A *land node* is a graph node whose hub action is :data:`~...graph_structure.LAND_ACTION`. The rules that need no read
 are made in :func:`static_refusals`; those that need the chunk's graph and the env's repositories in
 :func:`expand`, which also builds each pull request's ``pull`` item. Every refusal yields the path of the field at
 fault in its chunk.
@@ -11,12 +11,12 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Protocol
 
-from ..application import Difference
-from ..backlog import BATCH_ITEMS, ForgeItem, SeedResult, pack
-from ..fillers.text import generate_text
-from ..graph_structure import DEFAULT_BOUNCE_CAP, LAND_ACTION, GraphNode, GraphStructure
-from ..models import Chunk, Delivering, Done, NeedsHuman, PullRequest
-from .timeline import Timeline, TimelineRefusal, instant
+from ...application import Difference
+from ...backlog import BATCH_ITEMS, ForgeItem, SeedResult, pack
+from ...fillers.text import generate_text
+from ...graph_structure import DEFAULT_BOUNCE_CAP, LAND_ACTION, GraphNode, GraphStructure
+from ...models import Chunk, Delivering, Done, NeedsHuman, PullRequest
+from ..timeline import Timeline, TimelineRefusal, instant
 
 Path = tuple[str | int, ...]
 
@@ -70,6 +70,10 @@ class Places(Protocol):
         """The slugs of the repositories linked to the project."""
         ...
 
+    def api_base(self, slug: str) -> str | None:
+        """The ``api_base`` of the forge record the repository lives on."""
+        ...
+
     def username(self, key: str) -> str | None: ...
 
 
@@ -88,6 +92,8 @@ class PlannedPull:
     state: str
     at: datetime
     item: ForgeItem = field(repr=False)
+    #: The ``api_base`` of the repository's forge record, which its origin and pull request addresses are under.
+    api_base: str = ""
     batch: int = 0
     held: SeedResult | None = None
 
@@ -96,22 +102,8 @@ class PlannedPull:
         return str(self.item["key"])
 
 
-def unwritten(chunk: Chunk) -> Iterator[tuple[Path, str]]:
-    """Each delivery field the chunk declares, with its path in the chunk, while the apply writes none of them."""
-    if chunk.pull_requests:
-        yield ("pull_requests",), "pull_requests"
-    for index, artifact in enumerate(chunk.artifacts):
-        if artifact.kind == "git_commit":
-            yield ("artifacts", index, "kind"), "git_commit artifacts"
-    if chunk.bounces:
-        yield ("bounces",), "bounces"
-    if isinstance(chunk, Delivering):
-        yield ("status",), "status delivering"
-    if _bounce_capped(chunk):
-        yield ("escalation", "cause"), "escalation cause bounce-cap"
-
-
-def _bounce_capped(chunk: Chunk) -> bool:
+def bounce_capped(chunk: Chunk) -> bool:
+    """Whether the chunk is escalated for crossing its land node's bounce cap."""
     return isinstance(chunk, NeedsHuman) and chunk.escalation.cause == "bounce-cap"
 
 
@@ -170,7 +162,7 @@ def graph_refusals(chunk: Chunk, structure: GraphStructure, timeline: Timeline) 
                 f"bounce cause {bounce.cause} is neither a choice of a node with action {LAND_ACTION} nor "
                 f"{POLL_TIMEOUT}",
             )
-    if isinstance(chunk, NeedsHuman) and _bounce_capped(chunk):
+    if isinstance(chunk, NeedsHuman) and bounce_capped(chunk):
         if current is None or not at_land:
             yield ("escalation", "cause"), f"a bounce-cap escalation is made at a node with action {LAND_ACTION}"
             return
@@ -222,6 +214,9 @@ def expand(
         branch = places.base_branch(project, pull.repo)
         if branch is None:
             raise DeliveryRefusal((*base_path, "repo"), f"repository {pull.repo} has no base branch")
+        api_base = places.api_base(pull.repo)
+        if api_base is None:
+            raise DeliveryRefusal((*base_path, "repo"), f"repository {pull.repo} names no forge record")
         at = _at(pull, base_path, timeline, anchor)
         pulls.append(
             PlannedPull(
@@ -233,6 +228,7 @@ def expand(
                 pull.state,
                 at,
                 _item(chunk.key, index, pull, full, branch, at, places, seed=seed, prefix=prefix),
+                api_base=api_base.rstrip("/"),
             )
         )
     if isinstance(chunk, Delivering):

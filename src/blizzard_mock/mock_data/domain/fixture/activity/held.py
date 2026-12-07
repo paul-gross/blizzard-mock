@@ -33,7 +33,10 @@ FACT_TABLES = (
     "chunk_pause_facts",
     "route_created",
     "artifacts",
+    "chunk_bounces",
 )
+#: The kind of an artifact that points at a pushed branch; its ``content`` here is the branch alone.
+GIT_COMMIT = "git_commit"
 
 
 @dataclass(frozen=True)
@@ -70,9 +73,13 @@ class HeldQuestion:
 
 @dataclass(frozen=True)
 class HeldArtifact:
+    """One held artifact; a ``git_commit``'s ``content`` is its branch. ``hub`` marks one at a hub node."""
+
     name: str
     node: str
     content: str
+    kind: str = "asset"
+    hub: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,6 +122,8 @@ class HeldChunk:
     #: Whether the chunk holds a gate decision, and the runner whose configuration imposed it.
     decided: bool = False
     imposer: str | None = None
+    #: Each bounce's cause and when it was recorded, oldest first.
+    bounces: tuple[tuple[str, datetime], ...] = ()
 
 
 def derive_status(held: HeldChunk) -> str:
@@ -213,28 +222,44 @@ def _runner(rows: Rows, route: Mapping[str, object] | None) -> str | None:
     return max(owners)[1] if owners else None
 
 
-def _path(rows: Rows, names: Names, entry: str | None) -> tuple[tuple[str, ...], tuple[str | None, ...], str | None]:
-    """The nodes visited in order, the choice out of each, and the node the terminal was reached from."""
+@dataclass(frozen=True)
+class _Path:
+    """The nodes visited in order, the choice out of each, the epoch of each where a transition carries it, and the
+    node the terminal was reached from."""
+
+    nodes: tuple[str, ...] = ()
+    choices: tuple[str | None, ...] = ()
+    epochs: tuple[int | None, ...] = ()
+    done_from: str | None = None
+
+
+def _path(rows: Rows, names: Names, entry: str | None) -> _Path:
+    """A visit's epoch is the one the transition out of it carries, or the one that brought it with no origin."""
     moves = sorted(rows.get("transitions", ()), key=_order)
     if not moves:
         standing = (names.node(entry),) if entry is not None and rows.get("lease_facts") else ()
-        return standing, (None,) * len(standing), None
+        return _Path(standing, (None,) * len(standing), (None,) * len(standing))
     path: list[str] = []
     choices: list[str | None] = []
+    epochs: list[int | None] = []
     done_from: str | None = None
     for position, move in enumerate(moves):
         source, target = move["from_node_id"], str(move["to_node_id"])
+        epoch = int(str(move["epoch"]))
         if source is not None:
             if position == 0:
                 path.append(names.node(str(source)))
                 choices.append(None)
+                epochs.append(None)
             choices[-1] = None if move.get("choice_name") is None else str(move["choice_name"])
+            epochs[-1] = epoch
         if target == TERMINAL:
             done_from = None if source is None else names.node(str(source))
         else:
             path.append(names.node(target))
             choices.append(None)
-    return tuple(path), tuple(choices), done_from
+            epochs.append(epoch if source is None else None)
+    return _Path(tuple(path), tuple(choices), tuple(epochs), done_from)
 
 
 def _newest(rows: Rows, table: str, column: str) -> Mapping[str, object] | None:
@@ -270,8 +295,9 @@ def held_chunk(chunk: Mapping[str, object], rows: Rows, names: Names) -> HeldChu
     target = None if movement is None else movement[1]
     node_id = target or entry
     terminal = movement is not None and movement == ("transition", TERMINAL)
-    path, choices, done_from = _path(rows, names, entry)
+    walked = _path(rows, names, entry)
     minted = {int(str(row["epoch"])): _at(row, "minted_at") for row in rows.get("lease_facts", ())}
+    standing = max(minted, default=None)
     pause = _newest(rows, "chunk_pause_facts", "set_at")
     stop = _newest(rows, "chunk_stopped", "stopped_at")
     escalation = _newest(rows, "escalations", "recorded_at")
@@ -295,12 +321,12 @@ def held_chunk(chunk: Mapping[str, object], rows: Rows, names: Names) -> HeldChu
         terminal=terminal,
         hub_node=movement is not None and node_id is not None and names.nodes.get(node_id, ("", ""))[1] == "hub",
         node=TERMINAL if terminal else None if node_id is None else names.node(node_id),
-        done_from=done_from,
+        done_from=walked.done_from,
         runner=None if runner is None else names.runners.get(runner, runner),
         touched=any(rows.get(table) for table in FACT_TABLES),
-        path=path,
-        choices=choices,
-        entered=tuple(minted.get(position + 1) for position in range(len(path))),
+        path=walked.nodes,
+        choices=walked.choices,
+        entered=tuple(_entered(minted, standing if epoch is None else epoch) for epoch in walked.epochs),
         work=tuple(
             sorted(
                 (names.sources.get(str(row["source"]), str(row["source"])), str(row["ref"]))
@@ -313,8 +339,7 @@ def held_chunk(chunk: Mapping[str, object], rows: Rows, names: Names) -> HeldChu
             if row["released_at"] is None
         ),
         artifacts=tuple(
-            HeldArtifact(str(row["name"]), str(row["node_name"]), str(row["data"]))
-            for row in sorted(rows.get("artifacts", ()), key=lambda row: int(str(row["seq"])))
+            _artifact(row, names) for row in sorted(rows.get("artifacts", ()), key=lambda row: int(str(row["seq"])))
         ),
         pause=None if pause is None else (str(pause["set_by"]), _at(pause, "set_at")),
         stop=None if stop is None else (str(stop["stopped_by"]), _at(stop, "stopped_at")),
@@ -328,4 +353,28 @@ def held_chunk(chunk: Mapping[str, object], rows: Rows, names: Names) -> HeldChu
         questions=_questions(rows),
         decided=decision is not None,
         imposer=None if imposer is None else names.runners.get(str(imposer), str(imposer)),
+        bounces=tuple(
+            sorted(
+                ((str(row["cause"]), _at(row, "recorded_at")) for row in rows.get("chunk_bounces", ())),
+                key=lambda b: b[1],
+            )
+        ),
+    )
+
+
+def _entered(minted: Mapping[int, datetime], epoch: int | None) -> datetime | None:
+    """When the visit holding ``epoch`` began; a visit no transition left holds the newest epoch."""
+    return None if epoch is None else minted.get(epoch)
+
+
+def _artifact(row: Mapping[str, object], names: Names) -> HeldArtifact:
+    kind = str(row.get("kind") or "asset")
+    data = str(row["data"])
+    node_id = row.get("node_id")
+    return HeldArtifact(
+        str(row["name"]),
+        str(row["node_name"]),
+        data.partition(":")[0] if kind == GIT_COMMIT else data,
+        kind,
+        node_id is not None and names.nodes.get(str(node_id), ("", ""))[1] == "hub",
     )

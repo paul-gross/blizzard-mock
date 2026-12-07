@@ -17,6 +17,7 @@ from ..graph_structure import GraphStructure, structure_of_definition
 from ..models import (
     ActivityFixture,
     Chunk,
+    Forge,
     GraphDefinition,
     HubItem,
     Issue,
@@ -52,6 +53,7 @@ from .timeline import (
     TimelineRefusal,
     build_timeline,
     claimed_shape,
+    delivery_instants,
     instant,
     status_facts,
     visited_nodes,
@@ -167,6 +169,14 @@ class _World:
             return frozenset()
         return None
 
+    def api_base(self, slug: str) -> str | None:
+        declared = self.declared("repository", slug)
+        forge = declared.forge if isinstance(declared, Repository) else self.snapshot.repository_forges.get(slug)
+        if forge is None:
+            return None
+        record = self.declared("forge", forge)
+        return record.api_base if isinstance(record, Forge) else self.snapshot.forge_bases.get(forge)
+
     def urgency_known(self, slug: str) -> bool:
         return self.declared("urgency", slug) is not None or slug in self.snapshot.urgencies or not self.snapshot.known
 
@@ -192,14 +202,6 @@ class _World:
 
     def graph_known(self, name: str) -> bool:
         return self.declared("graph", name) is not None or name in self.snapshot.graphs or not self.snapshot.known
-
-
-def delivery_interim_refusals(documents: Sequence[Document]) -> None:
-    """Refuse the first delivery field a chunk declares while the apply writes none, after the plan has refused or
-    reconciled it and before anything is written."""
-    for entry in _entries(documents):
-        for path, name in delivery.unwritten(entry.chunk):
-            raise entry.refuse(path, f"{name} is not yet applied")
 
 
 def interim_refusals(documents: Sequence[Document]) -> None:
@@ -279,6 +281,7 @@ class ActivityHandler:
                     pass
                 for index, step in enumerate(entry.chunk.history):
                     _check_time(step.at, ("history", index, "at"))
+                delivery_instants(entry.chunk, _NOMINAL)
             except TimelineRefusal as exc:
                 raise entry.refuse(exc.path, str(exc)) from None
         for position, path, message in delivery.duplicate_branches(list(enumerate(entry.chunk for entry in entries))):
@@ -381,6 +384,7 @@ class ActivityHandler:
                 field=f"artifacts.{index}.content",
             )
             for index, artifact in enumerate(chunk.artifacts)
+            if artifact.content is not None
         }
         return _Resolved(entry, project, urgency, graph, work, usernames, contents, anchor, timeline, tuple(pulls))
 
@@ -429,6 +433,10 @@ class ActivityHandler:
             self._check_decision(entry, world, current.node.name, current.node.judged_by)
         for path, message in delivery.graph_refusals(chunk, structure, timeline):
             raise entry.refuse(path, message)
+        try:
+            delivery.place_bounces(chunk, structure, timeline)
+        except DeliveryRefusal as exc:
+            raise entry.refuse(exc.path, str(exc)) from None
         return timeline
 
     def _check_decision(self, entry: _Entry, world: _World, node: str, judged_by: str) -> None:

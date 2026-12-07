@@ -11,7 +11,7 @@ from datetime import datetime
 from ..application import Difference
 from ..models import Chunk, Done, NeedsHuman, Paused, Question, Stopped, WaitingOnHuman
 from ..time import is_relative, resolve_fixture_instant
-from .held import HeldArtifact, HeldChunk, HeldQuestion, derive_status
+from .held import GIT_COMMIT, HeldArtifact, HeldChunk, HeldQuestion, derive_status
 
 
 @dataclass(frozen=True)
@@ -76,32 +76,69 @@ def _moves(found: _Found, chunk: Chunk, held: HeldChunk) -> None:
         found.time(f"history.{index}.at", held.entered[index], step.at)
 
 
+def _added(item: HeldArtifact) -> bool:
+    """Whether a held artifact is one the hub's polling or the apply writes beside the declared ones: a commit
+    pointer, or an asset at a hub node."""
+    return item.kind == GIT_COMMIT or item.hub
+
+
 def _artifacts(found: _Found, declared: Declared, held: HeldChunk) -> None:
-    """Give each declared artifact a held one of its name, node and content, then report the declarations left over."""
+    """Give each declared artifact a held one of its name, node, kind and content (a commit's branch), then report the
+    declarations left over and any held artifact neither declared nor added beside them."""
     chunk = declared.chunk
+
+    def shape(item: HeldArtifact) -> tuple[str, str, str, str]:
+        return item.name, item.node, item.kind, item.content
+
+    def content(index: int) -> str:
+        artifact = chunk.artifacts[index]
+        return str(artifact.branch) if artifact.kind == GIT_COMMIT else declared.contents[index]
+
     spare = list(held.artifacts)
     unpaired: list[int] = []
     for index, artifact in enumerate(chunk.artifacts):
-        wanted = HeldArtifact(artifact.name, artifact.node, declared.contents[index])
-        if wanted in spare:
-            spare.remove(wanted)
+        wanted = (artifact.name, artifact.node, artifact.kind, content(index))
+        match = next((item for item in spare if shape(item) == wanted), None)
+        if match is not None:
+            spare.remove(match)
         else:
             unpaired.append(index)
     for index in unpaired:
         artifact = chunk.artifacts[index]
-        named = (artifact.name, artifact.node)
-        other = next((item for item in spare if (item.name, item.node) == named), None)
+        named = (artifact.name, artifact.node, artifact.kind)
+        other = next((item for item in spare if shape(item)[:3] == named), None)
         if other is not None:
             spare.remove(other)
-            found.check(f"artifacts.{index}.content", other.content, declared.contents[index])
+            field = "branch" if artifact.kind == GIT_COMMIT else "content"
+            found.check(f"artifacts.{index}.{field}", other.content, content(index))
         else:
             found.check(f"artifacts.{index}", None, f"{artifact.name} at {artifact.node}")
-    if "artifacts" in chunk.model_fields_set and not unpaired and spare:
+    if "artifacts" in chunk.model_fields_set and not unpaired and any(not _added(item) for item in spare):
         found.check(
             "artifacts",
-            [f"{item.name} at {item.node}" for item in held.artifacts],
+            [f"{item.name} at {item.node}" for item in held.artifacts if not _added(item)],
             [f"{item.name} at {item.node}" for item in chunk.artifacts],
         )
+
+
+def _bounces(found: _Found, chunk: Chunk, held: HeldChunk) -> None:
+    """Compare the declared bounces by cause, and those declared at an absolute time by it too."""
+    if "bounces" not in chunk.model_fields_set:
+        return
+    causes = sorted(cause for cause, _ in held.bounces)
+    if causes != sorted(bounce.cause for bounce in chunk.bounces):
+        found.check("bounces", [cause for cause, _ in held.bounces], [bounce.cause for bounce in chunk.bounces])
+        return
+    spare = list(held.bounces)
+    for index, bounce in enumerate(chunk.bounces):
+        if is_relative(bounce.at):
+            continue
+        at = resolve_fixture_instant(bounce.at, spare[0][1] if spare else held.bounces[0][1])
+        if (bounce.cause, at) in spare:
+            spare.remove((bounce.cause, at))
+            continue
+        other = next((stamp for cause, stamp in spare if cause == bounce.cause), None)
+        found.time(f"bounces.{index}.at", other, bounce.at)
 
 
 def _question(
@@ -200,6 +237,7 @@ def differences(declared: Declared, held: HeldChunk) -> list[Difference]:
     if "after" in chunk.model_fields_set:
         found.check("after", sorted(held.after), sorted(chunk.after))
     _artifacts(found, declared, held)
+    _bounces(found, chunk, held)
     if status == chunk.status:
         _status_facts(found, declared, held)
     return found.differences

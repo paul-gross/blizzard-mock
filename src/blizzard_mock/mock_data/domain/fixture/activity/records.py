@@ -9,6 +9,7 @@ from ...ids import CHUNK_PREFIX
 from ..application import Intention
 from ..models import Chunk
 from ..persistence import EntropyNeed, LedgerEntry, StoreBatch, StoreInputs
+from .delivery import PlannedPull, PullFacts
 from .handler import WorkRef
 from .rows import Placement, compose_chunk_rows
 
@@ -148,6 +149,7 @@ class ActivityRecords:
             project_created=inputs.project_created.get(project_id),
             source_linked=inputs.source_links.get((project_id, sources[0][0])) if sources else None,
             adopted=item.action == "adopt-write",
+            pulls=_pulls(item, inputs),
         )
         return compose_chunk_rows(
             chunk,
@@ -157,6 +159,21 @@ class ActivityRecords:
             contents=cast(Mapping[int, str], context["contents"]),
             workspace=chunk.runner or "workspace",
         )
+
+
+def _pulls(item: Intention, inputs: StoreInputs) -> list[PullFacts]:
+    """Each declared pull request with the number and branch head the forge holds it at: those its check answered,
+    else those its write returned."""
+    found: list[PullFacts] = []
+    for pull in cast(Sequence[PlannedPull], item.context.get("pulls", ())):
+        held = pull.held
+        number, head = (held.number, held.head_sha) if held is not None else inputs.pulls.get(pull.key, (None, None))
+        if number is None or head is None:
+            raise ValueError(f"the forge returned no number and head for pull request {pull.key}")
+        found.append(
+            PullFacts(pull.index, pull.repo, pull.full_name, pull.branch, pull.state, number, head, pull.api_base)
+        )
+    return found
 
 
 def _hub_id(inputs: StoreInputs, kind: str, key: str) -> str:

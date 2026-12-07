@@ -12,11 +12,13 @@ from blizzard_mock.mock_data.domain.fixture.backlog import BATCH_ITEMS, SeedResu
 from blizzard_mock.mock_data.domain.fixture.persistence import LedgerEntry
 from tests.test_fixture_activity import NOW, Reader, fixture, held, line_of, plan, world
 
-#: The env every case plans against: ``r`` and ``w`` linked to the default project, landing on ``main``.
+#: The env every case plans against: ``r`` and ``w`` linked to the default project, landing on ``main``, on one forge.
 DELIVERY: dict[str, Any] = {
     "repositories": {"r": "o/r", "w": "o/w", "loose": "o/loose"},
     "base_branches": {"r": "main", "w": "main", "loose": "main"},
     "project_repositories": {"default": frozenset({"r", "w"})},
+    "repository_forges": {"r": "gh", "w": "gh", "loose": "gh"},
+    "forge_bases": {"gh": "http://127.0.0.1:9000"},
 }
 
 DELIVERING = (

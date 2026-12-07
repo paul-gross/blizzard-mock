@@ -84,6 +84,9 @@ class ActivitySnapshot:
     #: The slugs of the repositories linked to each project, and the base branch each project overrides, by project.
     project_repositories: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
     repository_branches: Mapping[str, Mapping[str, str]] = field(default_factory=dict[str, Mapping[str, str]])
+    #: The forge record each repository lives on, by the repository's slug, and each forge record's ``api_base``.
+    repository_forges: Mapping[str, str] = field(default_factory=dict[str, str])
+    forge_bases: Mapping[str, str] = field(default_factory=dict[str, str])
     urgencies: frozenset[str] = frozenset()
     default_urgency: str = "standard"
     runners: Mapping[str, HeldRunner] = field(default_factory=dict[str, HeldRunner])
