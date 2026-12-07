@@ -11,7 +11,7 @@ from datetime import datetime
 from ..application import Difference
 from ..models import Chunk, Done, NeedsHuman, Paused, Question, Stopped, WaitingOnHuman
 from ..time import is_relative, resolve_fixture_instant
-from .held import HeldChunk, HeldQuestion, derive_status
+from .held import HeldArtifact, HeldChunk, HeldQuestion, derive_status
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,8 @@ def _moves(found: _Found, chunk: Chunk, held: HeldChunk) -> None:
         node = held.done_from if isinstance(chunk, Done) and held.terminal else held.node
         found.check("node", node, chunk.node)
     if not chunk.history:
+        if "history" in chunk.model_fields_set and len(held.path) > 1:
+            found.check("history", list(held.path), [])
         return
     expected = [step.node for step in chunk.history] + ([] if chunk.node is None else [chunk.node])
     if list(held.path) != expected:
@@ -75,18 +77,31 @@ def _moves(found: _Found, chunk: Chunk, held: HeldChunk) -> None:
 
 
 def _artifacts(found: _Found, declared: Declared, held: HeldChunk) -> None:
-    unmatched = list(held.artifacts)
-    for index, artifact in enumerate(declared.chunk.artifacts):
-        named = [item for item in held.artifacts if (item.name, item.node) == (artifact.name, artifact.node)]
-        if not named:
-            found.check(f"artifacts.{index}", None, f"{artifact.name} at {artifact.node}")
-            continue
-        content = declared.contents[index]
-        match = next((item for item in unmatched if item in named and item.content == content), None)
-        if match is None:
-            found.check(f"artifacts.{index}.content", named[-1].content, content)
+    """Give each declared artifact a held one of its name, node and content, then report the declarations left over."""
+    chunk = declared.chunk
+    spare = list(held.artifacts)
+    unpaired: list[int] = []
+    for index, artifact in enumerate(chunk.artifacts):
+        wanted = HeldArtifact(artifact.name, artifact.node, declared.contents[index])
+        if wanted in spare:
+            spare.remove(wanted)
         else:
-            unmatched.remove(match)
+            unpaired.append(index)
+    for index in unpaired:
+        artifact = chunk.artifacts[index]
+        named = (artifact.name, artifact.node)
+        other = next((item for item in spare if (item.name, item.node) == named), None)
+        if other is not None:
+            spare.remove(other)
+            found.check(f"artifacts.{index}.content", other.content, declared.contents[index])
+        else:
+            found.check(f"artifacts.{index}", None, f"{artifact.name} at {artifact.node}")
+    if "artifacts" in chunk.model_fields_set and not unpaired and spare:
+        found.check(
+            "artifacts",
+            [f"{item.name} at {item.node}" for item in held.artifacts],
+            [f"{item.name} at {item.node}" for item in chunk.artifacts],
+        )
 
 
 def _question(

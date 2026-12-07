@@ -712,14 +712,32 @@ def test_questions_sharing_a_text_are_each_matched_with_their_own_held_one() -> 
     assert (difference.field, difference.env, difference.fixture) == ("questions.1.options", ["z"], ["b"])
 
 
-def test_each_declared_artifact_needs_a_held_one_of_its_own_content() -> None:
-    artifacts = ", ".join("{name: n, kind: asset, node: build, content: x}" for _ in range(2))
+@pytest.mark.parametrize(
+    ("kept", "contents", "differences"),
+    [
+        (["alpha", "beta"], ["beta", "alpha"], []),
+        (["alpha", "beta"], ["beta", "beta"], [("artifacts.1.content", "alpha")]),
+        (["alpha", "beta"], ["gamma", "beta"], [("artifacts.0.content", "alpha")]),
+        (["alpha", "beta"], ["alpha", "beta", "beta"], [("artifacts.2", None)]),
+        (["same", "same"], ["same", "same", "same"], [("artifacts.2", None)]),
+        (["alpha", "beta"], ["alpha"], [("artifacts", ["n at build", "n at build"])]),
+        (["alpha"], [], [("artifacts", ["n at build"])]),
+    ],
+)
+def test_each_declared_artifact_is_matched_with_a_held_one_of_its_own(
+    kept: list[str], contents: list[str], differences: list[tuple[str, object]]
+) -> None:
+    artifacts = ", ".join(f"{{name: n, kind: asset, node: build, content: {content}}}" for content in contents)
     chunk = f"  - {{key: c, work: [i1], status: running, node: build, runner: box, artifacts: [{artifacts}]}}\n"
-    same = (HeldArtifact("n", "build", "x"), HeldArtifact("n", "build", "x"))
-    running = held(live_route=True, runner="box", artifacts=same)
-    assert comparing(chunk, running).differences == ()
-    mixed = replace(running, artifacts=(same[0], HeldArtifact("n", "build", "y")))
-    assert [d.field for d in comparing(chunk, mixed).differences] == ["artifacts.1.content"]
+    state = held(live_route=True, runner="box", artifacts=tuple(HeldArtifact("n", "build", item) for item in kept))
+    assert [(d.field, d.env) for d in comparing(chunk, state).differences] == differences
+
+
+def test_a_history_declared_empty_is_compared_with_a_chunk_that_moved() -> None:
+    state = held(path=("build", "signoff"), choices=("built",), entered=(NOW, NOW))
+    assert comparing("  - {key: c, work: [i1], status: ready}\n", state).differences == ()
+    [difference] = comparing("  - {key: c, work: [i1], status: ready, history: []}\n", state).differences
+    assert difference.field == "history"
 
 
 def test_a_prerequisite_list_declared_empty_is_compared_and_an_undeclared_one_is_not() -> None:
