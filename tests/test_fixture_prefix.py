@@ -333,3 +333,55 @@ def test_thread_authors_and_reserved_runner_identity():
         ("p-explicit", "outside", "outside"),
     ]
     assert [x.model_dump() for x in (shell, backlog, runners, activity)] == original
+
+
+def test_two_prefixed_copies_declare_different_branches() -> None:
+    activity = ActivityFixture.model_validate(
+        {
+            "fixture": 1,
+            "kind": "activity",
+            "name": "log",
+            "chunks": [
+                {
+                    "key": "chunk",
+                    "status": "ready",
+                    "work": ["external"],
+                    "pull_requests": [
+                        {
+                            "repo": "shared",
+                            "branch": "feat/x",
+                            "state": "open",
+                            "commits": [{"message": "m", "author": "person", "at": "-1h", "files": {"a": "b"}}],
+                        }
+                    ],
+                    "artifacts": [
+                        {"name": "commit", "kind": "git_commit", "node": "build", "repo": "shared", "branch": "feat/x"},
+                        {"name": "notes", "kind": "asset", "node": "build"},
+                    ],
+                }
+            ],
+        }
+    )
+    shell = ShellFixture.model_validate(
+        {
+            "fixture": 1,
+            "kind": "shell",
+            "name": "s",
+            "people": [
+                {"key": "person", "username": "p", "display_name": "P", "email": "p@example.com", "role": "guest"}
+            ],
+        }
+    )
+    copies: list[tuple[str, str | None, str | None, str]] = []
+    for prefix in ("a-", "b-"):
+        _, result = prefix_fixtures([shell, activity], prefix)
+        assert isinstance(result, ActivityFixture)
+        [chunk] = result.chunks
+        [pull] = chunk.pull_requests
+        assert pull.repo == "shared"
+        copies.append((pull.branch, chunk.artifacts[0].branch, chunk.artifacts[1].branch, pull.commits[0].author))
+    assert copies == [
+        ("a-feat/x", "a-feat/x", None, "a-person"),
+        ("b-feat/x", "b-feat/x", None, "b-person"),
+    ]
+    assert activity.chunks[0].pull_requests[0].branch == "feat/x"

@@ -42,7 +42,8 @@ class Exit:
 
 @dataclass(frozen=True)
 class Visit:
-    """One stay at a node. Visit ``n`` holds lease epoch ``n``; the transition out of it carries that epoch."""
+    """One stay at a node, holding lease epoch ``epoch``; the transition out of it carries that epoch. Visits take
+    ascending epochs, ``n`` for visit ``n`` until bounces that take their own are placed between them."""
 
     epoch: int
     node: GraphNode
@@ -102,9 +103,29 @@ def history_instants(chunk: Chunk, anchor: datetime) -> list[datetime]:
     return [instant(step.at, anchor, ("history", index, "at")) for index, step in enumerate(chunk.history)]
 
 
+def landing_instants(chunk: Chunk, anchor: datetime) -> list[datetime]:
+    """Each merged pull request's declared ``at``."""
+    return [
+        instant(pull.at, anchor, ("pull_requests", index, "at"))
+        for index, pull in enumerate(chunk.pull_requests)
+        if pull.state == "merged" and pull.at is not None
+    ]
+
+
+def delivery_instants(chunk: Chunk, anchor: datetime) -> list[datetime]:
+    """The delivery facts the chunk is minted no later than: each bounce, and each merged pull request's ``at``."""
+    found = [instant(bounce.at, anchor, ("bounces", index, "at")) for index, bounce in enumerate(chunk.bounces)]
+    return found + landing_instants(chunk, anchor)
+
+
 def is_dated(chunk: Chunk) -> bool:
     """Whether the chunk declares any instant of its own; an undated chunk is minted when the apply allows."""
-    return bool(chunk.history) or isinstance(chunk, Paused | Stopped | NeedsHuman | WaitingOnHuman)
+    return (
+        bool(chunk.history)
+        or bool(chunk.bounces)
+        or any(pull.state == "merged" and pull.at is not None for pull in chunk.pull_requests)
+        or isinstance(chunk, Paused | Stopped | NeedsHuman | WaitingOnHuman)
+    )
 
 
 def question_instants(question: Question, anchor: datetime) -> tuple[datetime, datetime | None]:
@@ -183,10 +204,9 @@ def claimed_shape(chunk: Chunk, structure: GraphStructure) -> Chunk:
 def build_timeline(chunk: Chunk, structure: GraphStructure, anchor: datetime, minted: datetime | None) -> Timeline:
     """The chunk's visits on ``structure``, refusing what the hub would derive otherwise.
 
-    A step's ``at`` is when its visit began; the visit is left when the next begins. The current node is entered one
-    second after the last step, or with no history at the status's own earliest fact, else at ``anchor``; a ``done``
-    chunk leaves its last visit one second after it began. ``minted`` defaults to the chunk's first dated fact.
-    """
+    A step's ``at`` is when its visit began, left when the next begins. The current node is entered a second after the
+    last step, else at its status's earliest fact or ``anchor``, or its earliest landing if sooner. ``minted`` defaults
+    to the chunk's first dated fact."""
     entries: list[tuple[str, datetime, int | None]] = []
     stamps = history_instants(chunk, anchor)
     for index, step in enumerate(chunk.history):
@@ -197,12 +217,10 @@ def build_timeline(chunk: Chunk, structure: GraphStructure, anchor: datetime, mi
     if chunk.node is not None:
         if stamps:
             entered = stamps[-1] + STEP
-        elif facts:
-            entered = min(at for _, at in facts)
         else:
-            entered = anchor
+            entered = min([min(at for _, at in facts) if facts else anchor, *landing_instants(chunk, anchor)])
         entries.append((chunk.node, entered, None))
-    first = min([*stamps, *(at for _, at in facts)], default=None)
+    first = min([*stamps, *(at for _, at in facts), *delivery_instants(chunk, anchor)], default=None)
     start = minted if minted is not None else first if first is not None else anchor
     visits: list[Visit] = []
     owned = chunk.runner

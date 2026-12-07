@@ -29,12 +29,15 @@ Group = tuple[ForgeItem, ...]
 
 @dataclass(frozen=True)
 class SeedResult:
-    """The forge's answer for one label or issue: ``created`` when it holds no such key."""
+    """The forge's answer for one label, issue or pull request: ``created`` when it holds no such key. A pull request
+    carries its branch's ``head_sha`` and, once merged, the ``merge_commit_sha`` its merge put on the base."""
 
     key: str
     created: bool
     number: int | None = None
     differs: Mapping[str, object] = field(default_factory=dict[str, object])
+    head_sha: str | None = None
+    merge_commit_sha: str | None = None
 
 
 @dataclass(frozen=True)

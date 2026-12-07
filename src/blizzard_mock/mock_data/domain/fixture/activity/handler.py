@@ -5,17 +5,19 @@ not apply is refused in :meth:`ActivityHandler.validate`, before any hub request
 """
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import cast
 
 from ..application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
 from ..backlog import issue_ledger_id
+from ..enums import LandingPolicy
 from ..fillers.text import generate_text
 from ..graph_structure import GraphStructure, structure_of_definition
 from ..models import (
     ActivityFixture,
     Chunk,
+    Forge,
     GraphDefinition,
     HubItem,
     Issue,
@@ -33,6 +35,7 @@ from ..models import (
 )
 from . import delivery, self_runner, usage_events
 from .compare import Declared, differences
+from .delivery import DeliveryRefusal, PlannedPull
 from .held import HeldChunk, derive_status
 from .rows import records_runner
 from .snapshot import (
@@ -50,6 +53,7 @@ from .timeline import (
     TimelineRefusal,
     build_timeline,
     claimed_shape,
+    delivery_instants,
     instant,
     status_facts,
     visited_nodes,
@@ -57,7 +61,9 @@ from .timeline import (
 
 #: The statuses whose issues no live chunk holds any longer.
 FINISHED = ("done", "stopped")
-_UNAPPLIED = (delivery.unapplied, self_runner.unapplied, usage_events.unapplied)
+_UNAPPLIED = (self_runner.unapplied, usage_events.unapplied)
+#: The landing policy a repository that names none lands by, as the hub defaults it.
+_DEFAULT_LANDING: LandingPolicy = "merge-on-checks"
 
 Path = tuple[str | int, ...]
 
@@ -137,6 +143,40 @@ class _World:
             return f"{declared.owner}/{declared.repo}"
         return self.snapshot.repositories.get(slug)
 
+    def base_branch(self, project: str, slug: str) -> str | None:
+        declared = self.declared("project", project)
+        overrides = declared.repository_branches if isinstance(declared, Project) else None
+        if overrides is None:
+            overrides = self.snapshot.repository_branches.get(project, {})
+        if slug in overrides:
+            return overrides[slug]
+        repository = self.declared("repository", slug)
+        return repository.base_branch if isinstance(repository, Repository) else self.snapshot.base_branches.get(slug)
+
+    def landing_policy(self, slug: str) -> str:
+        declared = self.declared("repository", slug)
+        if isinstance(declared, Repository) and declared.landing_policy is not None:
+            return declared.landing_policy
+        return self.snapshot.landing_policies.get(slug, _DEFAULT_LANDING)
+
+    def linked_repositories(self, project: str) -> frozenset[str] | None:
+        declared = self.declared("project", project)
+        if isinstance(declared, Project) and "repositories" in declared.model_fields_set:
+            return frozenset(declared.repositories)
+        if project in self.snapshot.projects:
+            return self.snapshot.project_repositories.get(project, frozenset())
+        if isinstance(declared, Project) or (project == DEFAULT_PROJECT and not self.snapshot.known):
+            return frozenset()
+        return None
+
+    def api_base(self, slug: str) -> str | None:
+        declared = self.declared("repository", slug)
+        forge = declared.forge if isinstance(declared, Repository) else self.snapshot.repository_forges.get(slug)
+        if forge is None:
+            return None
+        record = self.declared("forge", forge)
+        return record.api_base if isinstance(record, Forge) else self.snapshot.forge_bases.get(forge)
+
     def urgency_known(self, slug: str) -> bool:
         return self.declared("urgency", slug) is not None or slug in self.snapshot.urgencies or not self.snapshot.known
 
@@ -196,6 +236,8 @@ def _validate_chunk(entry: _Entry) -> None:
     for index, name in enumerate(chunk.after):
         if name == chunk.key:
             raise entry.refuse(("after", index), "a chunk cannot come after itself")
+    for path, message in delivery.static_refusals(chunk):
+        raise entry.refuse(path, message)
 
 
 def _check_cycles(entries: Sequence[_Entry]) -> None:
@@ -239,8 +281,11 @@ class ActivityHandler:
                     pass
                 for index, step in enumerate(entry.chunk.history):
                     _check_time(step.at, ("history", index, "at"))
+                delivery_instants(entry.chunk, _NOMINAL)
             except TimelineRefusal as exc:
                 raise entry.refuse(exc.path, str(exc)) from None
+        for position, path, message in delivery.duplicate_branches(list(enumerate(entry.chunk for entry in entries))):
+            raise entries[position].refuse(path, message)
         _check_cycles(entries)
 
     def plan(self, documents: Sequence[Document], prefix: str, declarations: DeclarationView) -> ApplicationPlan:
@@ -252,6 +297,7 @@ class ActivityHandler:
         snapshot = world.snapshot
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
         self._check_work(resolved, world)
+        resolved = self._check_pulls(resolved, world)
         held = self._held(resolved, snapshot)
         intentions: list[Intention] = []
         unreconciled: list[Difference] = []
@@ -259,7 +305,28 @@ class ActivityHandler:
             intention, found = self._intention(item, world, held)
             intentions.append(intention)
             unreconciled.extend(found)
+        _hold_dependents(resolved, intentions, unreconciled)
         return ApplicationPlan(tuple(intentions), tuple(unreconciled))
+
+    def _check_pulls(self, resolved: Sequence["_Resolved"], world: _World) -> list["_Resolved"]:
+        """Ask the forge for every declared pull request, a batch per request; one in a repository the apply is about to
+        create is not asked for, since the forge holds nothing there yet."""
+        pulls = [pull for item in resolved for pull in item.pulls]
+        if not pulls:
+            return list(resolved)
+        declared = {pull.repo for pull in pulls if isinstance(world.declared("repository", pull.slug), Repository)}
+        absent = self._reader.absent_repositories(declared) if declared else frozenset[str]()
+        answers: dict[str, PlannedPull] = {}
+        for batch in delivery.check_batches(pulls):
+            checked = [pull for pull in batch if pull.repo not in absent]
+            results = self._reader.check_pulls([pull.item for pull in checked]) if checked else ()
+            for pull, result in zip(checked, results, strict=True):
+                if result.key != pull.key:
+                    raise ApplicationRefusal(f"forge answered {result.key} for pull request {pull.key}")
+                answers[pull.key] = delivery.answered(pull, result)
+            for pull in batch:
+                answers.setdefault(pull.key, pull)
+        return [replace(item, pulls=tuple(answers[pull.key] for pull in item.pulls)) for item in resolved]
 
     def _held(self, resolved: Sequence["_Resolved"], snapshot: ActivitySnapshot) -> Mapping[str, HeldChunk]:
         """What the store holds of each declared chunk the env already has: its ledger row's chunk, or the chunk the
@@ -301,6 +368,13 @@ class ActivityHandler:
         timeline: Timeline | None = None
         if structure is not None:
             timeline = self._timeline(entry, world, structure, anchor, graph, project)
+        work_repos = [ref.repo for ref in work if ref.repo is not None]
+        try:
+            pulls = delivery.expand(
+                chunk, project, world, work_repos, timeline, anchor=anchor, seed=self._seed, prefix=prefix
+            )
+        except DeliveryRefusal as exc:
+            raise entry.refuse(exc.path, str(exc)) from None
         contents = {
             index: generate_text(
                 cast(str, artifact.content),
@@ -310,8 +384,9 @@ class ActivityHandler:
                 field=f"artifacts.{index}.content",
             )
             for index, artifact in enumerate(chunk.artifacts)
+            if artifact.content is not None
         }
-        return _Resolved(entry, project, urgency, graph, work, usernames, contents, anchor, timeline)
+        return _Resolved(entry, project, urgency, graph, work, usernames, contents, anchor, timeline, tuple(pulls))
 
     def _timeline(
         self, entry: _Entry, world: _World, structure: GraphStructure, anchor: datetime, graph: str, project: str
@@ -356,6 +431,14 @@ class ActivityHandler:
             )
         if isinstance(chunk, WaitingOnHuman) and chunk.decision is not None and current is not None:
             self._check_decision(entry, world, current.node.name, current.node.judged_by)
+        for path, message in delivery.graph_refusals(chunk, structure, timeline):
+            raise entry.refuse(path, message)
+        try:
+            placed, _ = delivery.place_bounces(chunk, structure, timeline)
+        except DeliveryRefusal as exc:
+            raise entry.refuse(exc.path, str(exc)) from None
+        for path, message in delivery.landing_refusals(chunk, placed):
+            raise entry.refuse(path, message)
         return timeline
 
     def _check_decision(self, entry: _Entry, world: _World, node: str, judged_by: str) -> None:
@@ -525,6 +608,9 @@ class ActivityHandler:
         if hub is None:
             action = _action(item, snapshot)
             if action == "create":
+                found = delivery.pull_differences(chunk.key, item.pulls, held_chunk=False)
+                if found:
+                    return _unwritten(chunk), found
                 return self._write(
                     item, "create", ledger.minted_id if ledger and ledger.state == "pending" else None
                 ), []
@@ -541,6 +627,9 @@ class ActivityHandler:
         if state is not None and snapshot.hub_item_chunks.get(hub.key) != state.chunk_id:
             return self._compare(item, state, "unchanged", foreign=True)
         if state is None or (not state.touched and not (ledger is not None and ledger.state == "done")):
+            found = delivery.pull_differences(chunk.key, item.pulls, held_chunk=False)
+            if found:
+                return _unwritten(chunk), found
             reserved = ledger.minted_id if ledger is not None and ledger.state == "pending" else chunk_id
             return self._write(item, "adopt-write", reserved, hub.key), []
         return self._compare(item, state, "unchanged" if ledger is not None and ledger.state == "done" else "adopt")
@@ -557,6 +646,9 @@ class ActivityHandler:
             "usernames": item.usernames,
             "contents": item.contents,
             "after": tuple(chunk.after),
+            "pulls": item.pulls,
+            # Written only with its chunk, so one an earlier apply wrote is held and not sent again.
+            "send": tuple(pull for pull in item.pulls if pull.held is None),
         }
         if hub_item is not None:
             context["hub_item"] = hub_item
@@ -582,7 +674,7 @@ class ActivityHandler:
             item.usernames,
             item.contents,
         )
-        found = differences(declared, state)
+        found = [*differences(declared, state), *delivery.pull_differences(chunk.key, item.pulls, held_chunk=True)]
         context: dict[str, object] = {"record": chunk, "id": state.chunk_id}
         return Intention("chunk", chunk.key, "unreconciled" if found else matches, context=context), found
 
@@ -598,6 +690,34 @@ class _Resolved:
     contents: Mapping[int, str]
     anchor: datetime
     timeline: Timeline | None
+    #: Each declared pull request as its forge seed item, with the forge's answer once checked.
+    pulls: tuple[PlannedPull, ...] = ()
+
+
+def _unwritten(chunk: Chunk) -> Intention:
+    """A chunk to be written that is not, since what the forge holds of it differs from its declaration."""
+    return Intention("chunk", chunk.key, "unreconciled", context={"record": chunk, "unwritten": True})
+
+
+def _hold_dependents(resolved: Sequence[_Resolved], intentions: list[Intention], found: list[Difference]) -> None:
+    """Leave unwritten each chunk to be written that comes ``after`` one left unwritten, the chain through."""
+    writes = {"create", "adopt-write"}
+    position = {item.entry.chunk.key: index for index, item in enumerate(resolved)}
+    held_back = {intention.key for intention in intentions if intention.context.get("unwritten")}
+    changed = bool(held_back)
+    while changed:
+        changed = False
+        for index, item in enumerate(resolved):
+            chunk = item.entry.chunk
+            if intentions[index].action not in writes:
+                continue
+            blocked = [(at, name) for at, name in enumerate(chunk.after) if name in held_back and name in position]
+            if blocked:
+                at, name = blocked[0]
+                intentions[index] = _unwritten(chunk)
+                found.append(Difference("chunk", chunk.key, f"after.{at}", None, name))
+                held_back.add(chunk.key)
+                changed = True
 
 
 def _action(item: _Resolved, snapshot: ActivitySnapshot) -> str:
@@ -628,6 +748,7 @@ def _references(entries: Sequence[_Entry]) -> References:
         chunk = entry.chunk
         chunks.update((chunk.key, *chunk.after))
         work.update(chunk.work)
+        people.update(commit.author for pull in chunk.pull_requests for commit in pull.commits)
         if chunk.runner is not None:
             runners.add(chunk.runner)
         if isinstance(chunk, WaitingOnHuman):

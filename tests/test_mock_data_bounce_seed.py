@@ -27,8 +27,8 @@ def test_default_composes_a_conflict_bounce_with_a_minimal_envelope() -> None:
     }
 
 
-@pytest.mark.parametrize("cause", ["conflict", "checks", "master-moved"])
-def test_every_schema_cause_is_accepted(cause: str) -> None:
+@pytest.mark.parametrize("cause", ["conflict", "checks", "master-moved", "rejected", "poll-timeout"])
+def test_any_named_cause_is_accepted(cause: str) -> None:
     assert compose_bounce(chunk_id="ch_1", epoch=1, recorded_at=_NOW, cause=cause).values["cause"] == cause
 
 
@@ -38,9 +38,10 @@ def test_explicit_envelope_lands_verbatim() -> None:
     assert row.values["envelope"] == envelope
 
 
-def test_unknown_cause_is_refused() -> None:
-    with pytest.raises(BounceCompositionError, match="unknown cause"):
-        compose_bounce(chunk_id="ch_1", epoch=1, recorded_at=_NOW, cause="bogus")
+@pytest.mark.parametrize("cause", ["", "  "])
+def test_blank_cause_is_refused(cause: str) -> None:
+    with pytest.raises(BounceCompositionError, match="blank"):
+        compose_bounce(chunk_id="ch_1", epoch=1, recorded_at=_NOW, cause=cause)
 
 
 @pytest.mark.parametrize("envelope", ["not json", "[1, 2]", '"text"'])

@@ -63,3 +63,17 @@ def test_supplied_ignored_files_are_committed(tmp_path: Path) -> None:
 
     simple = backend.create("org", "simple", {".gitignore": "*.log\n", "first.log": "first"})
     assert backend.branch_files(simple, "main")["first.log"] == "first"
+
+
+def test_merges_after_the_declared_history_compare_the_same_and_a_plain_commit_differs(tmp_path: Path) -> None:
+    backend = GitBackend(tmp_path, GitErrorFactory(structlog.get_logger()))
+    initial = HistoryCommit("initial\n", "alice", "2026-01-01T12:00:00Z", {"a": "one"})
+    repo = backend.create_history("org", "repo", "main", [initial])
+    for branch in ("first", "second"):
+        backend.write_history(repo, branch, "main", [HistoryCommit(f"{branch}\n", "bob", initial.at, {branch: "x"})])
+        backend.merge(repo, "main", branch, f"Merge {branch}")
+    assert backend.history_matches(repo, "main", [initial])
+    assert not backend.history_matches(repo, "main", [replace(initial, files={"a": "other"})])
+
+    backend.write_history(repo, "main", "main", [HistoryCommit("extra\n", "alice", initial.at, {"c": "z"})])
+    assert not backend.history_matches(repo, "main", [initial])

@@ -24,6 +24,16 @@ KINDS = (GIT_COMMIT, ASSET)
 _GENERATED_CONTENT_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \n"
 
 
+def git_commit_data(branch: str, commit: str) -> str:
+    """A ``git_commit`` artifact's ``data``: its branch and commit."""
+    return f"{branch}:{commit}"
+
+
+def git_commit_branch(data: str) -> str:
+    """The branch a ``git_commit`` artifact's ``data`` names; a git branch name holds no ``:``."""
+    return data.partition(":")[0]
+
+
 class ArtifactCompositionError(Exception):
     """A ``--kind``/payload combination :func:`compose_artifact` cannot honor."""
 
@@ -69,7 +79,7 @@ def compose_artifact(
             )
         if repo is None or branch is None or commit is None:
             raise ArtifactCompositionError("git_commit requires --repo, --branch, and --commit")
-        data = f"{branch}:{commit}"
+        data = git_commit_data(branch, commit)
         row_repo: str | None = repo
         row_forge = forge
     else:

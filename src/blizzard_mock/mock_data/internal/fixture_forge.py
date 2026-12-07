@@ -3,7 +3,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import quote, urlsplit
 
 import httpx2 as httpx
@@ -27,11 +27,22 @@ class _SeedResult(BaseModel):
     created: bool
     number: int | None = None
     head_sha: str | None = None
+    merge_commit_sha: str | None = None
     differs: dict[str, object] | None = None
 
 
 class _SeedResults(BaseModel):
     results: list[_SeedResult]
+
+
+def _message(response: httpx.Response) -> str | None:
+    """The ``message`` a forge error body carries, if it is one."""
+    try:
+        body: object = response.json()
+    except ValueError:
+        return None
+    message = cast(dict[str, object], body).get("message") if isinstance(body, dict) else None
+    return message if isinstance(message, str) and message else None
 
 
 @dataclass(frozen=True)
@@ -95,18 +106,25 @@ class FixtureForge:
     def seed_batch(self, items: Sequence[Mapping[str, object]], *, check: bool) -> list[SeedResult]:
         """Send one seed batch, written whole or not at all; with ``check``, nothing is written.
 
-        The forge answers one result per label or issue, in order; a comment's result is its issue's.
+        The forge answers one result per label, issue or pull request, in order; a comment's result is its issue's. A
+        refused batch carries the forge's own message, which names what it refused.
         """
         response = self._request("POST", "/_seed/batch", json={"items": [dict(item) for item in items], "check": check})
         if response.status_code != 200:
-            raise ForgeRefusal(f"forge seed batch failed (HTTP {response.status_code})")
+            reason = _message(response)
+            raise ForgeRefusal(
+                f"forge seed batch failed (HTTP {response.status_code})" + (f": {reason}" if reason else "")
+            )
         try:
             answer = _SeedResults.model_validate(response.json(), strict=True)
         except (ValueError, ValidationError):
             raise ForgeRefusal("invalid forge seed batch response") from None
         if len(answer.results) != sum(item.get("op") != "comment" for item in items):
             raise ForgeRefusal("invalid forge seed batch response")
-        return [SeedResult(r.key, r.created, r.number, r.differs or {}) for r in answer.results]
+        return [
+            SeedResult(r.key, r.created, r.number, r.differs or {}, r.head_sha, r.merge_commit_sha)
+            for r in answer.results
+        ]
 
     def probe(self) -> None:
         """Refuse unless the forge answers its liveness route; changes nothing."""

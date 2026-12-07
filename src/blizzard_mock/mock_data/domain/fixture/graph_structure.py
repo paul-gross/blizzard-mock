@@ -4,6 +4,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
 
+#: The hub action of a node that lands a chunk's pull requests.
+LAND_ACTION = "land"
+#: The kick-backs a hub node that declares no ``bounce_cap`` tolerates before its chunk escalates.
+DEFAULT_BOUNCE_CAP = 5
+
 
 @dataclass(frozen=True)
 class GraphNode:
@@ -13,6 +18,10 @@ class GraphNode:
     judged_by: str
     #: The node's choices by name, each with its choice id.
     choices: tuple[tuple[str, str], ...] = ()
+    #: The hub action a hub node names; ``None`` for a runner node.
+    action: str | None = None
+    #: The kick-backs the node tolerates before its chunk escalates, when it declares them.
+    bounce_cap: int | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,16 @@ def _mapping(value: object) -> Mapping[str, object]:
     return cast(Mapping[str, object], value) if isinstance(value, Mapping) else {}
 
 
+def bounce_caps(definition: Mapping[str, object]) -> dict[str, int]:
+    """Each node's declared ``bounce_cap`` by node name, for a node that declares one."""
+    caps: dict[str, int] = {}
+    for name, body in _mapping(definition.get("nodes")).items():
+        cap = _mapping(body).get("bounce_cap")
+        if isinstance(cap, int) and not isinstance(cap, bool):
+            caps[name] = cap
+    return caps
+
+
 def structure_of_definition(definition: Mapping[str, object]) -> GraphStructure | None:
     """The structure a graph definition declares, for a graph this apply posts and the hub does not hold yet.
 
@@ -56,6 +75,7 @@ def structure_of_definition(definition: Mapping[str, object]) -> GraphStructure 
         return None
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
+    caps = bounce_caps(definition)
     for name, body in raw_nodes.items():
         spec = _mapping(body)
         judgement = _mapping(spec.get("judgement"))
@@ -75,6 +95,8 @@ def structure_of_definition(definition: Mapping[str, object]) -> GraphStructure 
                 str(spec.get("executor", "runner")),
                 str(judgement.get("by", "worker")),
                 tuple(listed),
+                action if isinstance(action := spec.get("action"), str) else None,
+                caps.get(name),
             )
         )
     return GraphStructure("", str(definition.get("name", "")), entry, tuple(nodes), tuple(edges))

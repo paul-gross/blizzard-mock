@@ -168,6 +168,8 @@ class SeedService:
                             tx.levers.arm(Lever(kind=LeverKind.CHECKS_PENDING, repo=item.repo, number=number))
                         if not check:
                             result["head_sha"] = head
+                            if pull.merge_commit_sha is not None:
+                                result["merge_commit_sha"] = pull.merge_commit_sha
                     tx.state.put_seed_number(item.repo, item.key, number)
                     if not check:
                         result["number"] = number
@@ -185,6 +187,8 @@ class SeedService:
                         binding = tx.state.get_seed_git(item.repo, item.key)
                         assert binding is not None
                         result["head_sha"] = binding[0]
+                        if pull.merge_commit_sha is not None:
+                            result["merge_commit_sha"] = pull.merge_commit_sha
                         head = pull.closed_head_sha or (
                             tx.git.resolve_ref(repo, pull.head) if tx.git.branch_exists(repo, pull.head) else binding[0]
                         )

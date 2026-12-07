@@ -1,4 +1,4 @@
-"""Writing N chunks takes one insert per table per batch, however their statuses mix."""
+"""Writing N chunks takes one insert per table per batch, however their statuses and deliveries mix."""
 
 import math
 import sqlite3
@@ -10,13 +10,17 @@ from sqlalchemy import Boolean, Column, DateTime, Integer, MetaData, String, Tab
 from sqlalchemy.types import TypeEngine
 
 from blizzard_mock.mock_data.domain.fixture.activity import ActivityRecords
+from blizzard_mock.mock_data.domain.fixture.persistence import StoreBatch
 from blizzard_mock.mock_data.domain.fixture.records import compose_store_batch
+from blizzard_mock.mock_data.internal.fixture_backlog_writer import write_pulls
 from blizzard_mock.mock_data.internal.fixture_ledger import read_ledger
 from blizzard_mock.mock_data.internal.fixture_persistence import write_fixture_batch
 from blizzard_mock.mock_data.internal.reflected_store import ReflectedStore, create_seed_engine
 from tests.support.round_trips import SQLObserver
 from tests.test_fixture_activity import fixture, plan
+from tests.test_fixture_activity_delivery import delivery_reader
 from tests.test_fixture_activity_records import inputs
+from tests.test_fixture_activity_write import Forge
 
 LIMIT = 60
 KINDS = (
@@ -57,6 +61,41 @@ def test_each_table_takes_one_multi_row_insert_per_parameter_batch(tmp_path: Pat
     )
     intentions = plan(fixture(chunks), issues={f"i{n}": f"o/r#{n}" for n in range(count)}).intentions
     batch = compose_store_batch((ActivityRecords(),), intentions, {}, state)
+    assert_one_insert_per_table_per_batch(tmp_path, batch, keys)
+
+
+#: Delivery in every shape the apply writes: an open and a merged pull request, bounces of their own and one shared.
+DELIVERY_KINDS = (
+    "  - {{key: c{n}, work: [i{n}], status: delivering, node: deliver, runner: box, "
+    "pull_requests: [{{repo: r, branch: b{n}, state: open}}], bounces: [{{cause: conflict, at: -2h}}]}}",
+    "  - {{key: c{n}, work: [i{n}], status: done, runner: box, history: [{{node: build, at: -3h}}, "
+    "{{node: signoff, at: -150m}}, {{node: deliver, at: -2h}}], pull_requests: [{{repo: r, branch: b{n}, "
+    "state: merged}}], bounces: [{{cause: failure, at: -170m}}]}}",
+    "  - {{key: c{n}, work: [i{n}], status: needs_human, node: deliver, runner: box, "
+    "escalation: {{cause: bounce-cap, at: -1m}}, pull_requests: [{{repo: r, branch: b{n}, state: open}}], "
+    "bounces: [{bounces}]}}",
+)
+
+
+def test_delivery_rows_take_one_multi_row_insert_per_table_per_parameter_batch(tmp_path: Path) -> None:
+    count = 18
+    capped = ", ".join(f"{{cause: conflict, at: -{60 - minute}m}}" for minute in range(6))
+    chunks = "\n".join(DELIVERY_KINDS[n % 3].format(n=n, bounces=capped) for n in range(count)) + "\n"
+    keys = [f"c{n}" for n in range(count)]
+    result = plan(fixture(chunks), delivery_reader(issues={f"i{n}": f"o/r#{n}" for n in range(count)}))
+    written = write_pulls(result.intentions, lambda: Forge())
+    state = inputs(
+        identities={("runner", "box"): "rn_box", **{("chunk", key): f"ch_{key}" for key in keys}},
+        token_hashes={("chunk", key): f"hash_{key}" for key in keys},
+        issue_ids={f"i{n}": f"o/r#{n}" for n in range(count)},
+        pulls=written,
+    )
+    batch = compose_store_batch((ActivityRecords(),), result.intentions, {}, state)
+    assert {"artifacts", "delivery_repo_landed", "chunk_bounces"} <= {row.table for row in batch.rows}
+    assert_one_insert_per_table_per_batch(tmp_path, batch, keys)
+
+
+def assert_one_insert_per_table_per_batch(tmp_path: Path, batch: StoreBatch, keys: list[str]) -> None:
     shapes: dict[str, dict[str, object]] = {}
     for row in batch.rows:
         shapes.setdefault(row.table, {}).update({k: v for k, v in row.values.items() if v is not None})

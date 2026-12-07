@@ -168,10 +168,12 @@ class GitBackend:
             commits = list(reversed(list(git.iter_commits(f"refs/heads/{default_branch}", first_parent=True))))
         except (BadName, GitCommandError):
             return False
-        if len(commits) != len(history):
+        # A pull request merged after the declared history leaves only merge commits on the first-parent line.
+        declared, merged = commits[: len(history)], commits[len(history) :]
+        if len(declared) != len(history) or any(len(held.parents) < 2 for held in merged):
             return False
         files: dict[str, bytes] = {}
-        for held, expected in zip(commits, history, strict=True):
+        for held, expected in zip(declared, history, strict=True):
             if len(held.parents) > 1 or held.message != expected.message:
                 return False
             if held.author.name != expected.author or held.author.email != _HISTORY_EMAIL:
