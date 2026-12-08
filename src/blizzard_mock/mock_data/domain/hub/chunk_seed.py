@@ -32,10 +32,6 @@ READY = "ready"
 #: precedence order (highest first) — the CLI's ``click.Choice`` is built from this.
 STATUSES = (STOPPED, DONE, NEEDS_HUMAN, WAITING_ON_HUMAN, PAUSED, DELIVERING, RUNNING, NOT_READY, READY)
 
-#: The statuses ``scenario fleet`` mirrors — the only ones ``mirrored=True`` is safe
-#: for, since a live route outranks every status below it.
-MIRRORED_STATUSES = frozenset({WAITING_ON_HUMAN, NEEDS_HUMAN})
-
 ESCALATION_CAUSES = (
     "retries-exhausted",
     "owner-unresolvable",
@@ -90,16 +86,13 @@ def compose_chunk(
     work_refs: Sequence[tuple[str, str]] = (),
     runner_id: str = ids.SEED_RUNNER_ID,
     epoch: int = 1,
-    workspace_id: str = _DEFAULT_WORKSPACE_ID,
-    mirrored: bool = False,
     escalation_cause: str | None = None,
     escalation_detail: str | None = None,
     judged_transition_reason: str | None = None,
 ) -> ChunkSeed:
     """Compose one chunk minted onto ``graph``, landing at ``status``. Raises
     :class:`ChunkCompositionError` for an unknown status, an unresolvable node name,
-    or an unreachable ``--node``/``--status`` pairing. ``mirrored=True`` adds a live
-    ``route_created`` — valid only for :data:`MIRRORED_STATUSES`.
+    or an unreachable ``--node``/``--status`` pairing.
     ``judged_transition_reason`` supplies the done path's build-to-deliver reason;
     the target store must support the reason column."""
     if status not in STATUSES:
@@ -176,7 +169,7 @@ def compose_chunk(
                 "route_id": ids.mint(_ROUTE_PREFIX, clock, rng),
                 "chunk_id": minted_chunk_id,
                 "runner_id": runner_id,
-                "workspace_id": workspace_id,
+                "workspace_id": _DEFAULT_WORKSPACE_ID,
                 "created_at": at(offset_seconds),
                 "seq": 1,
             },
@@ -186,11 +179,7 @@ def compose_chunk(
         if node_name is not None:
             raise ChunkCompositionError(f"--status {status} mints no transition — --node has nothing to land on")
 
-    def finish(offset_seconds: int = 5) -> ChunkSeed:
-        """Land the mirroring ``route_created`` this status's own branch didn't, then
-        return. A no-op for ``running``/``delivering``, which already minted one."""
-        if mirrored and not any(row.table == "route_created" for row in rows):
-            rows.append(route_created(offset_seconds))
+    def finish() -> ChunkSeed:
         return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == STOPPED:

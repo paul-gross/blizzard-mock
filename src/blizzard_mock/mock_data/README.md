@@ -2,12 +2,11 @@
 
 ## Contract
 
-A CLI tool for setting up test cases repeatably. Its create, reset, and scenario verbs operate on hub or runner data
-stores (sqlite or postgres); `starter` rebuilds a feature env as a whole world across hub, runner, forge, and git;
-fixture application uses service APIs and direct store writes for people, invitations,
-runners-kind hosts and runners, activity chunks with their landings and bounces, and historical garden proposals and
-closures, forge batches for backlog labels and issues and activity pull requests, and the hub route for backlog work
-items.
+A CLI tool for setting up test cases repeatably. Its create and reset verbs operate on hub or runner data stores (sqlite
+or postgres); `starter` rebuilds a feature env as a whole world across hub, runner, forge, and git; fixture application
+uses service APIs and direct store writes for people, invitations, runners-kind hosts and runners, activity chunks with
+their landings and bounces, and historical garden proposals and closures, forge batches for backlog labels and issues
+and activity pull requests, and the hub route for backlog work items.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk parked on a question," not for rows.
 - File-based **fixtures** describe reusable shell, runners, codebase, backlog, graph, gardening, and activity state; the
@@ -18,33 +17,32 @@ items.
 
 `blizzard-mock-data` → `blizzard_mock.mock_data.cli:cli`. A click group with verbs `reset`, `create` (a group of its
 own: `runner`, `graph`, `chunk`, `artifact`, `usage`, `lease`, `escalation`, `bounce`, `question`, `decision`,
-`garden-proposal`, `event`, `runner-pause`, `transcript-segment`), `starter`, `scenario` (a group of its own: `board`,
-`fleet`), and the `fixture` subgroup (`schema`, `check`, `apply`).
+`garden-proposal`, `event`, `runner-pause`, `transcript-segment`), `starter`, and the `fixture` subgroup (`schema`,
+`check`, `apply`).
 
 ## State of this component
 
-**Fourteen `create` verbs, `starter`, `scenario board`/`scenario fleet`, and the `fixture` verbs are live.** The
+**Fourteen `create` verbs, `starter`, and the `fixture` verbs are live.** The
 service tier seeds and cleans the real hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is a `UsageError`; which store(s) serve a
 concept is `domain/store_targets.py`'s own table, the single home of the refusal a store a concept doesn't live in
 gives). `usage` and `lease` are the two concepts both stores carry today — `--store runner` selects a different
 composer, whose flags differ where the runner schema differs; a flag the selected store has no column for is refused,
-naming it. `transcript-segment` has no hub counterpart at all. Each store-targeting create, reset, or scenario verb
-except `scenario fleet` resolves its target store as `--url <sqlite path|postgres dsn>` (or `$DATABASE_URL`), or as
-`--dir <runtime dir>` — sugar that reads a hub or host runtime's `blizzard-hub.toml`/`blizzard-host.toml` `db_url`,
-defaulting to its `data/hub.db`/`data/host.db` (`internal/runtime_config.py`; a host whose `data/host.db` does not exist
-is refused, naming `blizzard runner migrate`, never created), and resolves to the same `--url` before the same code path
-runs; only `--url` is spelled out per verb below. A runner store named by `--dir` also pins the rows it writes to the
-host file's one `[[runner]] id`. `scenario fleet` names two stores at once and so takes none of those three — its own
-entry below owns its flags.
+naming it. `transcript-segment` has no hub counterpart at all. Each store-targeting create or reset verb resolves its
+target store as `--url <sqlite path|postgres dsn>` (or `$DATABASE_URL`), or as `--dir <runtime dir>` — sugar that reads
+a hub or host runtime's `blizzard-hub.toml`/`blizzard-host.toml` `db_url`, defaulting to its
+`data/hub.db`/`data/host.db` (`internal/runtime_config.py`; a host whose `data/host.db` does not exist is refused,
+naming `blizzard runner migrate`, never created), and resolves to the same `--url` before the same code path runs; only
+`--url` is spelled out per verb below. A runner store named by `--dir` also pins the rows it writes to the host file's
+one `[[runner]] id`.
 
-Every verb that can write the hub store (each `create` verb but `transcript-segment`, and both `scenario` verbs) also
-takes `--tenant <tenant_id>`, which no entry below repeats. It names, by id, the tenant a tenanted hub store's rows land
-in and its lookups read; omitted, the store's only tenant. A store that holds several tenants and is given none is
-refused with the list of its tenants, and so is a `--tenant` the store does not hold, or one named against a store with
-no `tenants` table (a runner store, or a hub from before tenancy). For `scenario fleet` it applies to the hub half only.
-The `fixture` verbs' own `--tenant` takes a tenant's name, not its id; the fixture guide owns it.
+Every verb that can write the hub store (each `create` verb but `transcript-segment`) also takes `--tenant <tenant_id>`,
+which no entry below repeats. It names, by id, the tenant a tenanted hub store's rows land in and its lookups read;
+omitted, the store's only tenant. A store that holds several tenants and is given none is refused with the list of its
+tenants, and so is a `--tenant` the store does not hold, or one named against a store with no `tenants` table (a runner
+store, or a hub from before tenancy). The `fixture` verbs' own `--tenant` takes a tenant's name, not its id; the fixture
+guide owns it.
 
 There is no `--project` option. A row whose table requires a `project_id` lands in the resolved tenant's only project,
 read from the store's `projects` table; a tenant that holds several projects, or none, is refused with the list of its
@@ -209,56 +207,6 @@ seeded as before.
   hub counterpart exists. Its required harness provenance defaults to the historical/backfilled `claude_code` owner and
   `--harness-id` selects another owner when the supplied session belongs to one. `--finalized` also stamps
   `finalized_at`; unset, the segment lands open. Prints the minted `seg_<ulid>` segment id, alone, on stdout.
-- `scenario board [--chunks N] [--stress] [--seed S] [--url ... | --dir ...]` — **implemented**. One command, one
-  ready-to-view board (`domain/hub/scenario_seed.py`), built on the hub-store `create` verbs' own composers for every
-  per-concept row; only the `--stress` graph-node extension and the runner roster are composed in that module itself.
-  Mints a graph, spreads `N` chunks (default 6) across the nine derived statuses by a fixed, deterministic algorithm
-  (see the module docstring), lands a varying cost spread with at least one cost-partial usage fact, an artifact spread
-  (the `ready` chunk, an open `waiting_on_human` chunk, and the `done` chunk's own two node-steps each carry one, so a
-  chunk detail page's Artifacts tab and its Node history tab's per-step artifact panel both render something on more
-  than one chunk), a ceiling-paused runner (`runner_local_pause_facts`, not a `--cause cap` escalation — the module
-  docstring explains why), a runner per chunk under a hub-minted `rn_` id and a `runner-NN` name, beside two chunkless
-  runners — one registered under the first chunk runner's name, so two runners share a name under distinct ids, and one
-  added but never connected — and a mixed-severity event log. `--stress` layers on five deliberately extreme properties
-  across three additional rows (see the module docstring): a runner with a long name, a chunk landed on a deliberately
-  long custom node name that also carries a deliberately long artifact name, and a second `waiting_on_human` chunk
-  carrying two extra independent question trails (multi-question). `--seed` seeds id-minting *and* pins the clock to a
-  fixed instant (`create graph`/`chunk`/`question` do the same under `--seed` — `cli.py`'s shared `_seeded_clock`
-  helper), so two runs at the same seed compose byte-identical output. A `--seed`ed board's runners all render offline
-  (`last_seen_at` pinned to the fixed instant, well outside any liveness window) and every timestamp reads as the fixed
-  instant's date — fine for a reproducible demo, but not a "just seeded, live-looking" board. Always the hub store;
-  prints the store it wrote to and a per-chunk, per-status summary census, including the artifact count.
-- `scenario fleet [--chunks N] [--stress] [--seed S] (--hub-url ... | --hub-dir ...) (--runner-url ... | --runner-dir ...) [--runner-id ID]`
-  — **implemented**. `scenario board` seeded into the hub store with every chunk pinned to one runner's hub-minted id —
-  and no twin or never-connected runner — then mirrored into that runner's store — the same chunk ids, so the runner's
-  own local panel renders leases, asks, escalations, takeovers, environments, and facts alongside the seeded board
-  (`domain/runner/scenario_seed.py`); the mirrored `usage_facts` and `transcript_segments` are seeded for store-level
-  coherence only — the local API exposes no panel surface for either. Composes exactly two runner-store shapes, both
-  dormant: the `waiting_on_human` chunk mirrors as an active lease parked on an open ask (`NULL` `pid`/`session_id`);
-  the `needs_human` chunk mirrors as a closed, escalated lease under an open takeover. No `running` chunk is mirrored —
-  a runner-held running lease with no worker process is not a state a real fleet can hold, and the running daemon would
-  reap it as a stalled attempt within one tick. The runner's own local pause lands engaged, so the mirrored fleet claims
-  nothing off the board's `ready` queue. `--hub-url|--hub-dir` and `--runner-url|--runner-dir` are each **required
-  explicitly** — neither falls back to `$DATABASE_URL`, since one env var cannot name two stores. `--runner-id` is
-  required when only `--runner-url` names the runner store; given `--runner-dir`, the pinned id is read from its host
-  file's one `[[runner]] id` (which `blizzard runner
-  init` writes once the runner joins its hub) instead — refused for
-  a host file with no runner, a runner with no `id`, or several runners — and the two are mutually exclusive, refused
-  together. A `--runner-id` the hub store holds no registration for lands one under the `runner-seed` name; a
-  `--runner-dir` id it holds none for is refused instead, naming the re-add to run first. A `--chunks` too small for the
-  runner half's mirror, or either store target that can't even be opened, is refused before either store is written.
-  Writes the runner half's own local-pause brake first — before the hub half's `ready` chunks can land — then the hub
-  half, then the rest of the runner half, through independent writes; any write failure names which half, if any, had
-  already landed — and because the brake always lands first, every failure past that point names it as landed too,
-  distinct from nothing having landed at all. `--seed` reproduces both halves byte-identically, sharing one
-  `Clock`/`Random` pair across them. See `blizzard-context:/tooling/store-seeding.md` for the requirement this composes
-  around — `--runner-dir` has no `blizzard-host.toml` to resolve `db_url` from, nor a `[[runner]] id` to pin, until the
-  runner has joined this hub. A reset of the hub store makes the runner's token unknown there, so the runner re-adds
-  itself (`blizzard runner init
-  --allow-readd`, under a new id) before this verb can pin it; a runner that has not
-  re-joined (`init --allow-readd`) since still holds the id the reset discarded, which this verb refuses — as it refuses
-  an id the runner registered with another hub, whose store `--hub-url`/`--hub-dir` should name instead. Never clear the
-  mirrored runner's local pause from the panel afterward.
 - `starter --env <name>` — **implemented**. Runs `reset --env <name>`, then `fixture apply` of the checkout's
   `fixtures/starter/`. The [fixture guide](../../../fixtures/guide.md#the-starter-world) owns its use and exit codes.
 - `fixture schema` — **implemented**, prints the fixture JSON Schema without a target. `fixture check` and
@@ -296,23 +244,21 @@ seeded as before.
   left out stays `NULL`, the tenant-level row it means, and a value the composer supplies always wins. The project is
   read per write, and only when some row needs it. A `scopes` row likewise gets a minted `scp_<ulid>` `scope_id` once
   the table carries that column. A runner store — one with a `runner_identity` table — gets its runner stamped the same
-  way: each row of a table carrying `runner_id`, the identity table aside, takes the id `scenario fleet` pins
-  (`--runner-id`, or `--runner-dir`'s `[[runner]] id`) or a `--dir` host file names, else the store's own latest
-  identity row. With none of those, a store whose `runner_id` is required refuses the write; an older store leaves them
-  `NULL`, for the tightening revision to stamp. Each `outbound_buffer`/`transcript_outbound_buffer` row of a store
-  carrying `outbox_counters` takes its `seq` from that runner's lane (`outbound`/`transcript`), advancing the counter in
-  the same transaction, so no issued `seq` is reused. Each row of a sequenced fact table (`leases`, `env_bindings`,
-  `binding_releases`, `pause_parks`, `pause_park_resumes`, `requeues`) of a store carrying `fact_counters` takes its
-  `seq` from that runner's counter, reserved once per write in the same transaction. A hub store's `runner_id` columns
-  are never stamped. Because all of these are conditional on the column, the same composers seed a store from before
-  tenancy or projects and one after them unchanged.
+  way: each row of a table carrying `runner_id`, the identity table aside, takes the id a `--dir` host file names, else
+  the store's own latest identity row. With none of those, a store whose `runner_id` is required refuses the write; an
+  older store leaves them `NULL`, for the tightening revision to stamp. Each
+  `outbound_buffer`/`transcript_outbound_buffer` row of a store carrying `outbox_counters` takes its `seq` from that
+  runner's lane (`outbound`/`transcript`), advancing the counter in the same transaction, so no issued `seq` is reused.
+  Each row of a sequenced fact table (`leases`, `env_bindings`, `binding_releases`, `pause_parks`, `pause_park_resumes`,
+  `requeues`) of a store carrying `fact_counters` takes its `seq` from that runner's counter, reserved once per write in
+  the same transaction. A hub store's `runner_id` columns are never stamped. Because all of these are conditional on the
+  column, the same composers seed a store from before tenancy or projects and one after them unchanged.
 - **Referential integrity is enforced, not just column shape**: the drift guard above validates a `FactRow`'s shape, not
   whether an id it names (a `--chunk`/`--runner-id` this store never seeded) actually exists.
   `internal/reflected_store.py` turns on sqlite's `PRAGMA foreign_keys=ON` for the engine it writes through (sqlite
   leaves FK enforcement off per-connection by default, unlike postgres) and translates the underlying `IntegrityError` —
-  a dangling foreign key, or a unique-constraint clash (e.g. re-running `scenario board` against a store that already
-  carries one without an intervening `reset`) — into `SeedIntegrityError`, the same "fail loud" contract as a schema
-  drift.
+  a dangling foreign key, or a unique-constraint clash (e.g. re-seeding a row a store already carries without an
+  intervening `reset`) — into `SeedIntegrityError`, the same "fail loud" contract as a schema drift.
 - The concept composers (one `domain/<store>/*_seed.py` module per concept, filed under `domain/hub/` or
   `domain/runner/` by the store its rows land in — the distinction a bare `runner_` prefix cannot carry, since the
   hub-store `runner_pause_seed.py` already spends it on the hub-side fleet concept) are pure functions of already-loaded
@@ -323,8 +269,6 @@ seeded as before.
 - Owns test files `tests/test_mock_data_cli.py` (every implemented verb exercised against a real sqlite store whose
   schema mirrors the hub's own DDL, plus a runner-shaped one for the concepts that live there), and one
   `tests/test_mock_data_<concept>_seed.py` per hub composer module, `tests/test_mock_data_runner_<concept>_seed.py` per
-  runner one (each composer's pure per-shape fact set, no store) — including the two scenario composers,
-  `domain/hub/scenario_seed.py` and `domain/runner/scenario_seed.py`, which build on the other composers rather than
-  against raw tables. The hub-side `runner_pause_seed.py` is the one name the `runner_` test prefix does not track:
-  `tests/test_mock_data_runner_pause_seed.py` covers that **hub** composer, while
-  `tests/test_mock_data_runner_local_pause_seed.py` covers the runner store's own.
+  runner one (each composer's pure per-shape fact set, no store). The hub-side `runner_pause_seed.py` is the one name
+  the `runner_` test prefix does not track: `tests/test_mock_data_runner_pause_seed.py` covers that **hub** composer,
+  while `tests/test_mock_data_runner_local_pause_seed.py` covers the runner store's own.

@@ -697,7 +697,7 @@ def test_an_apply_brakes_before_any_other_effect_and_writes_every_mirror_in_one_
     runner.close()
 
 
-def test_scenario_rows_in_a_runner_store_take_consecutive_seqs_and_a_store_without_counters_none(
+def test_seeded_rows_in_a_runner_store_take_consecutive_seqs_and_a_store_without_counters_none(
     tmp_path: Path,
 ) -> None:
     at = datetime(2026, 6, 1, tzinfo=UTC)

@@ -8,7 +8,6 @@ component (no daemon, no network).
 
 from __future__ import annotations
 
-import random
 import subprocess
 import sys
 from collections.abc import Iterator, Mapping, Sequence
@@ -26,7 +25,6 @@ from blizzard_mock.forge.config import ForgeConfig
 from blizzard_mock.forge.domain.clock import FixedClock as ForgeFixedClock
 from blizzard_mock.harness import engine
 from blizzard_mock.harness.engine import RunResult
-from blizzard_mock.mock_data.domain.hub.scenario_seed import compose_board_scenario
 from blizzard_mock.mock_data.internal import reflected_store
 from blizzard_mock.mock_hub.app import create_app as create_hub_app
 from blizzard_mock.mock_runner.app import create_app as create_runner_app
@@ -264,31 +262,8 @@ def test_the_lease_report_stamps_the_held_route_token_even_with_omit_route_token
 
 
 # --------------------------------------------------------------------------- #
-# mock-data: the scenario board and the seed engine
+# mock-data: the seed engine
 # --------------------------------------------------------------------------- #
-
-
-def test_the_stress_multi_question_chunk_is_an_already_waiting_on_human_chunk() -> None:
-    """An open question outranks nearly every other status, so the extra question
-    trails hang off a chunk that already derives ``waiting_on_human``."""
-    scenario = compose_board_scenario(
-        chunks=6,
-        clock=RunnerFixedClock(datetime(2026, 7, 13, tzinfo=UTC)),
-        rng=random.Random(1),
-        stress=True,
-    )
-    assert scenario.census is not None
-    status_by_chunk = {entry.chunk_id: entry.status for entry in scenario.census.chunk_entries}
-
-    counts: dict[str, int] = {}
-    for row in scenario.rows:
-        if row.table == "questions":
-            chunk_id = str(row.values["chunk_id"])
-            counts[chunk_id] = counts.get(chunk_id, 0) + 1
-
-    multi = [chunk_id for chunk_id, count in counts.items() if count >= 2]
-    assert multi, "expected a chunk carrying 2+ question trails"
-    assert [status_by_chunk[chunk_id] for chunk_id in multi] == ["waiting_on_human"] * len(multi)
 
 
 def test_the_sqlite_seed_engine_sets_a_busy_timeout_and_postgres_does_not(monkeypatch: pytest.MonkeyPatch) -> None:

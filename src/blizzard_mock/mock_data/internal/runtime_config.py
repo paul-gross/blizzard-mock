@@ -40,26 +40,28 @@ def _read_config(runtime_dir: Path, store: str, url_advice: str) -> dict[str, ob
         raise RuntimeConfigError(f"{path} is not valid TOML: {exc}") from exc
 
 
-def resolve_db_url(runtime_dir: Path, *, store: str, url_advice: str = "--url/$DATABASE_URL") -> str:
+_URL_ADVICE = "--url/$DATABASE_URL"
+
+
+def resolve_db_url(runtime_dir: Path, *, store: str) -> str:
     """Read ``<runtime_dir>``'s config file — ``blizzard-hub.toml`` for the hub store,
     ``blizzard-host.toml`` for the runner store — and return its ``db_url``.
 
     A config with no ``db_url`` key resolves to ``sqlite:///<dir>/data/<store>.db`` —
     the daemons' own default, which their config writers omit when it matches, so this
-    must stay identical to their derivation. ``url_advice`` names the flag an
-    unresolvable runtime should be passed instead.
+    must stay identical to their derivation.
 
     A host's default ``data/host.db`` that does not exist is refused, not opened: opening it would create an
     empty file ``blizzard runner migrate`` then refuses to adopt over.
     """
-    db_url = _read_config(runtime_dir, store, url_advice).get("db_url")
+    db_url = _read_config(runtime_dir, store, _URL_ADVICE).get("db_url")
     if db_url:
         return str(db_url)
     store_path = (runtime_dir / "data" / _STORE_DB_FILENAMES[store]).resolve()
     if store == "runner" and not store_path.exists():
         raise RuntimeConfigError(
             f"{store_path} does not exist — run `blizzard runner migrate --dir {runtime_dir}` to create it "
-            f"(or pass {url_advice} directly)"
+            f"(or pass {_URL_ADVICE} directly)"
         )
     return f"sqlite:///{store_path}"
 
