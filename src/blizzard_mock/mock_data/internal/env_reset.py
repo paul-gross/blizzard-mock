@@ -39,6 +39,8 @@ _POLL_SECONDS = 1.0
 
 #: The env shell step 5 applies, from this package's own checkout.
 SHELL_FIXTURE = Path(__file__).resolve().parents[4] / "fixtures" / "env" / "shell.yaml"
+#: The library ``starter`` applies after a reset, from the same checkout.
+STARTER_LIBRARY = SHELL_FIXTURE.parents[1] / "starter"
 
 _SCRATCH_ROOT = "BLIZZARD_MOCK_SCRATCH_ROOT"
 _WINTER_SOURCE = "BZ_WORKSPACE_DIR"
@@ -58,7 +60,7 @@ def _refused(target: str, reason: object) -> EnvResetFailure:
 
 
 def _failed(step: int, name: str, reason: object) -> EnvResetFailure:
-    return EnvResetFailure(4, f"step {step} ({name}) failed: {reason}; rerun reset --env to finish")
+    return EnvResetFailure(4, f"step {step} ({name}) failed: {reason}")
 
 
 @dataclass(frozen=True)

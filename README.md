@@ -24,16 +24,17 @@ Each package is owned by one component (screaming architecture,
 | [`mock_hub`](src/blizzard_mock/mock_hub/README.md)                             | `blizzard-mock-hub`                           | The subset of the hub API a runner consumes, stateful, mirrored **without importing `blizzard`** — so the real runner can be built and service-tested against it.              |
 | [`mock_runner`](src/blizzard_mock/mock_runner/README.md)                       | `blizzard-mock-runner`                        | The counterpart for the hub. The real runner is outbound-only, so this one is a *driver*, not a server: it performs register → peek → claim → complete, and its levers distort those calls. |
 | [`idp`](src/blizzard_mock/idp/README.md)                                       | `blizzard-mock-idp`                           | Stub OAuth identity provider — generic OIDC and GitHub-style OAuth2 at one origin, with no login UI to drive.                                                                  |
-| [`mock_data`](src/blizzard_mock/mock_data/README.md)                           | `blizzard-mock-data`                          | Mock-data CLI — creates and resets domain state in the hub and runner stores, and composes a whole ready-to-view board in one command (`scenario board`).                     |
+| [`mock_data`](src/blizzard_mock/mock_data/README.md)                           | `blizzard-mock-data`                          | Mock-data CLI — rebuilds a feature env as the starter world (`starter`), applies fixture files, and creates and resets store state.                                            |
 
 Two primitives are shared rather than owned: `levers.py`, the explicit control that
 steers a mock into a named edge state and may self-expire after a set number of affected
 requests, and `clock.py`, the injected clock (`bzh:injected-clock`) that lets a test pin
 an instant and assert exact timestamps.
 
-The checkout's [fixture guide](fixtures/guide.md) describes authoring and applying
-the supported shell, runners, codebase, backlog, graph, gardening, and activity fixtures to a feature environment. The [JSON Schema](fixtures/schema.json)
-is also available offline through `blizzard-mock-data fixture schema`.
+`blizzard-mock-data starter --env <name>` resets a feature environment and applies the starter world to it. The
+checkout's [fixture guide](fixtures/guide.md) describes it, and authoring and applying fixtures of your own with
+`blizzard-mock-data fixture check` and `fixture apply`. The [JSON Schema](fixtures/schema.json) is also available
+offline through `blizzard-mock-data fixture schema`.
 
 ## Toolchain
 

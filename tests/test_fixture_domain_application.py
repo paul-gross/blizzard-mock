@@ -26,17 +26,6 @@ def doc(text: str, source: str = "fixture.yaml") -> Document:
     return Document(source, parse_fixture(text, source, {}))
 
 
-def test_unsupported_second_file_is_refused_before_reads():
-    reader = Reader(ShellSnapshot({}, frozenset(), frozenset(), frozenset()))
-    documents = [
-        doc("fixture: 1\nkind: shell\nname: first"),
-        doc("fixture: 1\nkind: gardening\nname: second", "second.yaml"),
-    ]
-    with pytest.raises(ApplicationRefusal, match=r"second\.yaml:1: kind gardening is not yet applied"):
-        plan_application(documents, {"shell": ShellHandler(reader)})
-    assert reader.calls == 0
-
-
 def test_shared_declarations_override_held_and_remain_project_scoped():
     view = DeclarationView.of(
         [

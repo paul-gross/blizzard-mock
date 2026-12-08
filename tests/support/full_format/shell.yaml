@@ -1,0 +1,42 @@
+# A world that sets every field of every fixture model; test_fixture_full_format.py fails on one it leaves out.
+fixture: 1
+kind: shell
+name: full
+
+forges:
+  - {slug: mock, name: Mock forge, kind: github, api_base: "http://127.0.0.1:${BZ_FORGE_PORT}",
+     web_base: "http://127.0.0.1:${BZ_FORGE_PORT}"}
+secrets:
+  - {name: mock-forge, value: mock-forge-token}
+credentials:
+  - {slug: mock-forge, name: Mock forge token, forge: mock, binding: github.token, secret: mock-forge, settings: {}}
+work_sources:
+  - {slug: toy-api, name: toy-api, provider: github, locator: blizzard/toy-api, forge: mock, annotate: false,
+     credential: mock-forge}
+  - {slug: toy-web, provider: github, locator: blizzard/toy-web, forge: mock, credential: mock-forge}
+  - {slug: ledger, provider: github, locator: blizzard/ledger, forge: mock, credential: mock-forge}
+repositories:
+  - {slug: toy-api, name: toy-api, forge: mock, owner: blizzard, repo: toy-api, base_branch: "${BZ_BASE_BRANCH}",
+     credential: mock-forge, landing_policy: merge-on-checks, allow_no_ci: true}
+  - {slug: toy-web, forge: mock, owner: blizzard, repo: toy-web, base_branch: "${BZ_BASE_BRANCH}",
+     credential: mock-forge}
+  - {slug: ledger, forge: mock, owner: blizzard, repo: ledger, base_branch: main, credential: mock-forge,
+     landing_policy: park, park_timeout_hours: 24}
+projects:
+  - {slug: default, sources: [toy-api, toy-web], repositories: [toy-api, toy-web],
+     landing_order: [toy-api, toy-web], repository_branches: {toy-web: "${BZ_BASE_BRANCH}"}}
+  - {slug: ledger, name: Ledger, description: Invoices and the nightly export., color: violet, sources: [ledger],
+     repositories: [ledger]}
+urgencies:
+  - {slug: urgent, name: Urgent, color: red,
+     icon: {media_type: image/png,
+            data: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==}}
+  - {slug: standard, name: Normal, color: slate}
+  - {slug: someday, name: Someday, color: "#8a8f98", emoji: "🌙"}
+urgency_order: [urgent, standard, someday]
+settings: {default_urgency: standard}
+people:
+  - {key: dana, username: dana, display_name: Dana Okafor, email: dana@example.test, role: admin}
+  - {key: lee, username: lee, display_name: Lee Park, email: lee@example.test, role: contributor}
+invitations:
+  - {key: new-hire, email: new.hire@example.test, role: guest, at: -1d, expires: +14d}

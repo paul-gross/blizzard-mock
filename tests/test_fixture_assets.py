@@ -16,6 +16,7 @@ EXPECTED = {
     "scale/backlog.yaml",
     "scale/shell.yaml",
     "starter/activity.yaml",
+    "starter/backlog-billing.yaml",
     "starter/backlog.yaml",
     "starter/codebase-billing.yaml",
     "starter/gardening.yaml",

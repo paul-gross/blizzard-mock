@@ -3,29 +3,27 @@
 ## Contract
 
 A CLI tool for setting up test cases repeatably. Its create, reset, and scenario verbs operate on hub or runner data
-stores (sqlite or postgres); fixture application uses service APIs and direct store writes for people, invitations,
+stores (sqlite or postgres); `starter` rebuilds a feature env as a whole world across hub, runner, forge, and git;
+fixture application uses service APIs and direct store writes for people, invitations,
 runners-kind hosts and runners, activity chunks with their landings and bounces, and historical garden proposals and
 closures, forge batches for backlog labels and issues and activity pull requests, and the hub route for backlog work
 items.
 
 - It operates on **domain models, not raw tables** — an agent asks for "a chunk parked on a question," not for rows.
 - File-based **fixtures** describe reusable shell, runners, codebase, backlog, graph, gardening, and activity state; the
-  [fixture guide](../../../fixtures/guide.md) describes the supported subset.
+  [fixture guide](../../../fixtures/guide.md) owns how to write and apply them.
 - **Reset** returns a store to a known-clean state, so every test run starts from the same ground.
-
-Whole-world seeding across hub, runner, forge, and git is not provided by fixture application.
 
 ## Binary
 
 `blizzard-mock-data` → `blizzard_mock.mock_data.cli:cli`. A click group with verbs `reset`, `create` (a group of its
 own: `runner`, `graph`, `chunk`, `artifact`, `usage`, `lease`, `escalation`, `bounce`, `question`, `decision`,
-`garden-proposal`, `event`, `runner-pause`, `transcript-segment`), `scenario` (a group of its own: `board`, `fleet`),
-and the `fixture` subgroup (`schema`, `check`, `apply`).
+`garden-proposal`, `event`, `runner-pause`, `transcript-segment`), `starter`, `scenario` (a group of its own: `board`,
+`fleet`), and the `fixture` subgroup (`schema`, `check`, `apply`).
 
 ## State of this component
 
-**Fourteen `create` verbs plus `scenario board`/`scenario fleet` live.** `fixture schema` is offline; `fixture check`
-and `fixture apply` support shell, runners, codebase history, backlogs, graphs, gardening, and activity chunks. The
+**Fourteen `create` verbs, `starter`, `scenario board`/`scenario fleet`, and the `fixture` verbs are live.** The
 service tier seeds and cleans the real hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is a `UsageError`; which store(s) serve a
@@ -261,16 +259,17 @@ seeded as before.
   re-joined (`init --allow-readd`) since still holds the id the reset discarded, which this verb refuses — as it refuses
   an id the runner registered with another hub, whose store `--hub-url`/`--hub-dir` should name instead. Never clear the
   mirrored runner's local pause from the panel afterward.
+- `starter --env <name>` — **implemented**. Runs `reset --env <name>`, then `fixture apply` of the checkout's
+  `fixtures/starter/`. The [fixture guide](../../../fixtures/guide.md#the-starter-world) owns its use and exit codes.
 - `fixture schema` — **implemented**, prints the fixture JSON Schema without a target. `fixture check` and
-  `fixture apply` operate on the supported shell, runners, codebase, backlog, graph, gardening, and activity fixture
-  files. People are adopted by username; conflicting declared fields are reported, and an email held by another username
+  `fixture apply` operate on shell, runners, codebase, backlog, graph, gardening, and activity fixture files. People are adopted by username; conflicting declared fields are reported, and an email held by another username
   is refused. Missing tenant memberships use the declared role. Invitations have unissued tokens. Store batches use
   pending ledger identities to recover safely after a failure; check writes nothing, and an unchanged apply is a store
   and ledger no-op. Backlog fixtures write labels, issues, and threads to the forge in batches, and hub items one
   request each, with pending-row recovery after an interruption. Activity fixtures write a chunk's pull requests to the
   forge in batches, and its landings and bounces to the hub store with the chunk. An activity fixture's `runner: self`
   also writes the env runner's store and session files. See the checkout's [fixture guide](../../../fixtures/guide.md)
-  for usage and limits.
+  for usage.
 
 ## Design
 

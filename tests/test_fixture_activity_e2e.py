@@ -18,7 +18,8 @@ from tests.support.fixture_apply_environment import (
     persistence_failure_driver,
     provisioned_target,
 )
-from tests.test_fixture_apply_e2e import MOCK, command, get, observed_apply, person, report
+from tests.support.fixture_runs import MOCK, command, observed_apply, report
+from tests.test_fixture_apply_e2e import get, person
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
-import time
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,13 +17,12 @@ from tests.support.fixture_apply_environment import (
     persistence_failure_driver,
     provisioned_target,
 )
+from tests.support.fixture_runs import MOCK, command, invariants, observed_apply, report, start_runner, tick
 from tests.test_fixture_activity_e2e import fixture_events
-from tests.test_fixture_apply_e2e import MOCK, command, get, observed_apply, person, report
+from tests.test_fixture_apply_e2e import get, person
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
 
-#: The runner's first tick joins the hub and prepares its workspace.
-TICK_SECONDS = 240
 LAST_TURN = "Both options hold up; which should I take?"
 
 BACKLOG = """\
@@ -124,29 +122,10 @@ def world(target: FixtureApplyEnvironment) -> Path:
     return directory
 
 
-def start_runner(target: FixtureApplyEnvironment) -> tuple[str, str]:
-    """The host's address, and the one its runner's own routes mount at."""
-    host = target.start_runner()
-    document = tomllib.loads((Path(target.env["BZ_RUNNER_RUNTIME"]) / "blizzard-host.toml").read_text())
-    return host, f"{host}/runners/{document['runner'][0]['id']}"
-
-
 def runner_read(url: str, path: str) -> Any:
     response = httpx.get(url + path, trust_env=False, timeout=30)
     assert response.status_code == 200, (path, response.text)
     return response.json()
-
-
-def tick(url: str) -> None:
-    deadline = time.monotonic() + TICK_SECONDS
-    while time.monotonic() < deadline:
-        response = httpx.post(url + "/api/ticks", trust_env=False, timeout=TICK_SECONDS)
-        if response.status_code != 409:
-            assert response.status_code == 200, response.text
-            assert response.json()["error"] is None, response.text
-            return
-        time.sleep(1)
-    raise AssertionError("the runner never took a tick")
 
 
 def runner_store(target: FixtureApplyEnvironment, sql: str) -> list[tuple[Any, ...]]:
@@ -171,20 +150,6 @@ def chunk_ids(target: FixtureApplyEnvironment) -> dict[str, str]:
 def session_files(target: FixtureApplyEnvironment) -> dict[str, tuple[int, bytes]]:
     root = Path(target.env["BZ_TRANSCRIPTS_ROOT"])
     return {path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in root.glob("*/*.jsonl")}
-
-
-def invariants(target: FixtureApplyEnvironment, runner_url: str) -> None:
-    blizzard = str(MOCK.parent / "blizzard/.venv/bin/blizzard")
-    for option, url in (("--hub-url", target.env["BZ_HUB_URL"]), ("--runner-url", runner_url)):
-        held = subprocess.run(
-            [blizzard, "dev", "check-invariants", option, url],
-            cwd=target.layout.workspace,
-            env=target.env,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
-        assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
 
 
 def transcript(runner_url: str, chunk_id: str) -> dict[str, Any]:

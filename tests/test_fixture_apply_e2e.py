@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import subprocess
 from collections.abc import Iterator
@@ -17,70 +16,16 @@ from tests.support.fixture_apply_environment import (
     FixtureApplyEnvironment,
     persistence_failure_driver,
     provisioned_target,
-    write_observation_driver,
 )
+from tests.support.fixture_runs import MOCK, command, observed_apply, report
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
-MOCK = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
 def target() -> Iterator[FixtureApplyEnvironment]:
     with provisioned_target(MOCK) as environment:
         yield environment
-
-
-def command(
-    target: FixtureApplyEnvironment, verb: str, document: Path, *options: str
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            str(MOCK / ".venv/bin/blizzard-mock-data"),
-            "fixture",
-            verb,
-            str(document),
-            "--env",
-            "work",
-            "--report",
-            "json",
-            *options,
-        ],
-        cwd=target.layout.workspace,
-        env=target.env,
-        capture_output=True,
-        text=True,
-        timeout=90,
-    )
-
-
-def observed_apply(
-    target: FixtureApplyEnvironment, document: Path, writes: Path, *options: str
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            str(MOCK / ".venv/bin/python"),
-            "-c",
-            write_observation_driver(writes),
-            "fixture",
-            "apply",
-            str(document),
-            "--env",
-            "work",
-            "--report",
-            "json",
-            *options,
-        ],
-        cwd=target.layout.workspace,
-        env=target.env,
-        capture_output=True,
-        text=True,
-        timeout=90,
-    )
-
-
-def report(result: subprocess.CompletedProcess[str], code: int = 0) -> dict[str, Any]:
-    assert result.returncode == code, f"stdout: {result.stdout}\nstderr: {result.stderr}"
-    return json.loads(result.stdout)
 
 
 def get(target: FixtureApplyEnvironment, path: str, tenant: str | None = None) -> Any:
