@@ -12,7 +12,7 @@ from datetime import datetime
 
 from blizzard_mock.mock_data.domain.facts import FactRow
 
-# The fact kinds this buffer carries — mirrored from ``blizzard.foundation.fact_kinds``.
+# The one buffered kind a seed composes — mirrored from ``blizzard.foundation.fact_kinds``.
 RUNNER_LOCALLY_PAUSED = "runner.locally_paused"
 
 

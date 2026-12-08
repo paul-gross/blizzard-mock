@@ -21,26 +21,24 @@ _IDENTITY_TABLE = "runner_identity"
 _CONFIG_FILENAMES = {"hub": "blizzard-hub.toml", "runner": "blizzard-host.toml"}
 _STORE_DB_FILENAMES = {"hub": "hub.db", "runner": "host.db"}
 _INIT_VERBS = {"hub": "blizzard hub init", "runner": "blizzard runner init"}
+_URL_ADVICE = "--url/$DATABASE_URL"
 
 
 class RuntimeConfigError(Exception):
     """The runtime directory named by ``--dir`` could not be resolved to a ``db_url`` or runner id."""
 
 
-def _read_config(runtime_dir: Path, store: str, url_advice: str) -> dict[str, object]:
+def _read_config(runtime_dir: Path, store: str) -> dict[str, object]:
     path = runtime_dir / _CONFIG_FILENAMES[store]
     if not path.is_file():
         raise RuntimeConfigError(
             f"{path} does not exist — {runtime_dir} is not an initialized {store} runtime "
-            f"(run `{_INIT_VERBS[store]} {runtime_dir}`, or pass {url_advice} directly)"
+            f"(run `{_INIT_VERBS[store]} {runtime_dir}`, or pass {_URL_ADVICE} directly)"
         )
     try:
         return tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as exc:
         raise RuntimeConfigError(f"{path} is not valid TOML: {exc}") from exc
-
-
-_URL_ADVICE = "--url/$DATABASE_URL"
 
 
 def resolve_db_url(runtime_dir: Path, *, store: str) -> str:
@@ -54,7 +52,7 @@ def resolve_db_url(runtime_dir: Path, *, store: str) -> str:
     A host's default ``data/host.db`` that does not exist is refused, not opened: opening it would create an
     empty file ``blizzard runner migrate`` then refuses to adopt over.
     """
-    db_url = _read_config(runtime_dir, store, _URL_ADVICE).get("db_url")
+    db_url = _read_config(runtime_dir, store).get("db_url")
     if db_url:
         return str(db_url)
     store_path = (runtime_dir / "data" / _STORE_DB_FILENAMES[store]).resolve()
@@ -111,29 +109,27 @@ def read_host_runner(runtime_dir: Path) -> HostRunner:
 
 def resolve_runner_id(runtime_dir: Path) -> str:
     """The hub-minted id of ``<runtime_dir>``'s one runner — its ``blizzard-host.toml``
-    ``[[runner]] id``, which ``init`` writes once the runner joins its hub. The id
-    ``--runner-dir`` pins a runner store's rows to; a host of several runners names none."""
+    ``[[runner]] id``, which ``init`` writes once the runner joins its hub. The id a
+    ``--dir`` runner store's rows are stamped with; a host of several runners names none."""
     return _runner_entry(runtime_dir)[0]
 
 
 def _runner_entry(runtime_dir: Path) -> tuple[str, dict[str, object]]:
-    raw = _read_config(runtime_dir, "runner", "--runner-id")
+    raw = _read_config(runtime_dir, "runner")
     path = runtime_dir / _CONFIG_FILENAMES["runner"]
     declared: object = raw.get("runner")
     if not isinstance(declared, list) or not declared:
-        raise RuntimeConfigError(f"{path} declares no [[runner]] — pass --runner-id directly")
+        raise RuntimeConfigError(f"{path} declares no [[runner]]")
     runners = cast("list[object]", declared)
     if len(runners) > 1:
-        raise RuntimeConfigError(
-            f"{path} declares {len(runners)} [[runner]] entries — pass --runner-id to name the one to pin"
-        )
+        raise RuntimeConfigError(f"{path} declares {len(runners)} [[runner]] entries — one is needed")
     entry: object = runners[0]
     table = cast("dict[str, object]", entry) if isinstance(entry, dict) else {}
     runner_id = table.get("id")
     if not runner_id:
         raise RuntimeConfigError(
             f"{path}'s [[runner]] has no id — it has not joined its hub yet "
-            f"(run `blizzard runner init {runtime_dir}` against its hub, or pass --runner-id directly)"
+            f"(run `blizzard runner init {runtime_dir}` against its hub)"
         )
     return str(runner_id), table
 

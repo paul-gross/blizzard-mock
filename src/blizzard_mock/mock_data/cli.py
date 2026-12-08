@@ -204,7 +204,8 @@ def _dir_seed_service(store: str, url: str | None, runtime_dir: str | None) -> S
     try:
         return _seed_service(resolved, runner=resolve_runner_id(Path(runtime_dir)))
     except RuntimeConfigError as exc:
-        raise click.ClickException(str(exc)) from exc
+        advice = "or name the store by --url/$DATABASE_URL, which stamps rows with its identity row's runner"
+        raise click.ClickException(f"{exc}; {advice}") from exc
 
 
 def _has_action_column(service: SeedService) -> bool:

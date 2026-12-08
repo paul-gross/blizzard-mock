@@ -179,9 +179,6 @@ def compose_chunk(
         if node_name is not None:
             raise ChunkCompositionError(f"--status {status} mints no transition — --node has nothing to land on")
 
-    def finish() -> ChunkSeed:
-        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
-
     if status == STOPPED:
         rows.append(promoted())
         if node_name is not None:
@@ -192,7 +189,7 @@ def compose_chunk(
                 values={"chunk_id": minted_chunk_id, "stopped_at": at(3), "stopped_by": "mock-data"},
             )
         )
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == DONE:
         rows.append(promoted())
@@ -222,7 +219,7 @@ def compose_chunk(
                 choice_name="landed",
             )
         )
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == NEEDS_HUMAN:
         rows.append(promoted())
@@ -243,7 +240,7 @@ def compose_chunk(
                 },
             )
         )
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == WAITING_ON_HUMAN:
         rows.append(promoted())
@@ -265,7 +262,7 @@ def compose_chunk(
                 },
             )
         )
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == PAUSED:
         rows.append(promoted())
@@ -277,7 +274,7 @@ def compose_chunk(
                 values={"chunk_id": minted_chunk_id, "paused": True, "set_at": at(3), "set_by": "mock-data"},
             )
         )
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == DELIVERING:
         rows.append(promoted())
@@ -290,7 +287,7 @@ def compose_chunk(
             )
         rows.append(route_created(3))
         rows.append(transition(offset_seconds=4, to_node_id=node.node_id))
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == RUNNING:
         rows.append(promoted())
@@ -304,13 +301,13 @@ def compose_chunk(
             )
         rows.append(route_created(3))
         rows.append(transition(offset_seconds=4, to_node_id=node.node_id))
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     if status == NOT_READY:
         refuse_node()
-        return finish()
+        return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)
 
     assert status == READY
     refuse_node()
     rows.append(promoted())
-    return finish()
+    return ChunkSeed(chunk_id=minted_chunk_id, rows=rows)

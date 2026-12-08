@@ -3568,6 +3568,18 @@ def test_create_runner_pause_store_runner_dir_stamps_the_host_files_runner(tmp_p
     assert [r.runner_id for r in rows] == ["rn_01JA0000000000000000000000"]
 
 
+def test_create_runner_pause_store_runner_dir_with_no_runner_id_advises_naming_the_store_by_url(tmp_path: Path) -> None:
+    runtime_dir = _host_dir(tmp_path, f"sqlite:///{tmp_path / 'host.db'}", None)
+
+    result = _runner().invoke(
+        cli, ["create", "runner-pause", "--store", "runner", "--dir", str(runtime_dir), "--local"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--url/$DATABASE_URL" in result.output
+    assert "--runner-id" not in result.output
+
+
 def test_create_runner_pause_store_runner_dir_refuses_a_runner_the_identity_row_disagrees_with(tmp_path: Path) -> None:
     """A host file's ``[[runner]] id`` that differs from the store's identity row is refused, nothing written."""
     url = f"sqlite:///{tmp_path / 'host.db'}"
