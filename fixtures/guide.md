@@ -21,7 +21,8 @@ it on `winter provision`.
 
 It exits `2` before any write when the hub, forge, or runner is down, naming that service. A reset that does not finish
 ends it with the reset's code; otherwise the code is the apply's (below), or `3` when only the env shell was left
-unreconciled. After exit `4`, run `starter` again.
+unreconciled. An apply's `2` leaves the env reset, with nothing of the starter world applied. After exit `4`, run
+`starter` again.
 
 A seeded `online` runner reads offline once the hub's `runner_offline_after_seconds` passes, five minutes unless raised.
 Delete any tenant of your own first, as [Stress scale](#stress-scale) describes: a second tenant stops the reset at its
@@ -52,7 +53,7 @@ which creates its forge repository.
 
 A record with a `key` or `slug` is named by it; a reference is the plain key of a record of the kind the field names.
 References resolve against the files of the same apply first, then against what earlier applies left in the env.
-`--prefix` rewrites declared keys and their references; see [Variables, time, and filler](#variables-time-and-filler).
+[Check and apply](#check-and-apply) says what `--prefix` rewrites.
 
 ## Check and apply
 
@@ -410,7 +411,7 @@ references to undeclared records remain unchanged. It does not rewrite arbitrary
 owners, or the reserved `self` reference. The source documents remain reusable.
 
 Time values include `now`, absolute timestamps, and relative offsets such as `-3h`, `-2d4h`, `-2d+40m`, and `+40m`.
-Interpretation takes an explicit instant, rather than consulting the clock. Filler declarations can generate text,
+`check` and `apply` resolve `now` and offsets against the instant they run. Filler declarations can generate text,
 comment threads, usage, events, and transcripts. Generation takes explicit seed, prefix, identity, field, and time
 inputs as appropriate: the same inputs produce the same output. Transcript `then` turns follow generated turns. The
 schema and fixture models define each filler's accepted shape.

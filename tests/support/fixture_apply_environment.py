@@ -177,8 +177,7 @@ class Daemon:
 class FixtureApplyEnvironment:
     """A provisioned fixture workspace with a real hub and forge.
 
-    ``resettable`` makes it an env ``reset --env`` works on: the runner is the winter service ``work/runner``, which
-    re-adds its host on every start, over a fixture workspace and origins of their own that a reset mints again.
+    ``resettable`` suits ``reset --env``: service ``work/runner`` re-adds its host on start, over its own origins.
     """
 
     def __init__(

@@ -260,8 +260,7 @@ seeded as before.
   an id the runner registered with another hub, whose store `--hub-url`/`--hub-dir` should name instead. Never clear the
   mirrored runner's local pause from the panel afterward.
 - `starter --env <name>` — **implemented**. Runs `reset --env <name>`, then `fixture apply` of the checkout's
-  `fixtures/starter/`. A reset that does not finish ends it with the reset's code; otherwise it exits with the apply's,
-  or 3 when only the reset left records unreconciled. The [fixture guide](../../../fixtures/guide.md) owns its use.
+  `fixtures/starter/`. The [fixture guide](../../../fixtures/guide.md#the-starter-world) owns its use and exit codes.
 - `fixture schema` — **implemented**, prints the fixture JSON Schema without a target. `fixture check` and
   `fixture apply` operate on shell, runners, codebase, backlog, graph, gardening, and activity fixture files. People are adopted by username; conflicting declared fields are reported, and an email held by another username
   is refused. Missing tenant memberships use the declared role. Invitations have unissued tokens. Store batches use

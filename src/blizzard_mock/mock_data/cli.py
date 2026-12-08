@@ -516,16 +516,14 @@ def _reset_env(env: str, *, rerun: str) -> int:
 @cli.command()
 @click.option("--env", "env", required=True, help="Feature environment to rebuild as the starter world.")
 def starter(env: str) -> None:
-    """Reset a feature environment, then apply the starter world to it.
+    """Reset a feature environment, then apply the checkout's fixtures/starter/ to it.
 
-    Runs `reset --env`, then `fixture apply` of the checkout's fixtures/starter/.
-    The env's hub, forge, and runner must be up. Exits with the reset's code when
-    it does not finish, else with the apply's: 0 done, 2 refused, 3 done with
-    records unreconciled, 4 failed (rerun to finish)."""
+    Needs the env's hub, forge, and runner up. Exits 0 done, 2 refused (after the reset, the env stays reset),
+    3 done with records either step left unreconciled, 4 failed (rerun to finish)."""
     from .internal.env_reset import STARTER_LIBRARY
 
     reset_code = _reset_env(env, rerun="starter")
-    _fixture_run((STARTER_LIBRARY,), env, "", "text", None, apply=True, rerun="starter")
+    _fixture_run((STARTER_LIBRARY,), env, "", "text", None, apply=True, after_reset=True)
     if reset_code:
         raise click.exceptions.Exit(reset_code)
 
@@ -1919,7 +1917,7 @@ def _fixture_run(
     *,
     seed: int = 1,
     apply: bool,
-    rerun: str | None = None,
+    after_reset: bool = False,
     elapsed: Callable[[], float] = time.monotonic,
 ) -> None:
     import json
@@ -1940,7 +1938,9 @@ def _fixture_run(
             lambda p, e, w, x, t: operation(p, e, w, x, t, seed=seed), paths, env, workspace, prefix, tenant
         )
     except FixtureExit as exc:
-        advice = f"; rerun {rerun} to finish" if rerun else ""
+        advice = ""
+        if after_reset:
+            advice = "; rerun starter to finish" if exc.code == 4 else "; the env is left reset"
         if exc.code != 4:
             raise click.UsageError(f"{exc}{advice}") from None
         click.echo(f"Error: {exc}{advice}", err=True)

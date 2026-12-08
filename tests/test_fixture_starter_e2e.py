@@ -121,12 +121,46 @@ def generated_text(seen: World) -> dict[str, list[str]]:
     }
 
 
+def records(seen: World) -> dict[str, list[str]]:
+    """The records a rerun must neither double nor leave over."""
+    names = {r["runner_id"]: r["runner_name"] for r in seen.runners}
+    # The env's own runner reports its brakes and rosters on its own clock.
+    reported = ("hub_paused", "locally_paused", "locally_paused_reason", "declared_subscriptions")
+    return {
+        "runners": masked(
+            [
+                [r["runner_name"], r["retired"]]
+                + ([] if r["runner_id"] == seen.runner_id else [r["connection"], *(r[field] for field in reported)])
+                for r in seen.runners
+            ]
+        ),
+        "hosts": masked(
+            [[h["host_name"], h["retired"], sorted(names[i] for i in h["runner_ids"])] for h in seen.hosts]
+        ),
+        "members": masked([[m["username"], m["display_name"], m["email"], m["role"]] for m in seen.members]),
+        "invitations": masked([[i["email"], i["role"], i["state"]] for i in seen.invitations]),
+        "projects": masked([[p["slug"], p["name"]] for p in seen.projects]),
+        "cadences": masked(
+            [
+                [
+                    c["project_slug"],
+                    c["slug"],
+                    c["schedule"],
+                    c["retired"],
+                    [[chore["key"], chore["routine"], chore["scopes"], chore["mode"]] for chore in c["chores"]],
+                ]
+                for c in seen.cadences
+            ]
+        ),
+    }
+
+
 def test_the_starter_world_holds_every_state_and_a_rerun_over_a_changed_env_repeats_it(
     target: FixtureApplyEnvironment,
 ) -> None:
     first = starter(target)
     assert missing(first) == []
-    said = generated_text(first)
+    said = {**generated_text(first), **records(first)}
     assert all(said.values()), said
 
     tick(first.runner_url)
@@ -155,7 +189,7 @@ def test_the_starter_world_holds_every_state_and_a_rerun_over_a_changed_env_repe
     again = starter(target)
 
     assert missing(again) == []
-    assert generated_text(again) == said
+    assert {**generated_text(again), **records(again)} == said
 
 
 def _query(database: Path, sql: str) -> list[tuple[Any, ...]]:

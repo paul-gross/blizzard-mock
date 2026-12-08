@@ -911,6 +911,7 @@ def test_reset_env_exits_with_its_outcome_code(tmp_path: Path, monkeypatch: pyte
     _env_reset_workspace(tmp_path, monkeypatch, outcome if outcome == 3 else EnvResetFailure(4, "step 3 failed"))
     result = _runner().invoke(cli, ["reset", "--env", "x"])
     assert result.exit_code == outcome
+    assert ("rerun reset --env to finish" in result.output) is (outcome == 4)
 
 
 # --- starter ------------------------------------------------------------------
@@ -953,7 +954,8 @@ def test_starter_applies_the_library_after_a_finished_reset_and_exits_with_the_a
 
     assert result.exit_code == code, result.output
     assert invoked == ["x"] and applied == [([str(STARTER_LIBRARY)], "x")]
-    assert ("rerun starter to finish" in result.output) is (apply in {2, 4})
+    assert ("rerun starter to finish" in result.output) is (apply == 4)
+    assert ("the env is left reset" in result.output) is (apply == 2)
 
 
 @pytest.mark.parametrize("code", [2, 4])

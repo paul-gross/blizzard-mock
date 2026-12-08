@@ -75,6 +75,22 @@ class World:
         return self.hub("/api/hosts")["hosts"]
 
     @cached_property
+    def members(self) -> list[Row]:
+        return self.hub("/api/members")
+
+    @cached_property
+    def invitations(self) -> list[Row]:
+        return self.hub("/api/invitations")["invitations"]
+
+    @cached_property
+    def projects(self) -> list[Row]:
+        return self.hub("/api/config/export?version=3")["projects"]
+
+    @cached_property
+    def cadences(self) -> list[Row]:
+        return self.hub("/api/cadences")
+
+    @cached_property
     def events(self) -> list[Row]:
         return self.hub("/api/events?limit=200")["events"]
 
@@ -173,8 +189,13 @@ def _generated_usage(world: World) -> bool:
     )
 
 
+def _seeded(world: World) -> list[Row]:
+    """The runner records other than the env's own, which is there without any fixture."""
+    return [r for r in world.runners if r["runner_id"] != world.runner_id]
+
+
 def _last_seen(world: World, connection: str) -> list[datetime]:
-    return [datetime.fromisoformat(r["last_seen_at"]) for r in world.runners if r["connection"] == connection]
+    return [datetime.fromisoformat(r["last_seen_at"]) for r in _seeded(world) if r["connection"] == connection]
 
 
 def _offline_eight_hours(world: World) -> bool:
@@ -205,13 +226,13 @@ def _transcript(*, final: bool) -> Callable[[World], bool]:
 
 
 def _role(role: str) -> Callable[[World], bool]:
-    return lambda world: any(member["role"] == role for member in world.hub("/api/members"))
+    return lambda world: any(member["role"] == role for member in world.members)
 
 
 def _weekly(world: World) -> bool:
     return any(
         len({chore["routine"] for chore in cadence["chores"]}) == 2 and cadence["schedule"]["cron"].split()[4] != "*"
-        for cadence in world.hub("/api/cadences")
+        for cadence in world.cadences
     )
 
 
@@ -286,7 +307,7 @@ CENSUS: dict[str, Callable[[World], bool]] = {
         c["cost"]["cost_partial"] and any(row["cost_usd"] is None for row in c["usage"]) for c in w.chunks
     ),
     "cost: six hours of generated usage behind a spend cap": _generated_usage,
-    "runners: online": lambda w: any(r["connection"] == "online" for r in w.runners),
+    "runners: online": lambda w: any(r["connection"] == "online" for r in _seeded(w)),
     "runners: offline 8 h": _offline_eight_hours,
     "runners: never connected": lambda w: any(r["connection"] == "never_connected" for r in w.runners),
     "runners: fleet-paused": lambda w: any(r["hub_paused"] for r in w.runners),
@@ -310,7 +331,7 @@ CENSUS: dict[str, Callable[[World], bool]] = {
     "people: an admin": _role("admin"),
     "people: a contributor": _role("contributor"),
     "people: a guest": _role("guest"),
-    "people: an open invitation": lambda w: any(i["state"] == "live" for i in w.hub("/api/invitations")["invitations"]),
+    "people: an open invitation": lambda w: any(i["state"] == "live" for i in w.invitations),
     "gardening: two routines on a weekly cadence": _weekly,
     "gardening: an open proposal": _closed_as(None),
     "gardening: a passed proposal": _closed_as("passed"),
