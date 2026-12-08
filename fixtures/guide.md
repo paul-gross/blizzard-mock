@@ -2,9 +2,57 @@
 
 Fixture documents are YAML data in this checkout, not commands. The library under [`env/`](env/),
 [`starter/`](starter/), and [`scale/`](scale/) and the [JSON Schema](schema.json) are checkout-relative assets; they are
-not installed as wheel data. Application supports shell configuration, people and invitations, runners-kind hosts and
-runners, codebase history, backlogs, graphs, gardening configuration and historical proposals, and activity chunks, not
-whole-world seeding.
+not installed as wheel data.
+
+## The starter world
+
+From the mock checkout in a winter workspace, with a provisioned feature environment's hub, mock forge, and runner
+running:
+
+```sh
+uv run blizzard-mock-data starter --env my-env
+```
+
+It runs `reset --env my-env`, then applies [`starter/`](starter/): chunks in every status, a fleet of runners, a forge
+backlog with issues not yet ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a
+takeover, and transcripts. What the env's hub, mock forge, and fixture workspace held before is gone, apart from what a
+reset keeps: tenants with their `default` project and urgency, people, memberships, and hub-wide settings. Nothing runs
+it on `winter provision`.
+
+It exits `2` before any write when the hub, forge, or runner is down, naming that service. A reset that does not finish
+ends it with the reset's code; otherwise the code is the apply's (below), or `3` when only the env shell was left
+unreconciled. After exit `4`, run `starter` again.
+
+A seeded `online` runner reads offline once the hub's `runner_offline_after_seconds` passes, five minutes unless raised.
+Delete any tenant of your own first, as [Stress scale](#stress-scale) describes: a second tenant stops the reset at its
+runner step.
+
+The apply engages the env runner's local pause and leaves it engaged; see [The env's own runner](#the-envs-own-runner).
+
+## Kinds and their order
+
+Each file declares one `kind`. One apply takes any number of files and writes them in this order, whatever order they
+are named in:
+
+| Kind        | Holds                                                                   |
+| ----------- | ----------------------------------------------------------------------- |
+| `shell`     | Forges, credentials, sources, repositories, projects, urgencies, people |
+| `codebase`  | A forge repository's commit history                                     |
+| `backlog`   | Forge labels and issues, and hub work items                             |
+| `graphs`    | Graph definitions                                                       |
+| `gardening` | Scopes, routines, cadences, and proposals                               |
+| `runners`   | Hosts and runners                                                       |
+| `activity`  | Chunks and the event log                                                |
+
+Files applied one at a time need what they reference applied first. In the starter library,
+[`backlog-billing.yaml`](starter/backlog-billing.yaml) needs [`codebase-billing.yaml`](starter/codebase-billing.yaml),
+which creates its forge repository.
+
+## Keys, references, and prefixes
+
+A record with a `key` or `slug` is named by it; a reference is the plain key of a record of the kind the field names.
+References resolve against the files of the same apply first, then against what earlier applies left in the env.
+`--prefix` rewrites declared keys and their references; see [Variables, time, and filler](#variables-time-and-filler).
 
 ## Check and apply
 
@@ -54,6 +102,23 @@ Shell `invitations` declare `key`, `email`, `role`, `at`, and optionally `expire
 the tenant with `operator` as creator and a token hash; the token is never issued. Their keys identify them across
 retries. Prefixing rewrites person keys, usernames and email local parts, and invitation keys and email local parts.
 
+## Reconciling, the report, and exit codes
+
+A rerun writes nothing that the env already holds. A held record that differs from what the fixture declares is reported
+unreconciled, naming the field, and is not written. Reports include created (prospective creates for `check`) and
+unchanged counts, field-level unreconciled differences, and elapsed seconds. Prefixed forge repository effects are
+counted separately as `forge_repository` from hub `repository` records.
+
+| Exit | Meaning                                                     |
+| ---- | ----------------------------------------------------------- |
+| `0`  | Done; nothing unreconciled                                  |
+| `2`  | Refused before any write: invalid input or an unsafe target |
+| `3`  | Done; some records unreconciled                             |
+| `4`  | A write failed after writes began; rerunning finishes it    |
+
+A failure can follow confirmed writes; retrying adopts effects already present. Schema validity alone does not imply
+that a document can be applied: references are checked against the environment.
+
 ## Codebase
 
 Codebase fixtures seed a mock forge repository's commit history. Each declared commit supplies its message, author,
@@ -64,12 +129,13 @@ history is reported as unreconciled and not overwritten.
 ## Backlog
 
 A `backlog` fixture applies `labels`, `issues` and `hub_items`. Labels and issues go to the mock forge, each issue with
-its whole comment thread, written or generated. A backlog's repository must already exist, from a shell fixture or an
-earlier apply: an issue's `repo` is a repository key of this apply or the env's configuration, and an unknown one is
-refused. An issue's `author`, and each comment's author and generated-thread author, is a person key of this apply or an
-earlier one, and the person's username is the forge author; an unknown one is refused. A label on an issue must be
-declared for its repository in this apply or recorded by an earlier apply, or the apply is refused at the issue's line
-before any write.
+its whole comment thread, written or generated. An issue's `repo` is a repository key of this apply or the env's
+configuration, and an unknown one is refused. The forge repository behind it must exist too, which a shell record does
+not create: a codebase fixture creates it, as does a `--prefix`ed apply of the shell record, and the env's `toy-api` and
+`toy-web` come with its fixture workspace. An issue's `author`, and each comment's author and generated-thread author,
+is a person key of this apply or an earlier one, and the person's username is the forge author; an unknown one is
+refused. A label on an issue must be declared for its repository in this apply or recorded by an earlier apply, or the
+apply is refused at the issue's line before any write.
 
 The forge takes items in batches of at most a fixed number of items, labels first. An issue never splits from its
 comments, so an issue whose own thread exceeds the cap travels alone in one request. `check` sends each batch once to
@@ -134,13 +200,6 @@ For store records, apply commits chosen identities to the ledger as pending befo
 then marks those identities done. After an interruption, a retry reuses the pending identity: it adopts an already
 committed record or creates the missing one under that identity. `check` resolves pending identities without writing; an
 unchanged apply writes neither store nor ledger. Store rows are written in parameter-limited multi-row batches.
-
-Reports include created (prospective creates for `check`) and unchanged counts, field-level unreconciled differences,
-and elapsed seconds. Prefixed forge repository effects are counted separately as `forge_repository` from hub
-`repository` records. Exit status is `0` for no differences, `2` for invalid input, unsupported kinds or fields, or an
-unsafe target, `3` for unreconciled differences, and `4` for a write failure. A failure can follow confirmed writes;
-retrying adopts effects already present. Valid fixture kinds and fields outside the supported subset are refused as not
-yet applied rather than silently ignored. Schema validity alone does not imply that a document can be applied.
 
 ## Activity
 
@@ -223,13 +282,13 @@ at the last runner node the chunk visited, its `node` whenever that is a runner 
 Usage never moves a chunk's mint instant.
 
 An event is keyed by its `key`, else `<fixture name>#<n>` by its position, and a generated one
-`<fixture name>#generated-<n>`, each taking the apply's prefix; declare a `key` on an event that must keep its row
-while events are inserted before it. An event with no message is written with its kind's phrase. One naming a chunk
-or runner, and every kind a tenant logs, goes to the tenant's `event_log`; a hub-level kind (a trace or egress export's)
-naming nothing goes to the hub's own `hub_event_log`. Generated events name nothing and draw only the kinds the hub
-records in a tenant's log: no hub-level kind, since `GET /api/events` reads the tenant's log alone and the hub reads
-its own log's newest export rows back as its export state, and no `needs-human`, which the hub only projects from open
-escalations. Both logs number their rows themselves, so an event's row carries its minted id as its whole `detail`,
+`<fixture name>#generated-<n>`, each taking the apply's prefix; declare a `key` on an event that must keep its row while
+events are inserted before it. An event with no message is written with its kind's phrase. One naming a chunk or runner,
+and every kind a tenant logs, goes to the tenant's `event_log`; a hub-level kind (a trace or egress export's) naming
+nothing goes to the hub's own `hub_event_log`. Generated events name nothing and draw only the kinds the hub records in
+a tenant's log: no hub-level kind, since `GET /api/events` reads the tenant's log alone and the hub reads its own log's
+newest export rows back as its export state, and no `needs-human`, which the hub only projects from open escalations.
+Both logs number their rows themselves, so an event's row carries its minted id as its whole `detail`,
 `{"fixture_event":"evt_…"}`, which is how a rerun finds it and how a reader tells fixture events from the hub's own.
 
 Refused at its line before any write: a usage row at a node the chunk never visits or one the hub executes, generated
@@ -304,17 +363,17 @@ uv run python fixtures/scale/build.py single --env my-env --chunks 100000
 `copies` applies the world `--count` times, copy `n` with `--prefix s<n>-` and `--seed <n>`, so each copy has its own
 project, repository, issues, and chunks. `single` generates one world of `--chunks` chunks from the same files and
 applies it once under `--prefix one-`. Both build in the tenant `--tenant` names (default `scale`), apart from the env's
-first, whose `ready` chunks its runner would claim, and apply the env shell there first, for the forge and credential the
-world names. Each apply's seconds and creates are printed as it finishes. A rerun writes nothing, and a run stopped
+first, whose `ready` chunks its runner would claim, and apply the env shell there first, for the forge and credential
+the world names. Each apply's seconds and creates are printed as it finishes. A rerun writes nothing, and a run stopped
 partway is finished by running it again with the same arguments; a larger count adds to what is there. A failed or
 unreconciled apply ends the run with that apply's exit status.
 
 Applied by hand, the world needs a `--prefix`, which is what creates its forge repository, in a tenant holding the env
 shell's forge and credential.
 
-Delete the tenant before `blizzard-mock-data reset --env`. A reset keeps tenants, and while the hub holds a second one
-the env's runner cannot be added again: the reset fails at its runner step, and the next `service up` leaves the runner
-down. With `$BZ_HUB_URL` from `winter env <env>`, read the tenant's id from the listing, then delete it:
+Delete the tenant before `blizzard-mock-data reset --env` or `starter`. A reset keeps tenants, and while the hub holds a
+second one the env's runner cannot be added again: the reset fails at its runner step, and the next `service up` leaves
+the runner down. With `$BZ_HUB_URL` from `winter env <env>`, read the tenant's id from the listing, then delete it:
 
 ```sh
 curl -s "$BZ_HUB_URL/api/admin/tenants"
@@ -338,7 +397,7 @@ The command requires no target or services. Schema validation checks document sh
 environment or whether a world can be applied. The models in `src/blizzard_mock/mock_data/domain/fixture/models/` own
 the implemented contract.
 
-## Inputs to fixture processing
+## Variables, time, and filler
 
 Strings can contain `${NAME}` placeholders. The parser replaces them only from the explicit mapping its caller supplies;
 it does not read the ambient environment. Missing names are refused with a source location. For example, the library
