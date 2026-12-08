@@ -110,7 +110,9 @@ def _winter_clean_env() -> dict[str, str]:
 
 
 @contextmanager
-def provisioned_target(mock: Path, prefix: str = "fixture-apply-") -> Generator[FixtureApplyEnvironment]:
+def provisioned_target(
+    mock: Path, prefix: str = "fixture-apply-", *, resettable: bool = False
+) -> Generator[FixtureApplyEnvironment]:
     """A fixture apply environment over the sibling blizzard's hub and this checkout's forge, torn down after use."""
     winter = Path(os.environ.get("BLIZZARD_MOCK_WINTER_SOURCE", str(mock.parents[1])))
     assert (winter / "tools/winter-cli/pyproject.toml").is_file()
@@ -122,6 +124,7 @@ def provisioned_target(mock: Path, prefix: str = "fixture-apply-") -> Generator[
             winter,
             mock.parent / "blizzard/.venv/bin/blizzard-hub",
             mock / ".venv/bin/blizzard-mock-forge",
+            resettable=resettable,
         ) as environment,
     ):
         yield environment
@@ -172,9 +175,16 @@ class Daemon:
 
 
 class FixtureApplyEnvironment:
-    """A provisioned fixture workspace with a real hub and forge."""
+    """A provisioned fixture workspace with a real hub and forge.
 
-    def __init__(self, scratch: Path, winter_source: Path, hub_binary: Path, forge_binary: Path) -> None:
+    ``resettable`` makes it an env ``reset --env`` works on: the runner is the winter service ``work/runner``, which
+    re-adds its host on every start, over a fixture workspace and origins of their own that a reset mints again.
+    """
+
+    def __init__(
+        self, scratch: Path, winter_source: Path, hub_binary: Path, forge_binary: Path, *, resettable: bool = False
+    ) -> None:
+        self.resettable = resettable
         self.scratch = scratch
         self.winter_source = winter_source
         self.hub_binary = hub_binary
@@ -189,6 +199,15 @@ class FixtureApplyEnvironment:
                 git=SubprocessGit(), winter=winter, scratch_root=self.scratch, winter_source=self.winter_source
             )
             self.layout: FixtureLayout = service.mint("f")
+            self.origins = self.layout.origins
+            if self.resettable:
+                self.fixture: FixtureLayout = FixtureWorkspaceService(
+                    git=SubprocessGit(),
+                    winter=winter,
+                    scratch_root=self.scratch / "t",
+                    winter_source=self.winter_source,
+                ).mint("work")
+                self.origins = self.fixture.origins
             self._configure_services()
             self._winter(["ws", "init"])
             winter.run(self.layout.workspace, ["ws", "init", "work"])
@@ -205,12 +224,17 @@ class FixtureApplyEnvironment:
                 "XDG_RUNTIME_DIR": os.environ.get("BLIZZARD_TMPDIR", tempfile.gettempdir()),
                 "BZ_HUB_URL": hub_url,
                 "BZ_FORGE_URL": forge_url,
-                "BZ_FORGE_REPOS_DIR": str(self.layout.origins),
+                "BZ_FORGE_REPOS_DIR": str(self.origins),
                 "BZ_HUB_RUNTIME": str(hub_dir),
                 "BZ_RUNNER_RUNTIME": str(hub_dir.parent / "runner"),
                 "BZ_BASE_BRANCH": "main",
             }
+            if self.resettable:
+                self._winter(["service", "up", "work/runner", "--wait", "--timeout", "90"])
+                self.env["BZ_RUNNER_PORT"] = str(urlsplit(self.listening("runner")).port)
             self._publish()
+            if self.resettable:
+                self._raise_offline_cutoff()
             return self
         except BaseException as exc:
             try:
@@ -227,6 +251,23 @@ class FixtureApplyEnvironment:
                 args[1].add_note(f"service teardown failed: {cleanup}")
             else:
                 raise
+
+    def _raise_offline_cutoff(self) -> None:
+        """A feature env's hub holds a seeded online runner online for hours; a reset keeps the setting."""
+        settings = self.env["BZ_HUB_URL"] + "/api/admin/settings"
+        revision = httpx.get(settings, trust_env=False, timeout=30).json()["revision"]
+        raised = httpx.patch(
+            settings,
+            headers={"If-Match": str(revision)},
+            json={"set": {"runner_offline_after_seconds": 14400}},
+            trust_env=False,
+            timeout=30,
+        )
+        raised.raise_for_status()
+
+    def listening(self, service: str) -> str:
+        """The address a winter service of this environment published."""
+        return (self.scratch / f"{service}.listening").read_text().strip()
 
     def start_runner(self) -> str:
         """A stepped runner joined to the hub, whose workers are the mock harness."""
@@ -349,33 +390,28 @@ class FixtureApplyEnvironment:
         manifest = self.layout.workspace / ".winter/config/winter-service-process-compose/config.toml"
         manifest.parent.mkdir(parents=True, exist_ok=True)
 
-        def entry(name: str, command: list[str], endpoint: str) -> str:
+        def entry(name: str, command: list[str], endpoint: str, script: Path | None = None) -> str:
             listening = self.scratch / f"{name}.listening"
             listening.unlink(missing_ok=True)
-            cmd = shlex.join(
-                [
-                    "env",
-                    "-u",
-                    "BZ_FORGE_URL",
-                    "-u",
-                    "BZ_FORGE_REPOS_DIR",
-                    *command,
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    "0",
-                    "--listening-file",
-                    str(listening),
-                ]
-            )
+            unset = ["env", "-u", "BZ_FORGE_URL", "-u", "BZ_FORGE_REPOS_DIR"]
+            bind = ["--host", "127.0.0.1", "--port", "0", "--listening-file", str(listening)]
+            if script is not None:
+                cmd = shlex.join([*unset, "sh", str(script)])
+            elif self.resettable:
+                # A forge restarted without a runtime directory forgets everything seeded into it.
+                kept = f"export BZ_FORGE_RUNTIME={shlex.quote(str(self.scratch / 'forge-runtime'))}\n"
+                cmd = shlex.join(["sh", str(self._pinned(name, [*unset, *command], kept if name == "forge" else ""))])
+            else:
+                cmd = shlex.join([*unset, *command, *bind])
             health = f'test -s {shlex.quote(str(listening))} && curl --noproxy "*" -fsS "$(cat {shlex.quote(str(listening))}){endpoint}" >/dev/null'
             return (
                 f'\n[[service]]\nname = "{name}"\ncmd = {json.dumps(cmd)}\n'
                 f'[service.health]\ntype = "cmd"\ntarget = {json.dumps(health)}\n'
             )
 
+        runner = entry("runner", [], "/api/health", self._runner_script()) if self.resettable else ""
         manifest.write_text(
-            entry("forge", [str(self.forge_binary), "--repos-dir", str(self.layout.origins)], "/healthz")
+            entry("forge", [str(self.forge_binary), "--repos-dir", str(self.origins)], "/healthz")
             + entry(
                 "hub",
                 [
@@ -386,7 +422,53 @@ class FixtureApplyEnvironment:
                 ],
                 "/api/health",
             )
+            + runner
         )
+
+    def _pinned(self, name: str, command: list[str], preamble: str = "") -> Path:
+        """A service script whose first start binds port 0 and whose restart pins the port the former one published."""
+        listening = shlex.quote(str(self.scratch / f"{name}.listening"))
+        script = self.scratch / f"{name}.sh"
+        script.write_text(
+            "set -eu\n"
+            "port=0\n"
+            f"if [ -s {listening} ]; then port=\"$(sed 's/.*://' {listening})\"; fi\n"
+            f"rm -f {listening}\n"
+            f"{preamble}"
+            f'exec {shlex.join(command)} --host 127.0.0.1 --port "$port" --listening-file {listening}\n'
+        )
+        return script
+
+    def _runner_script(self) -> Path:
+        """The workspace's ``runner-host.sh`` for this env: join (again) over the env's fixture workspace, then host."""
+        runner = str(self.hub_binary.with_name("blizzard-runner"))
+        runtime = self.layout.workspace / "work" / ".winter" / "state" / "runner"
+        host_file = shlex.quote(str(runtime / "blizzard-host.toml"))
+        exports = {
+            "HOME": self.scratch,
+            "XDG_CONFIG_HOME": self.scratch / "config",
+            "BZ_HARNESS_BINARY": self.forge_binary.with_name("mock-claude-code"),
+            "BZ_TRANSCRIPTS_ROOT": self.fixture.root / "transcripts",
+        }
+        workspace = (
+            '\n[[workspace]]\nid = "workspace-local"\n'
+            f"root = {json.dumps(str(self.fixture.workspace))}\n"
+            'provider = "winter"\nenvs = ["e1"]\nbase_branch = "main"\n'
+        )
+        preamble = (
+            "".join(f"export {name}={shlex.quote(str(value))}\n" for name, value in exports.items())
+            + f"rm -f {host_file}\n"
+            + shlex.join([runner, "init", "--allow-readd", str(runtime)])
+            + f' --hub "$(cat {shlex.quote(str(self.scratch / "hub.listening"))})"\n'
+            + f"""sed -i 's/^provider = "anthropic"$/provider = "none"/' {host_file}\n"""
+            # The probe of an OpenCode with no service to reach outlasts the stop a restart waits for.
+            + f"sed -i '/^\\[runner[.]opencode\\]$/,/^enabled = /s/^enabled = true$/enabled = false/' {host_file}\n"
+            + "awk '/^\\[\\[workspace\\]\\]/ {skip = 1; next} skip && /^\\[/ {skip = 0} !skip' "
+            + f"{host_file} > {host_file}.tmp\n"
+            + f"mv {host_file}.tmp {host_file}\n"
+            + f"printf %s {shlex.quote(workspace)} >> {host_file}\n"
+        )
+        return self._pinned("runner", [runner, "host", "--dir", str(runtime)], preamble)
 
     def _publish(self) -> None:
         config = self.layout.workspace / ".winter" / "config.toml"
@@ -395,6 +477,11 @@ class FixtureApplyEnvironment:
         self.env["BZ_WORKSPACE_ROOT"] = str(self.layout.workspace)
         self.env["BLIZZARD_MOCK_SCRATCH_ROOT"] = str(self.scratch / "t")
         self.env["BZ_TRANSCRIPTS_ROOT"] = str(self.scratch / "t" / "work" / "transcripts")
+        names = []
+        if self.resettable:
+            self.env["BZ_WORKSPACE_ROOT"] = str(self.fixture.workspace)
+            self.env["BZ_WORKSPACE_DIR"] = str(self.winter_source)
+            names = ["BZ_WORKSPACE_DIR", "BZ_RUNNER_PORT"]
         with config.open("a") as out:
             out.write("\n[env.feature.vars]\n")
             for name in (
@@ -409,5 +496,6 @@ class FixtureApplyEnvironment:
                 "BZ_BASE_BRANCH",
                 "BLIZZARD_MOCK_SCRATCH_ROOT",
                 "BZ_TRANSCRIPTS_ROOT",
+                *names,
             ):
                 out.write(f"{name} = {json.dumps(self.env[name])}\n")

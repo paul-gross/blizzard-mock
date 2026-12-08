@@ -478,7 +478,9 @@ def reset(ctx: click.Context, env: str | None, store: str | None, url: str | Non
         ]
         if given:
             raise click.UsageError(f"{' and '.join(given)} name a store, which --env resolves itself — drop it")
-        _reset_env(env)
+        code = _reset_env(env, rerun="reset --env")
+        if code:
+            raise click.exceptions.Exit(code)
         return
     assert store is not None
     service = _seed_service(_resolve_url(store, url, runtime_dir))  # a reset stamps nothing
@@ -493,21 +495,39 @@ def reset(ctx: click.Context, env: str | None, store: str | None, url: str | Non
     )
 
 
-def _reset_env(env: str) -> None:
+def _reset_env(env: str, *, rerun: str) -> int:
+    """Reset ``env`` and report it: 0 or 3. A reset that did not finish exits here, a failed one naming ``rerun``."""
     from .internal.env_reset import EnvResetFailure, reset_env
     from .internal.fixture_application import workspace_root
 
     try:
         code = reset_env(env, workspace_root(Path.cwd()))
     except EnvResetFailure as exc:
-        click.echo(f"Error: {exc}", err=True)
+        advice = f"; rerun {rerun} to finish" if exc.code == 4 else ""
+        click.echo(f"Error: {exc}{advice}", err=True)
         raise click.exceptions.Exit(exc.code) from None
     except ValueError as exc:
         click.echo(f"Error: refused: {exc}", err=True)
         raise click.exceptions.Exit(2) from None
     click.echo(f"reset env {env}" + ("; some env-shell records unreconciled" if code == 3 else ""))
-    if code:
-        raise click.exceptions.Exit(code)
+    return code
+
+
+@cli.command()
+@click.option("--env", "env", required=True, help="Feature environment to rebuild as the starter world.")
+def starter(env: str) -> None:
+    """Reset a feature environment, then apply the starter world to it.
+
+    Runs `reset --env`, then `fixture apply` of the checkout's fixtures/starter/.
+    The env's hub, forge, and runner must be up. Exits with the reset's code when
+    it does not finish, else with the apply's: 0 done, 2 refused, 3 done with
+    records unreconciled, 4 failed (rerun to finish)."""
+    from .internal.env_reset import STARTER_LIBRARY
+
+    reset_code = _reset_env(env, rerun="starter")
+    _fixture_run((STARTER_LIBRARY,), env, "", "text", None, apply=True, rerun="starter")
+    if reset_code:
+        raise click.exceptions.Exit(reset_code)
 
 
 @cli.group()
@@ -1899,6 +1919,7 @@ def _fixture_run(
     *,
     seed: int = 1,
     apply: bool,
+    rerun: str | None = None,
     elapsed: Callable[[], float] = time.monotonic,
 ) -> None:
     import json
@@ -1919,9 +1940,10 @@ def _fixture_run(
             lambda p, e, w, x, t: operation(p, e, w, x, t, seed=seed), paths, env, workspace, prefix, tenant
         )
     except FixtureExit as exc:
+        advice = f"; rerun {rerun} to finish" if rerun else ""
         if exc.code != 4:
-            raise click.UsageError(str(exc)) from None
-        click.echo(f"Error: {exc}", err=True)
+            raise click.UsageError(f"{exc}{advice}") from None
+        click.echo(f"Error: {exc}{advice}", err=True)
         raise click.exceptions.Exit(4) from None
     except ValueError as exc:
         raise click.UsageError(str(exc)) from None

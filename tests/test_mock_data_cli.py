@@ -913,6 +913,66 @@ def test_reset_env_exits_with_its_outcome_code(tmp_path: Path, monkeypatch: pyte
     assert result.exit_code == outcome
 
 
+# --- starter ------------------------------------------------------------------
+
+
+def _starter_apply(monkeypatch: pytest.MonkeyPatch, outcome: int) -> list[tuple[list[str], str]]:
+    """``apply_fixtures`` faked to record its files' directory and env, and to end with ``outcome``."""
+    from blizzard_mock.mock_data.domain.fixture.application import ApplicationPlan, Difference
+    from blizzard_mock.mock_data.internal import fixture_application
+
+    applied: list[tuple[list[str], str]] = []
+
+    def apply_fixtures(
+        paths: tuple[Path, ...], env: str, workspace: Path, prefix: str, tenant: str | None, *, seed: int
+    ) -> ApplicationPlan:
+        applied.append(([str(path) for path in paths], env))
+        assert (prefix, tenant, seed) == ("", None, 1)
+        if outcome == 2:
+            raise ValueError("bad input")
+        if outcome == 4:
+            raise fixture_application.ApplyFailure("write broke")
+        return ApplicationPlan((), (Difference("chunk", "k", "status", "a", "b"),) if outcome == 3 else ())
+
+    monkeypatch.setattr(fixture_application, "apply_fixtures", apply_fixtures)
+    return applied
+
+
+@pytest.mark.parametrize(
+    ("reset", "apply", "code"), [(0, 0, 0), (0, 3, 3), (0, 2, 2), (0, 4, 4), (3, 0, 3), (3, 3, 3), (3, 2, 2), (3, 4, 4)]
+)
+def test_starter_applies_the_library_after_a_finished_reset_and_exits_with_the_applys_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reset: int, apply: int, code: int
+) -> None:
+    from blizzard_mock.mock_data.internal.env_reset import STARTER_LIBRARY
+
+    invoked = _env_reset_workspace(tmp_path, monkeypatch, reset)
+    applied = _starter_apply(monkeypatch, apply)
+
+    result = _runner().invoke(cli, ["starter", "--env", "x"])
+
+    assert result.exit_code == code, result.output
+    assert invoked == ["x"] and applied == [([str(STARTER_LIBRARY)], "x")]
+    assert ("rerun starter to finish" in result.output) is (apply in {2, 4})
+
+
+@pytest.mark.parametrize("code", [2, 4])
+def test_starter_applies_nothing_after_a_reset_that_did_not_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    from blizzard_mock.mock_data.internal.env_reset import EnvResetFailure
+
+    _env_reset_workspace(tmp_path, monkeypatch, EnvResetFailure(code, "refused: hub: down"))
+    applied = _starter_apply(monkeypatch, 0)
+
+    result = _runner().invoke(cli, ["starter", "--env", "x"])
+
+    assert result.exit_code == code and applied == []
+    assert "refused: hub: down" in result.output
+    assert ("rerun starter to finish" in result.output) is (code == 4)
+    assert "reset --env" not in result.output
+
+
 # --- create runner (implemented) -------------------------------------------
 
 
