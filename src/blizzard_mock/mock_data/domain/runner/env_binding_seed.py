@@ -1,6 +1,6 @@
 """Composes one runner-store ``env_bindings`` row — the panel's Environments section.
 
-Never composed bare: ``scenario_seed`` and the fixture mirror compose one alongside every mirrored lease.
+Never composed bare: the fixture mirror composes one alongside every mirrored lease.
 """
 
 from __future__ import annotations

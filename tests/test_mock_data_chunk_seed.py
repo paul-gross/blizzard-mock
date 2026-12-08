@@ -44,9 +44,6 @@ def _tables(rows: list[FactRow]) -> set[str]:
     return {row.table for row in rows}
 
 
-_DEFAULT_WORKSPACE_ID = "workspace-seed"  # mirrors chunk_seed.py's own default
-
-
 def _compose(
     status: str,
     *,
@@ -55,8 +52,6 @@ def _compose(
     work_refs: Sequence[tuple[str, str]] = (),
     runner_id: str = "runner-seed",
     epoch: int = 1,
-    workspace_id: str = _DEFAULT_WORKSPACE_ID,
-    mirrored: bool = False,
     escalation_cause: str | None = None,
     escalation_detail: str | None = None,
 ) -> ChunkSeed:
@@ -70,8 +65,6 @@ def _compose(
         work_refs=work_refs,
         runner_id=runner_id,
         epoch=epoch,
-        workspace_id=workspace_id,
-        mirrored=mirrored,
         escalation_cause=escalation_cause,
         escalation_detail=escalation_detail,
     )
@@ -269,16 +262,6 @@ def test_running_lands_a_live_route_and_a_non_hub_transition() -> None:
     assert not any(row.table in ("chunk_stopped", "escalations", "questions", "chunk_pause_facts") for row in seed.rows)
 
 
-def test_running_route_carries_a_caller_supplied_workspace_id() -> None:
-    """Regression: ``route_created.workspace_id`` used to hardcode the module's own
-    default regardless of caller intent — a caller attributing the route to a
-    runner registered under a specific workspace (e.g. ``scenario_seed.py``) needs
-    the route to claim that same workspace, not a fixed placeholder."""
-    seed = _compose("running", workspace_id="workspace-07")
-    route = next(row for row in seed.rows if row.table == "route_created")
-    assert route.values["workspace_id"] == "workspace-07"
-
-
 def test_not_ready_lands_only_the_base_chunk_row() -> None:
     seed = _compose("not_ready")
     assert _tables(seed.rows) == {"chunks"}
@@ -360,25 +343,3 @@ def test_explicit_chunk_id_and_epoch_and_runner_id_are_honored() -> None:
     assert escalation.values["epoch"] == 7
     chunk_row = next(row for row in seed.rows if row.table == "chunks")
     assert chunk_row.values["chunk_id"] == "ch_fixed"
-
-
-# --- mirrored (``scenario fleet``'s pinned mode) -----------------------------
-
-
-def test_mirrored_lands_a_route_created_for_a_status_that_mints_none_of_its_own() -> None:
-    seed = _compose("needs_human", mirrored=True)
-    routes = [row for row in seed.rows if row.table == "route_created"]
-    assert len(routes) == 1
-    assert routes[0].values["runner_id"] == "runner-seed"
-
-
-def test_mirrored_is_a_no_op_for_a_status_that_already_mints_one() -> None:
-    """``running``/``delivering`` already land a live route — mirroring adds no second one."""
-    seed = _compose("running", mirrored=True)
-    routes = [row for row in seed.rows if row.table == "route_created"]
-    assert len(routes) == 1
-
-
-def test_unmirrored_lands_no_route_for_a_status_that_mints_none_of_its_own() -> None:
-    seed = _compose("needs_human", mirrored=False)
-    assert not any(row.table == "route_created" for row in seed.rows)

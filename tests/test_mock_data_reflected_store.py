@@ -281,8 +281,8 @@ def test_write_rejects_a_dangling_foreign_key(tmp_path: Path) -> None:
 
 def test_write_rejects_a_row_that_collides_with_one_already_written(tmp_path: Path) -> None:
     """A unique-constraint clash (e.g. re-writing a primary key the store already
-    carries) also raises ``SeedIntegrityError``, not a raw traceback — the
-    ``scenario board``-rerun-without-``reset`` case."""
+    carries) also raises ``SeedIntegrityError``, not a raw traceback — the case of
+    re-seeding a store without a ``reset`` first."""
     url, registrations, _pause = _hub_store(tmp_path)
     now = datetime.now(UTC)
     row = FactRow(

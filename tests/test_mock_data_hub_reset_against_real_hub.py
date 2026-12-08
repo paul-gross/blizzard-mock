@@ -69,7 +69,7 @@ def test_reset_keeps_every_row_a_fresh_hub_init_wrote(tmp_path: Path) -> None:
     )
     assert after == before
 
-    seeded = CliRunner().invoke(cli, ["scenario", "board", "--url", url, "--seed", "1"])
+    seeded = CliRunner().invoke(cli, ["create", "chunk", "--store", "hub", "--url", url, "--status", "running"])
     assert seeded.exit_code == 0, seeded.output
 
 

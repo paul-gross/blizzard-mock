@@ -15,8 +15,6 @@ from pathlib import Path
 from typing import SupportsInt, cast
 
 import click
-from sqlalchemy import Engine
-from sqlalchemy.exc import SQLAlchemyError
 
 from blizzard_mock.clock import Clock, FixedClock, SystemClock
 from blizzard_mock.harness_identity import CLAUDE_CODE_HARNESS_ID
@@ -76,22 +74,11 @@ from blizzard_mock.mock_data.domain.hub.runner_subscription_seed import (
     compose_subscription_miss,
     compose_subscription_sample,
 )
-from blizzard_mock.mock_data.domain.hub.scenario_seed import (
-    DEFAULT_CHUNKS,
-    ScenarioCompositionError,
-    compose_board_scenario,
-)
 from blizzard_mock.mock_data.domain.hub.usage_seed import KINDS as USAGE_KINDS
 from blizzard_mock.mock_data.domain.hub.usage_seed import UsageCompositionError, compose_usage
 from blizzard_mock.mock_data.domain.ids import SEED_RUNNER_ID, seeded_rng
-from blizzard_mock.mock_data.domain.runner.lease_seed import ESCALATED, ESCALATION_REASONS
 from blizzard_mock.mock_data.domain.runner.lease_seed import compose_lease as compose_runner_lease
 from blizzard_mock.mock_data.domain.runner.local_pause_seed import compose_local_pause
-from blizzard_mock.mock_data.domain.runner.scenario_seed import (
-    RunnerFleetCompositionError,
-    compose_runner_fleet,
-    minimum_chunks_for_mirror,
-)
 from blizzard_mock.mock_data.domain.runner.transcript_segment_seed import (
     compose_final_marker,
     compose_transcript_segment,
@@ -134,8 +121,6 @@ _COMPOSITION_ERRORS = (
     DecisionCompositionError,
     EventCompositionError,
     RunnerPauseCompositionError,
-    ScenarioCompositionError,
-    RunnerFleetCompositionError,
     GardenProposalCompositionError,
     RunnerResolutionError,
     TenantResolutionError,
@@ -175,37 +160,6 @@ def _resolve_url(store: str, url: str | None, runtime_dir: str | None) -> str:
     if not url:
         raise click.UsageError("no store URL — pass --url, --dir, or set DATABASE_URL (sqlite path or postgres DSN)")
     return url
-
-
-def _resolve_fleet_url(store: str, url: str | None, runtime_dir: str | None, *, url_flag: str, dir_flag: str) -> str:
-    """Resolve one of ``scenario fleet``'s two explicit store targets. Unlike every
-    other verb's ``--url``, this has no ``$DATABASE_URL`` fallback — one env var
-    cannot name two stores, and silently pointing both halves at one store is the
-    failure mode worth designing out."""
-    if runtime_dir:
-        try:
-            return resolve_db_url(Path(runtime_dir), store=store, url_advice=url_flag)
-        except RuntimeConfigError as exc:
-            raise click.ClickException(str(exc)) from exc
-    if not url:
-        raise click.UsageError(f"pass {url_flag} or {dir_flag} — scenario fleet takes no $DATABASE_URL fallback")
-    return url
-
-
-def _resolve_fleet_runner_id(runner_id: str | None, runtime_dir: str | None) -> str:
-    """Resolve the runner id ``scenario fleet`` pins every mirrored fact to.
-    ``--runner-dir`` already names one, so pairing it with ``--runner-id`` is refused
-    rather than silently resolved; absent it, ``--runner-id`` is required."""
-    if runtime_dir:
-        if runner_id is not None:
-            raise click.UsageError("--runner-id is redundant with --runner-dir, which already names one — drop one")
-        try:
-            return resolve_runner_id(Path(runtime_dir))
-        except RuntimeConfigError as exc:
-            raise click.ClickException(str(exc)) from exc
-    if not runner_id:
-        raise click.UsageError("--runner-id is required when --runner-dir is not given — no runtime to read it from")
-    return runner_id
 
 
 #: Where ``--tenant`` leaves its value for :func:`_seed_service` — on the click context,
@@ -250,33 +204,8 @@ def _dir_seed_service(store: str, url: str | None, runtime_dir: str | None) -> S
     try:
         return _seed_service(resolved, runner=resolve_runner_id(Path(runtime_dir)))
     except RuntimeConfigError as exc:
-        raise click.ClickException(str(exc)) from exc
-
-
-def _create_fleet_engine(label: str, url: str) -> Engine:
-    """Construct ``scenario fleet``'s ``label`` store engine — zero I/O, so a malformed
-    DSN is refused without touching either store. Split from
-    :func:`_connect_fleet_store` so both engines build before either connects."""
-    try:
-        return create_seed_engine(url)
-    except SQLAlchemyError as exc:
-        raise click.ClickException(f"cannot open the {label} store at {url!r}: {exc}") from exc
-
-
-def _connect_fleet_store(
-    label: str, url: str, engine: Engine, *, tenant: str | None = None, runner: str | None = None
-) -> SeedService:
-    """Open one real connection against ``label``'s already-constructed engine, before
-    either store is written. An unreachable target (``sqlalchemy.exc.OperationalError``,
-    raised on first connect — e.g. a sqlite path whose parent directory doesn't exist)
-    is refused here as a plain ``ClickException`` rather than surfacing later as a raw
-    traceback with an ambiguous "which half landed" state."""
-    try:
-        with engine.connect():
-            pass
-    except SQLAlchemyError as exc:
-        raise click.ClickException(f"cannot open the {label} store at {url!r}: {exc}") from exc
-    return SeedService(ReflectedStore(engine, tenant=tenant, runner=runner))
+        advice = "or name the store by --url/$DATABASE_URL, which stamps rows with its identity row's runner"
+        raise click.ClickException(f"{exc}; {advice}") from exc
 
 
 def _has_action_column(service: SeedService) -> bool:
@@ -1657,204 +1586,6 @@ def create_transcript_segment(
     except _COMPOSITION_ERRORS as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(row.values["segment_id"])
-
-
-@cli.group()
-def scenario() -> None:
-    """Compose a whole, consistent multi-concept world in one invocation.
-
-    Where ``create``'s verbs each land one concept, ``scenario``'s verbs are
-    pure composition on top of them — one command, one realistic board.
-    """
-
-
-@scenario.command("board")
-@click.option("--url", "url", envvar="DATABASE_URL", default=None, help=_URL_HELP)
-@click.option("--dir", "runtime_dir", default=None, help=_DIR_HELP)
-@click.option(
-    "--chunks", "chunks", type=int, default=DEFAULT_CHUNKS, show_default=True, help="How many chunks to seed."
-)
-@click.option(
-    "--stress",
-    "stress",
-    is_flag=True,
-    default=False,
-    help="Also seed the narrow-viewport/overflow extremes (long runner identity, long node name, long artifact "
-    "name, and a chunk carrying two extra question trails).",
-)
-@click.option(
-    "--seed", "seed", type=int, default=None, help="Seed id-minting and pin the clock for byte-identical runs."
-)
-@_tenant_option
-def scenario_board(url: str | None, runtime_dir: str | None, chunks: int, stress: bool, seed: int | None) -> None:
-    """Seed one whole, ready-to-view board: a synthetic graph, ``--chunks``
-    chunks spread across all nine derived statuses, a cost spread, an artifact
-    spread, a ceiling-paused runner, a runner per chunk beside a same-name twin and a
-    never-connected runner, and a mixed-severity event log. Always the hub store.
-    Prints the store it wrote to and a census."""
-    resolved_url = _resolve_url("hub", url, runtime_dir)
-    service = _seed_service(resolved_url)
-    clock = _seeded_clock(seed)
-    rng = seeded_rng(seed)
-    try:
-        scenario_seed = compose_board_scenario(
-            chunks=chunks, clock=clock, rng=rng, stress=stress, has_action_column=_has_action_column(service)
-        )
-        service.seed(scenario_seed.rows)
-    except _COMPOSITION_ERRORS as exc:
-        raise click.ClickException(str(exc)) from exc
-
-    census = scenario_seed.census
-    assert census is not None  # compose_board_scenario always returns one
-    click.echo(f"scenario board seeded into the hub store: {resolved_url}")
-    click.echo(f"graph: {scenario_seed.graph_id}")
-    click.echo(f"chunks: {census.chunk_count}")
-    for entry in census.chunk_entries:
-        click.echo(f"  chunk {entry.chunk_id} status={entry.status}")
-    click.echo(f"status census: {dict(sorted(census.status_counts.items()))}")
-    click.echo(f"runners: {census.runner_count} (ceiling-paused: {census.ceiling_paused_runner_id!r})")
-    click.echo(f"usage facts: {census.usage_fact_count} (cost-partial: {census.cost_partial_count})")
-    click.echo(f"artifacts: {census.artifact_count}")
-    click.echo(f"stress extras: {'included' if stress else 'not included'}")
-
-
-@scenario.command("fleet")
-@click.option("--hub-url", "hub_url", default=None, help="The hub store URL (sqlite path or postgres DSN).")
-@click.option(
-    "--hub-dir", "hub_dir", default=None, help="A hub runtime dir — reads its blizzard-hub.toml `db_url` (sugar)."
-)
-@click.option("--runner-url", "runner_url", default=None, help="The runner store URL (sqlite path or postgres DSN).")
-@click.option(
-    "--runner-dir",
-    "runner_dir",
-    default=None,
-    help="A host runtime dir — reads its blizzard-host.toml `db_url` (sugar) and its [[runner]] id (the pinned "
-    "runner).",
-)
-@click.option(
-    "--runner-id",
-    "runner_id",
-    default=None,
-    help="The pinned runner's hub-minted id — required with --runner-url; from --runner-dir's host file otherwise.",
-)
-@click.option(
-    "--chunks", "chunks", type=int, default=DEFAULT_CHUNKS, show_default=True, help="How many chunks to seed."
-)
-@click.option("--stress", "stress", is_flag=True, default=False, help="Also seed the hub half's stress extremes.")
-@click.option(
-    "--escalation-reason",
-    "escalation_reason",
-    type=click.Choice(ESCALATION_REASONS),
-    default=ESCALATED,
-    show_default=True,
-    help="The closure reason the runner half's needs_human lease closes under.",
-)
-@click.option(
-    "--seed", "seed", type=int, default=None, help="Seed id-minting and pin the clock for byte-identical runs."
-)
-@_tenant_option
-def scenario_fleet(
-    hub_url: str | None,
-    hub_dir: str | None,
-    runner_url: str | None,
-    runner_dir: str | None,
-    runner_id: str | None,
-    chunks: int,
-    stress: bool,
-    escalation_reason: str,
-    seed: int | None,
-) -> None:
-    """Seed one coherent fleet: a scenario board in the hub store pinned to one runner's
-    id, mirrored into that runner's store (``domain/runner/scenario_seed.py``).
-    Both store targets are named explicitly; input-only refusals land before either
-    store is written, and each write failure names which half had already landed.
-    The flag-by-flag contract is ``mock_data/README.md``'s own."""
-    resolved_hub_url = _resolve_fleet_url("hub", hub_url, hub_dir, url_flag="--hub-url", dir_flag="--hub-dir")
-    resolved_runner_url = _resolve_fleet_url(
-        "runner", runner_url, runner_dir, url_flag="--runner-url", dir_flag="--runner-dir"
-    )
-    pinned_runner_id = _resolve_fleet_runner_id(runner_id, runner_dir)
-
-    # Input-only, so it refuses ahead of compose_runner_fleet's own error.
-    required_chunks = minimum_chunks_for_mirror()
-    if chunks < required_chunks:
-        raise click.UsageError(
-            f"--chunks {chunks} is too small for the runner half's mirror — pass --chunks {required_chunks} or more"
-        )
-
-    # Both engines construct (zero I/O) before either connects, so a malformed
-    # DSN on either side refuses before the other side is attempted.
-    hub_engine = _create_fleet_engine("hub", resolved_hub_url)
-    runner_engine = _create_fleet_engine("runner", resolved_runner_url)
-    hub_service = _connect_fleet_store("hub", resolved_hub_url, hub_engine, tenant=_named_tenant())
-    runner_service = _connect_fleet_store("runner", resolved_runner_url, runner_engine, runner=pinned_runner_id)
-
-    # One Clock/Random pair across both halves, so --seed reproduces both.
-    clock = _seeded_clock(seed)
-    rng = seeded_rng(seed)
-
-    try:
-        # A live pinned runner re-registers itself every tick; reuse that row
-        # rather than colliding on runner_registrations' PK.
-        register_runner = not hub_service.query("runner_registrations", {"runner_id": pinned_runner_id})
-        if register_runner and runner_dir:
-            raise click.ClickException(
-                f"the hub store holds no runner {pinned_runner_id!r}, the id {runner_dir}'s host file names;"
-                " nothing landed. If it registered with another hub, pass that hub's store "
-                "(--hub-url/--hub-dir). If this hub's data was reset, re-add it with "
-                f"`blizzard runner init --allow-readd {runner_dir}`, let it register once, then re-run"
-            )
-        board = compose_board_scenario(
-            chunks=chunks,
-            clock=clock,
-            rng=rng,
-            stress=stress,
-            runner_id=pinned_runner_id,
-            register_runner=register_runner,
-            has_action_column=_has_action_column(hub_service),
-        )
-        census = board.census
-        assert census is not None  # compose_board_scenario always returns one
-        fleet = compose_runner_fleet(
-            census=census,
-            graph_id=board.graph_id,
-            clock=clock,
-            rng=rng,
-            escalation_reason=escalation_reason,
-        )
-    except (*_COMPOSITION_ERRORS, SQLAlchemyError) as exc:
-        raise click.ClickException(f"nothing landed: {exc}") from exc
-
-    # The brake lands before the hub half's ready chunks, closing the window a
-    # live tick could otherwise claim them in.
-    try:
-        runner_service.seed(fleet.brake)
-    except (*_COMPOSITION_ERRORS, SQLAlchemyError) as exc:
-        raise click.ClickException(f"runner half's local pause not landed; hub half not attempted: {exc}") from exc
-
-    try:
-        hub_service.seed(board.rows)
-    except (*_COMPOSITION_ERRORS, SQLAlchemyError) as exc:
-        raise click.ClickException(
-            f"runner half's local pause landed (brake engaged; a resume is owed); hub half not landed: {exc}"
-        ) from exc
-    click.echo(f"scenario fleet seeded the hub half into: {resolved_hub_url}")
-
-    try:
-        runner_service.seed(fleet.rows)
-    except (*_COMPOSITION_ERRORS, SQLAlchemyError) as exc:
-        raise click.ClickException(
-            f"hub half landed; runner half's local pause landed but the rest of the runner half not landed: {exc}"
-        ) from exc
-    click.echo(f"scenario fleet seeded the runner half into: {resolved_runner_url}")
-
-    click.echo(f"runner: {pinned_runner_id!r}")
-    click.echo(f"graph: {board.graph_id}")
-    click.echo(f"chunks: {census.chunk_count}")
-    for entry in census.chunk_entries:
-        click.echo(f"  chunk {entry.chunk_id} status={entry.status}")
-    click.echo(f"status census: {dict(sorted(census.status_counts.items()))}")
-    click.echo(f"stress extras: {'included' if stress else 'not included'}")
 
 
 def _fixture_tenant_option(*, creates: bool) -> Callable[[Callable[..., None]], Callable[..., None]]:

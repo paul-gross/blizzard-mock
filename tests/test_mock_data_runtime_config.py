@@ -94,7 +94,7 @@ def test_a_host_of_several_runners_names_none(tmp_path: Path) -> None:
     _host_toml(
         tmp_path, f'\n[[runner]]\nid = "{_RUNNER_ID}"\nname = "a"\n', '\n[[runner]]\nid = "rn_01JB"\nname = "b"\n'
     )
-    with pytest.raises(RuntimeConfigError, match=r"2 \[\[runner\]\] entries.*--runner-id"):
+    with pytest.raises(RuntimeConfigError, match=r"2 \[\[runner\]\] entries"):
         resolve_runner_id(tmp_path)
 
 

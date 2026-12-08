@@ -7,7 +7,6 @@ The tests build their own tables without importing blizzard
 from __future__ import annotations
 
 import json
-import re
 import sys
 import types
 from collections.abc import Sequence
@@ -748,7 +747,7 @@ def _decode_minted_at(minted_id: str) -> datetime:
 def test_root_help_describes_contract() -> None:
     result = _runner().invoke(cli, ["--help"])
     assert result.exit_code == 0
-    for verb in ("reset", "create", "scenario", "fixture"):
+    for verb in ("reset", "create", "starter", "fixture"):
         assert verb in result.output
 
 
@@ -769,8 +768,6 @@ def test_verbs_expose_help() -> None:
         ["create", "decision", "--help"],
         ["create", "event", "--help"],
         ["create", "runner-pause", "--help"],
-        ["scenario", "--help"],
-        ["scenario", "board", "--help"],
         ["fixture", "--help"],
         ["fixture", "apply", "--help"],
     ):
@@ -3533,6 +3530,17 @@ def test_create_runner_pause_store_runner_local_without_a_reason_lands_none(tmp_
     assert [(r.paused, r.reason) for r in rows] == [(True, None)]
 
 
+def _host_dir(tmp_path: Path, runner_url: str, runner_id: str | None) -> Path:
+    """A host directory whose one ``[[runner]]`` carries ``runner_id`` (none when ``None``), its store at ``runner_url``."""
+    runtime_dir = tmp_path / "host-runtime"
+    runtime_dir.mkdir()
+    id_line = f'id = "{runner_id}"\n' if runner_id is not None else ""
+    (runtime_dir / "blizzard-host.toml").write_text(
+        f'db_url = "{runner_url}"\n\n[[runner]]\n{id_line}name = "runner-local"\nsubscription = "anthropic"\n'
+    )
+    return runtime_dir
+
+
 def test_create_runner_pause_store_runner_dir_stamps_the_host_files_runner(tmp_path: Path) -> None:
     """``--dir`` on a host directory pins the row to its ``[[runner]] id``, in a store with no identity row."""
     url = f"sqlite:///{tmp_path / 'host.db'}"
@@ -3558,6 +3566,18 @@ def test_create_runner_pause_store_runner_dir_stamps_the_host_files_runner(tmp_p
     with create_engine(url).begin() as conn:
         rows = conn.execute(select(_table(meta, "local_pause_facts"))).all()
     assert [r.runner_id for r in rows] == ["rn_01JA0000000000000000000000"]
+
+
+def test_create_runner_pause_store_runner_dir_with_no_runner_id_advises_naming_the_store_by_url(tmp_path: Path) -> None:
+    runtime_dir = _host_dir(tmp_path, f"sqlite:///{tmp_path / 'host.db'}", None)
+
+    result = _runner().invoke(
+        cli, ["create", "runner-pause", "--store", "runner", "--dir", str(runtime_dir), "--local"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--url/$DATABASE_URL" in result.output
+    assert "--runner-id" not in result.output
 
 
 def test_create_runner_pause_store_runner_dir_refuses_a_runner_the_identity_row_disagrees_with(tmp_path: Path) -> None:
@@ -3605,603 +3625,13 @@ def test_create_runner_pause_store_runner_fleet_is_rejected(tmp_path: Path) -> N
     assert "--fleet" in result.output
 
 
-# --- scenario board (implemented) --------------------------------------------
+# --- unknown commands ------------------------------------------------------
 
-_SCENARIO_CHUNK_LINE = re.compile(r"^\s*chunk (\S+) status=(\S+)$", re.MULTILINE)
 
-
-def _scenario_chunk_statuses(output: str) -> list[tuple[str, str]]:
-    return _SCENARIO_CHUNK_LINE.findall(output)
-
-
-def test_scenario_board_seeds_the_deterministic_six_chunk_census(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert result.exit_code == 0, result.output
-
-    pairs = _scenario_chunk_statuses(result.output)
-    assert [status for _chunk_id, status in pairs] == [
-        "ready",
-        "running",
-        "needs_human",
-        "waiting_on_human",
-        "done",
-        "paused",
-    ]
-    assert "stress extras: not included" in result.output
-
-    with create_engine(url).begin() as conn:
-        chunk_rows = conn.execute(select(_table(meta, "chunks"))).all()
-    assert len(chunk_rows) == 6
-
-    for chunk_id, status in pairs:
-        expected_table = _STATUS_EXPECTATIONS[status]
-        assert expected_table is not None, status
-        with create_engine(url).begin() as conn:
-            rows = conn.execute(
-                select(_table(meta, expected_table)).where(_table(meta, expected_table).c.chunk_id == chunk_id)
-            ).all()
-        assert rows, (chunk_id, status)
-
-
-def test_scenario_board_default_chunk_count_is_six(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url])
-    assert result.exit_code == 0, result.output
-    with create_engine(url).begin() as conn:
-        chunk_rows = conn.execute(select(_table(meta, "chunks"))).all()
-    assert len(chunk_rows) == 6
-
-
-def test_scenario_board_lands_at_least_one_cost_partial_usage_fact(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert result.exit_code == 0, result.output
-    with create_engine(url).begin() as conn:
-        usage_rows = conn.execute(select(_table(meta, "usage_facts"))).all()
-    assert len(usage_rows) >= 2
-    assert any(row.cost_usd is None for row in usage_rows)
-    assert any(row.cost_usd is not None for row in usage_rows)
-
-
-def test_scenario_board_lands_a_ceiling_paused_runner_with_a_reason(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert result.exit_code == 0, result.output
-    with create_engine(url).begin() as conn:
-        pause_rows = conn.execute(select(_table(meta, "runner_local_pause_facts"))).all()
-    assert len(pause_rows) == 1
-    assert pause_rows[0].paused is True
-    assert pause_rows[0].reason
-    assert "ceiling" in pause_rows[0].reason
-
-
-def test_scenario_board_registers_a_runner_per_chunk(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert result.exit_code == 0, result.output
-    with create_engine(url).begin() as conn:
-        registration_rows = conn.execute(select(_table(meta, "runner_registrations"))).all()
-    assert len(registration_rows) == 6 + 2  # plus the same-name twin and the never-connected runner
-
-
-def test_scenario_board_populates_a_mixed_event_log(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert result.exit_code == 0, result.output
-    with create_engine(url).begin() as conn:
-        event_rows = conn.execute(select(_table(meta, "event_log"))).all()
-    assert len(event_rows) >= 3
-    assert {row.severity for row in event_rows} >= {"info", "warning", "critical"}
-
-
-def test_scenario_board_nine_or_more_chunks_covers_every_status(tmp_path: Path) -> None:
-    url, _meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "9", "--seed", "1"])
-    assert result.exit_code == 0, result.output
-    pairs = _scenario_chunk_statuses(result.output)
-    assert {status for _chunk_id, status in pairs} == set(_STATUS_EXPECTATIONS)
-
-
-def test_scenario_board_stress_adds_the_four_extremes(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1", "--stress"])
-    assert result.exit_code == 0, result.output
-    assert "stress extras: included" in result.output
-
-    with create_engine(url).begin() as conn:
-        registration_rows = conn.execute(select(_table(meta, "runner_registrations"))).all()
-        node_rows = conn.execute(select(_table(meta, "graph_nodes"))).all()
-        question_rows = conn.execute(select(_table(meta, "questions"))).all()
-
-    # 1. a runner with a long name
-    assert any(len(row.name) > 100 for row in registration_rows)
-    # 2. an extra waiting_on_human chunk (base six already carries one at --chunks 6)
-    pairs = _scenario_chunk_statuses(result.output)
-    assert [status for _chunk_id, status in pairs].count("waiting_on_human") == 2
-    # 3. a chunk landed on a deliberately long custom node name
-    long_nodes = [row for row in node_rows if len(row.name) > 100]
-    assert long_nodes
-    # 4. a multi-question chunk: 2+ distinct question ids under one chunk_id
-    chunk_ids = [row.chunk_id for row in question_rows]
-    assert any(chunk_ids.count(chunk_id) >= 2 for chunk_id in set(chunk_ids))
-
-
-def test_scenario_board_without_stress_omits_the_extras(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert result.exit_code == 0, result.output
-    assert "stress extras: not included" in result.output
-    with create_engine(url).begin() as conn:
-        registration_rows = conn.execute(select(_table(meta, "runner_registrations"))).all()
-    assert len(registration_rows) == 6 + 2
-    assert all(len(row.name) < 100 for row in registration_rows)
-
-
-def test_scenario_board_same_seed_is_byte_identical_across_two_fresh_stores(tmp_path: Path) -> None:
-    store_a, store_b = tmp_path / "a", tmp_path / "b"
-    store_a.mkdir()
-    store_b.mkdir()
-    url_a, meta_a = _full_hub_store(store_a)
-    url_b, meta_b = _full_hub_store(store_b)
-    result_a = _runner().invoke(cli, ["scenario", "board", "--url", url_a, "--chunks", "6", "--seed", "7", "--stress"])
-    result_b = _runner().invoke(cli, ["scenario", "board", "--url", url_b, "--chunks", "6", "--seed", "7", "--stress"])
-    assert result_a.exit_code == 0, result_a.output
-    assert result_b.exit_code == 0, result_b.output
-    # every line matches except the "seeded into ... <url>" line, which necessarily
-    # names each store's own path.
-    lines_a, lines_b = result_a.output.splitlines(), result_b.output.splitlines()
-    assert len(lines_a) == len(lines_b)
-    for line_a, line_b in zip(lines_a, lines_b, strict=True):
-        if line_a.startswith("scenario board seeded into"):
-            continue
-        assert line_a == line_b
-
-    with create_engine(url_a).begin() as conn:
-        chunk_ids_a = sorted(r.chunk_id for r in conn.execute(select(_table(meta_a, "chunks"))).all())
-        graph_ids_a = sorted(r.graph_id for r in conn.execute(select(_table(meta_a, "graphs"))).all())
-    with create_engine(url_b).begin() as conn:
-        chunk_ids_b = sorted(r.chunk_id for r in conn.execute(select(_table(meta_b, "chunks"))).all())
-        graph_ids_b = sorted(r.graph_id for r in conn.execute(select(_table(meta_b, "graphs"))).all())
-    assert chunk_ids_a == chunk_ids_b
-    assert graph_ids_a == graph_ids_b
-
-
-def test_scenario_board_different_seed_differs(tmp_path: Path) -> None:
-    store_a, store_b = tmp_path / "a", tmp_path / "b"
-    store_a.mkdir()
-    store_b.mkdir()
-    url_a, _meta_a = _full_hub_store(store_a)
-    url_b, _meta_b = _full_hub_store(store_b)
-    a = _runner().invoke(cli, ["scenario", "board", "--url", url_a, "--chunks", "6", "--seed", "1"])
-    b = _runner().invoke(cli, ["scenario", "board", "--url", url_b, "--chunks", "6", "--seed", "2"])
-    assert a.exit_code == 0, a.output
-    assert b.exit_code == 0, b.output
-    a_ids = _scenario_chunk_statuses(a.output)
-    b_ids = _scenario_chunk_statuses(b.output)
-    assert [chunk_id for chunk_id, _status in a_ids] != [chunk_id for chunk_id, _status in b_ids]
-
-
-def test_scenario_board_zero_chunks_is_refused(tmp_path: Path) -> None:
-    url, _meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "0"])
-    assert result.exit_code != 0
-    assert "--chunks" in result.output
-
-
-# --- scenario fleet -----------------------------------------------------------
-
-
-def test_scenario_fleet_seeds_both_stores(tmp_path: Path) -> None:
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    runner_url, runner_meta = _full_runner_store(tmp_path)
-
-    result = _runner().invoke(
-        cli,
-        [
-            "scenario",
-            "fleet",
-            "--hub-url",
-            hub_url,
-            "--runner-url",
-            runner_url,
-            "--runner-id",
-            "runner-pin",
-            "--seed",
-            "1",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    assert f"seeded the hub half into: {hub_url}" in result.output
-    assert f"seeded the runner half into: {runner_url}" in result.output
-    assert "runner: 'runner-pin'" in result.output
-
-    with create_engine(hub_url).begin() as conn:
-        chunk_rows = conn.execute(select(_table(hub_meta, "chunks"))).all()
-        route_rows = conn.execute(select(_table(hub_meta, "route_created"))).all()
-    assert len(chunk_rows) == 6
-    # The mirrored chunks plus the `running` chunk's own route — never the `ready`
-    # one, which a live route would derive `running`.
-    assert len(route_rows) == 3
-    assert all(row.runner_id == "runner-pin" for row in route_rows)
-
-    with create_engine(runner_url).begin() as conn:
-        lease_rows = conn.execute(select(_table(runner_meta, "leases"))).all()
-        pause_rows = conn.execute(select(_table(runner_meta, "local_pause_facts"))).all()
-        transcript_rows = conn.execute(select(_table(runner_meta, "transcript_segments"))).all()
-    assert len(lease_rows) == 2
-    assert len(pause_rows) == 1
-    assert pause_rows[0].paused
-    assert len(transcript_rows) == 2
-    assert {row.harness_id for row in transcript_rows} == {"claude_code"}
-
-
-def test_scenario_fleet_requires_a_hub_target(tmp_path: Path) -> None:
-    _hub_url, _hub_meta = _full_hub_store(tmp_path)
-    runner_url, _runner_meta = _full_runner_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "fleet", "--runner-url", runner_url, "--runner-id", "runner-pin"])
-    assert result.exit_code != 0
-    assert "--hub-url" in result.output
-    assert "--hub-dir" in result.output
-
-
-def test_scenario_fleet_requires_a_runner_target(tmp_path: Path) -> None:
-    hub_url, _hub_meta = _full_hub_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "fleet", "--hub-url", hub_url])
-    assert result.exit_code != 0
-    assert "--runner-url" in result.output
-    assert "--runner-dir" in result.output
-
-
-def test_scenario_fleet_requires_runner_id_without_runner_dir(tmp_path: Path) -> None:
-    hub_url, _hub_meta = _full_hub_store(tmp_path)
-    runner_url, _runner_meta = _full_runner_store(tmp_path)
-    result = _runner().invoke(cli, ["scenario", "fleet", "--hub-url", hub_url, "--runner-url", runner_url])
-    assert result.exit_code != 0
-    assert "--runner-id" in result.output
-
-
-def _host_dir(tmp_path: Path, runner_url: str, runner_id: str | None) -> Path:
-    """A host directory whose one ``[[runner]]`` carries ``runner_id`` (none when ``None``), its store at ``runner_url``."""
-    runtime_dir = tmp_path / "host-runtime"
-    runtime_dir.mkdir()
-    id_line = f'id = "{runner_id}"\n' if runner_id is not None else ""
-    (runtime_dir / "blizzard-host.toml").write_text(
-        f'db_url = "{runner_url}"\n\n[[runner]]\n{id_line}name = "runner-local"\nsubscription = "anthropic"\n'
-    )
-    return runtime_dir
-
-
-def test_scenario_fleet_reads_the_pinned_runner_id_from_runner_dir(tmp_path: Path) -> None:
-    """The pinned id is the host file's ``[[runner]] id`` — the store holds no identity row — and the hub
-    store's registration for it is reused."""
-    registered_id = "rn_01JA0000000000000000000000"
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    runner_url, _runner_meta = _full_runner_store(tmp_path)
-    runtime_dir = _host_dir(tmp_path, runner_url, registered_id)
-    with create_engine(hub_url).begin() as conn:
-        conn.execute(
-            insert(_table(hub_meta, "runner_registrations")),
-            [
-                {
-                    "runner_id": registered_id,
-                    "name": "runner-local",
-                    "added_at": datetime(2026, 1, 1, tzinfo=UTC),
-                    "workspace_id": "ws-live",
-                    "registered_at": datetime(2026, 1, 1, tzinfo=UTC),
-                    "last_seen_at": datetime(2026, 1, 1, tzinfo=UTC),
-                }
-            ],
-        )
-
-    result = _runner().invoke(cli, ["scenario", "fleet", "--hub-url", hub_url, "--runner-dir", str(runtime_dir)])
-    assert result.exit_code == 0, result.output
-    assert f"runner: {registered_id!r}" in result.output
-    with create_engine(hub_url).begin() as conn:
-        route_rows = conn.execute(select(_table(hub_meta, "route_created"))).all()
-        registrations = conn.execute(select(_table(hub_meta, "runner_registrations"))).all()
-    assert route_rows
-    assert all(row.runner_id == registered_id for row in route_rows)
-    assert [(row.runner_id, row.workspace_id) for row in registrations] == [(registered_id, "ws-live")]
-
-
-def test_scenario_fleet_refuses_a_runner_dir_id_the_hub_store_does_not_hold(tmp_path: Path) -> None:
-    """An id the hub store does not hold is refused, naming the remedy for each cause — another hub's
-    store, or a re-add after a reset — rather than seeding a fleet the runner can never own."""
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    runner_url, runner_meta = _full_runner_store(tmp_path)
-    runtime_dir = _host_dir(tmp_path, runner_url, "rn_01JA0000000000000000000000")
-
-    result = _runner().invoke(cli, ["scenario", "fleet", "--hub-url", hub_url, "--runner-dir", str(runtime_dir)])
-
-    assert result.exit_code != 0
-    assert "pass that hub's store (--hub-url/--hub-dir)" in result.output
-    assert f"blizzard runner init --allow-readd {runtime_dir}" in result.output
-    with create_engine(hub_url).begin() as conn:
-        assert conn.execute(select(_table(hub_meta, "runner_registrations"))).all() == []
-        assert conn.execute(select(_table(hub_meta, "chunks"))).all() == []
-    with create_engine(runner_url).begin() as conn:
-        assert conn.execute(select(_table(runner_meta, "local_pause_facts"))).all() == []
-
-
-def test_scenario_fleet_refuses_a_runner_dir_whose_runner_has_no_id(tmp_path: Path) -> None:
-    hub_url, _hub_meta = _full_hub_store(tmp_path)
-    runner_url, _runner_meta = _full_runner_store(tmp_path)
-    runtime_dir = _host_dir(tmp_path, runner_url, None)
-
-    result = _runner().invoke(cli, ["scenario", "fleet", "--hub-url", hub_url, "--runner-dir", str(runtime_dir)])
-    assert result.exit_code != 0
-    assert "has no id" in result.output
-
-
-def test_scenario_fleet_refuses_runner_id_redundant_with_runner_dir(tmp_path: Path) -> None:
-    hub_url, _hub_meta = _full_hub_store(tmp_path)
-    runner_url, _runner_meta = _full_runner_store(tmp_path)
-    runtime_dir = _host_dir(tmp_path, runner_url, "rn_01JA0000000000000000000000")
-
-    result = _runner().invoke(
-        cli,
-        [
-            "scenario",
-            "fleet",
-            "--hub-url",
-            hub_url,
-            "--runner-dir",
-            str(runtime_dir),
-            "--runner-id",
-            "runner-other",
-        ],
-    )
-    assert result.exit_code != 0
-    assert "redundant" in result.output
-
-
-def test_scenario_fleet_mirrors_the_same_chunk_ids_under_one_runner(tmp_path: Path) -> None:
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    runner_url, runner_meta = _full_runner_store(tmp_path)
-    result = _runner().invoke(
-        cli,
-        [
-            "scenario",
-            "fleet",
-            "--hub-url",
-            hub_url,
-            "--runner-url",
-            runner_url,
-            "--runner-id",
-            "runner-pin",
-            "--seed",
-            "1",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-
-    with create_engine(hub_url).begin() as conn:
-        hub_chunk_ids = {row.chunk_id for row in conn.execute(select(_table(hub_meta, "chunks"))).all()}
-    with create_engine(runner_url).begin() as conn:
-        runner_chunk_ids = {row.chunk_id for row in conn.execute(select(_table(runner_meta, "leases"))).all()}
-        binding_chunk_ids = {row.chunk_id for row in conn.execute(select(_table(runner_meta, "env_bindings"))).all()}
-    assert runner_chunk_ids <= hub_chunk_ids
-    assert binding_chunk_ids == runner_chunk_ids
-
-
-def test_scenario_fleet_same_seed_is_byte_identical_across_two_fresh_stores(tmp_path: Path) -> None:
-    (tmp_path / "a").mkdir()
-    (tmp_path / "b").mkdir()
-    hub_url_a, hub_meta_a = _full_hub_store(tmp_path / "a")
-    runner_url_a, runner_meta_a = _full_runner_store(tmp_path / "a")
-    hub_url_b, hub_meta_b = _full_hub_store(tmp_path / "b")
-    runner_url_b, runner_meta_b = _full_runner_store(tmp_path / "b")
-
-    for hub_url, runner_url in ((hub_url_a, runner_url_a), (hub_url_b, runner_url_b)):
-        result = _runner().invoke(
-            cli,
-            [
-                "scenario",
-                "fleet",
-                "--hub-url",
-                hub_url,
-                "--runner-url",
-                runner_url,
-                "--runner-id",
-                "runner-pin",
-                "--seed",
-                "7",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-
-    with create_engine(hub_url_a).begin() as conn:
-        chunks_a = sorted(str(row.chunk_id) for row in conn.execute(select(_table(hub_meta_a, "chunks"))).all())
-    with create_engine(hub_url_b).begin() as conn:
-        chunks_b = sorted(str(row.chunk_id) for row in conn.execute(select(_table(hub_meta_b, "chunks"))).all())
-    assert chunks_a == chunks_b
-
-    with create_engine(runner_url_a).begin() as conn:
-        leases_a = sorted(str(row.lease_id) for row in conn.execute(select(_table(runner_meta_a, "leases"))).all())
-    with create_engine(runner_url_b).begin() as conn:
-        leases_b = sorted(str(row.lease_id) for row in conn.execute(select(_table(runner_meta_b, "leases"))).all())
-    assert leases_a == leases_b
-
-
-def test_scenario_fleet_a_broken_runner_target_refuses_before_the_hub_half_lands(tmp_path: Path) -> None:
-    """The runner half's own local-pause brake is written *first* (closing the window
-    a live tick could otherwise land in before the mirror's brake stands) — so a
-    runner-shaped store missing every table fails on that first write, before the hub
-    half is ever composed or touched."""
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    # A runner-shaped store missing every table: the drift guard refuses it outright.
-    broken_runner_url = f"sqlite:///{tmp_path / 'broken-runner.db'}"
-    create_engine(broken_runner_url).connect().close()
-
-    result = _runner().invoke(
-        cli,
-        [
-            "scenario",
-            "fleet",
-            "--hub-url",
-            hub_url,
-            "--runner-url",
-            broken_runner_url,
-            "--runner-id",
-            "runner-pin",
-        ],
-    )
-    assert result.exit_code != 0
-    assert "hub half not attempted" in result.output
-    assert "hub half landed" not in result.output
-    with create_engine(hub_url).begin() as conn:
-        chunk_rows = conn.execute(select(_table(hub_meta, "chunks"))).all()
-    assert len(chunk_rows) == 0
-
-
-def test_scenario_fleet_a_hub_write_failure_after_the_brake_lands_names_the_brake_landed(tmp_path: Path) -> None:
-    """Regression: the runner half's local-pause brake is written *first*, before the
-    hub half is even attempted — so a hub write failure past that point leaves a real
-    brake standing in the runner store. The old message (``"hub half not landed"``)
-    said nothing about it, contradicting the docstring's "any write failure names
-    which half, if any, had already landed" promise. Reproduced the way it was found:
-    two ``--seed``-pinned runs against the same store pair, the second colliding on
-    ``graphs.graph_id``."""
-    hub_url, _hub_meta = _full_hub_store(tmp_path)
-    runner_url, runner_meta = _full_runner_store(tmp_path)
-    args = [
-        "scenario",
-        "fleet",
-        "--hub-url",
-        hub_url,
-        "--runner-url",
-        runner_url,
-        "--runner-id",
-        "runner-pin",
-        "--seed",
-        "3",
-    ]
-
-    first = _runner().invoke(cli, args)
-    assert first.exit_code == 0, first.output
-
-    second = _runner().invoke(cli, args)
-    assert second.exit_code != 0
-    assert "runner half's local pause landed" in second.output
-    assert "hub half not landed" in second.output
-
-    with create_engine(runner_url).begin() as conn:
-        pause_rows = conn.execute(select(_table(runner_meta, "local_pause_facts"))).all()
-    # The first run's brake, plus the second run's — the second run's brake write
-    # succeeded even though its hub write then failed.
-    assert len(pause_rows) == 2
-
-
-def test_scenario_fleet_a_bad_runner_dsn_refuses_before_either_store_is_touched(tmp_path: Path) -> None:
-    """A malformed DSN (``sqlalchemy.exc.ArgumentError``) is refused as a plain
-    ``ClickException`` before either store is touched — never a raw traceback."""
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-
-    result = _runner().invoke(
-        cli,
-        ["scenario", "fleet", "--hub-url", hub_url, "--runner-url", "not-a-dsn", "--runner-id", "runner-pin"],
-    )
-    assert result.exit_code != 0
-    assert isinstance(result.exception, SystemExit)
-    assert "cannot open the runner store" in result.output
-    with create_engine(hub_url).begin() as conn:
-        chunk_rows = conn.execute(select(_table(hub_meta, "chunks"))).all()
-    assert len(chunk_rows) == 0
-
-
-def test_scenario_fleet_an_unreachable_runner_directory_refuses_before_either_store_is_touched(
-    tmp_path: Path,
-) -> None:
-    """An unreachable target (``sqlalchemy.exc.OperationalError`` — e.g. a sqlite path
-    whose parent directory doesn't exist) is refused the same clean way, before either
-    store is touched."""
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    unreachable_runner_url = f"sqlite:///{tmp_path / 'nonexistent-dir' / 'runner.db'}"
-
-    result = _runner().invoke(
-        cli,
-        [
-            "scenario",
-            "fleet",
-            "--hub-url",
-            hub_url,
-            "--runner-url",
-            unreachable_runner_url,
-            "--runner-id",
-            "runner-pin",
-        ],
-    )
-    assert result.exit_code != 0
-    assert isinstance(result.exception, SystemExit)
-    assert "cannot open the runner store" in result.output
-    with create_engine(hub_url).begin() as conn:
-        chunk_rows = conn.execute(select(_table(hub_meta, "chunks"))).all()
-    assert len(chunk_rows) == 0
-
-
-def test_scenario_fleet_reuses_an_already_registered_runner(tmp_path: Path) -> None:
-    """A pinned runner that's already registered (a live daemon re-registers itself
-    every tick) is reused rather than colliding on ``runner_registrations``' PK — the
-    same "reuse if present" precedent this composition root already applies to a
-    named graph."""
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    runner_url, _runner_meta = _full_runner_store(tmp_path)
-    with create_engine(hub_url).begin() as conn:
-        conn.execute(
-            insert(_table(hub_meta, "runner_registrations")),
-            [
-                {
-                    "runner_id": "runner-pin",
-                    "name": "runner-local",
-                    "added_at": datetime(2023, 1, 1, tzinfo=UTC),
-                    "workspace_id": "ws-existing",
-                    "registered_at": datetime(2023, 1, 1, tzinfo=UTC),
-                    "last_seen_at": datetime(2023, 1, 1, tzinfo=UTC),
-                }
-            ],
-        )
-
-    result = _runner().invoke(
-        cli,
-        ["scenario", "fleet", "--hub-url", hub_url, "--runner-url", runner_url, "--runner-id", "runner-pin"],
-    )
-    assert result.exit_code == 0, result.output
-
-    with create_engine(hub_url).begin() as conn:
-        registration_rows = conn.execute(select(_table(hub_meta, "runner_registrations"))).all()
-    assert len(registration_rows) == 1
-    assert registration_rows[0].workspace_id == "ws-existing"
-
-
-def test_scenario_fleet_a_too_small_chunks_leaves_both_stores_untouched(tmp_path: Path) -> None:
-    hub_url, hub_meta = _full_hub_store(tmp_path)
-    runner_url, runner_meta = _full_runner_store(tmp_path)
-
-    result = _runner().invoke(
-        cli,
-        [
-            "scenario",
-            "fleet",
-            "--hub-url",
-            hub_url,
-            "--runner-url",
-            runner_url,
-            "--runner-id",
-            "runner-pin",
-            "--chunks",
-            "1",
-        ],
-    )
-    assert result.exit_code != 0
-    assert "--chunks" in result.output
-
-    with create_engine(hub_url).begin() as conn:
-        chunk_rows = conn.execute(select(_table(hub_meta, "chunks"))).all()
-    assert len(chunk_rows) == 0
-    with create_engine(runner_url).begin() as conn:
-        pause_rows = conn.execute(select(_table(runner_meta, "local_pause_facts"))).all()
-    assert len(pause_rows) == 0
+def test_scenario_is_an_unknown_command() -> None:
+    result = _runner().invoke(cli, ["scenario", "board"])
+    assert result.exit_code == 2
+    assert "No such command 'scenario'" in result.output
 
 
 # --- still-stubbed verbs ----------------------------------------------------
@@ -4459,21 +3889,6 @@ def test_create_runner_refuses_a_duplicate_runner_id(tmp_path: Path) -> None:
     assert "constraint violation" in second.output
 
 
-def test_scenario_board_rerun_without_reset_is_a_clean_click_exception(tmp_path: Path) -> None:
-    """Regression: ``scenario board`` unconditionally mints a fresh graph under a
-    fixed name, so re-running it against a store that already carries one (the
-    easiest mistake to make with the tool's own flagship one-command entry point)
-    used to raise a raw ``IntegrityError`` traceback, including local filesystem
-    paths, instead of an actionable message."""
-    url, _meta = _full_hub_store(tmp_path)
-    first = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert first.exit_code == 0, first.output
-    second = _runner().invoke(cli, ["scenario", "board", "--url", url, "--chunks", "6", "--seed", "1"])
-    assert second.exit_code != 0
-    assert isinstance(second.exception, SystemExit)
-    assert "reset" in second.output.lower()
-
-
 # --- --dir resolves a runtime config's db_url -------------------------------
 
 
@@ -4589,10 +4004,16 @@ def _tenant_ids_by_table(url: str, meta: MetaData) -> dict[str, set[str]]:
     return stamped
 
 
-def test_scenario_board_stamps_every_row_of_a_tenanted_store(tmp_path: Path) -> None:
-    url, meta = _full_hub_store(tmp_path, tenant_ids=(_TENANT_A,))
-    result = _runner().invoke(cli, ["scenario", "board", "--url", url, "--seed", "1"])
+def _create_running_chunk(url: str) -> None:
+    result = _runner().invoke(cli, ["create", "chunk", "--store", "hub", "--url", url, "--status", "running"])
     assert result.exit_code == 0, result.output
+
+
+def test_every_row_of_a_tenanted_store_carries_its_tenant(tmp_path: Path) -> None:
+    url, meta = _full_hub_store(tmp_path, tenant_ids=(_TENANT_A,))
+    _create_running_chunk(url)
+    runner = _runner().invoke(cli, ["create", "runner", "--store", "hub", "--url", url, "--runner-id", "seeded-1"])
+    assert runner.exit_code == 0, runner.output
     stamped = _tenant_ids_by_table(url, meta)
     assert {"chunks", "graphs", "graph_nodes", "transitions"} <= set(stamped)
     assert all(tenant_ids == {_TENANT_A} for tenant_ids in stamped.values())
@@ -4619,8 +4040,7 @@ def test_create_chunk_reuses_only_the_named_tenants_graph(tmp_path: Path) -> Non
 
 def test_reset_hub_keeps_the_tenants_and_leaves_the_store_seedable(tmp_path: Path) -> None:
     url, meta = _full_hub_store(tmp_path, tenant_ids=(_TENANT_A,))
-    seeded = _runner().invoke(cli, ["scenario", "board", "--url", url, "--seed", "1"])
-    assert seeded.exit_code == 0, seeded.output
+    _create_running_chunk(url)
 
     result = _runner().invoke(cli, ["reset", "--store", "hub", "--url", url])
     assert result.exit_code == 0, result.output
@@ -4629,8 +4049,7 @@ def test_reset_hub_keeps_the_tenants_and_leaves_the_store_seedable(tmp_path: Pat
         assert conn.execute(select(meta.tables["tenants"].c.tenant_id)).scalars().all() == [_TENANT_A]
     assert _tenant_ids_by_table(url, meta) == {}
 
-    again = _runner().invoke(cli, ["scenario", "board", "--url", url, "--seed", "1"])
-    assert again.exit_code == 0, again.output
+    _create_running_chunk(url)
 
 
 def test_reset_hub_keeps_the_global_tables_the_hub_schema_declares(

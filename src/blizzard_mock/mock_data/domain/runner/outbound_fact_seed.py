@@ -1,8 +1,7 @@
 """Composes one runner-store ``outbound_buffer`` row — the panel's Facts section.
 
 Mirrors the hub-bound fact kinds independently (no ``blizzard`` import), the same
-precedent ``domain/ids.py`` sets. ``scenario_seed`` composes these pre-acked, so a
-seeded fleet renders without a live hub round-trip.
+precedent ``domain/ids.py`` sets. Each row lands unacked, as a fresh write does.
 """
 
 from __future__ import annotations
@@ -13,9 +12,7 @@ from datetime import datetime
 
 from blizzard_mock.mock_data.domain.facts import FactRow
 
-# The fact kinds this buffer carries — mirrored from ``blizzard.foundation.fact_kinds``.
-QUESTION_ASKED = "question.asked"
-ESCALATION_RECORDED = "escalation.recorded"
+# The one buffered kind a seed composes — mirrored from ``blizzard.foundation.fact_kinds``.
 RUNNER_LOCALLY_PAUSED = "runner.locally_paused"
 
 
@@ -26,9 +23,8 @@ def compose_outbound_fact(
     lease_id: str | None,
     payload: Mapping[str, object],
     created_at: datetime,
-    acked_at: datetime | None = None,
 ) -> FactRow:
-    """One ``outbound_buffer`` row, pre-acked when ``acked_at`` is given."""
+    """One unacked ``outbound_buffer`` row."""
     return FactRow(
         table="outbound_buffer",
         values={
@@ -37,6 +33,6 @@ def compose_outbound_fact(
             "lease_id": lease_id,
             "payload": json.dumps(payload),
             "created_at": created_at,
-            "acked_at": acked_at,
+            "acked_at": None,
         },
     )
