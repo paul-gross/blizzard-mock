@@ -47,6 +47,7 @@ from blizzard_mock.mock_hub.domain.models import (
     NodeSpec,
     QuestionState,
     ReleaseNotHolder,
+    ReleaseRefused,
     RoutineProposalState,
     ScopeSpec,
     SystemArtifactSpec,
@@ -153,6 +154,7 @@ TOKEN_RETIRED = "retired"
 CLAIM_DENIED_CAPABILITY = "capability"
 CLAIM_DENIED_PROJECT = "project"
 CLAIM_DENIED_TARGETS = "targets"
+CLAIM_DENIED_ENVIRONMENT = "environment"
 #: The incompatible ``409``'s ``detail`` when the echoed repository targets are not the chunk's.
 TARGETS_DENIAL_DETAIL = "the repository targets the runner prepared are not the chunk's"
 #: The incompatible ``409``'s ``detail`` when the runner's capabilities are what it lacks — the real body's default.
@@ -580,6 +582,8 @@ class MockHubService:
             chunk_id=chunk_id,
             project_id=project_id,
             graph_id=spec.graph_id,
+            environments_wanted=spec.environments_wanted,
+            current_visit_open_decision=spec.current_visit_open_decision,
             graph_name=spec.graph_name,
             default_model=list(spec.default_model),
             default_effort=spec.default_effort,
@@ -676,6 +680,7 @@ class MockHubService:
             QueuePeekEntry(
                 chunk_id=c.chunk_id,
                 graph_id=c.graph_id,
+                environments_wanted=c.environments_wanted,
                 position=i,
                 work_refs=[p.model_dump() for p in c.work_refs],
                 blocked=self._blocked_marking(c.chunk_id),
@@ -718,6 +723,8 @@ class MockHubService:
         for position, chunk in enumerate(ready):
             if chunk.project_id not in served or chunk.project_id in stopped:
                 continue
+            if chunk.environments_wanted > self._claim_limit(self._added(runner_id), chunk.project_id):
+                continue
             unusable = self._blocked_marking(chunk.chunk_id) is not None or matching.capability_ineligible(
                 chunk, chunk.current_node_id or chunk.entry, capabilities
             )
@@ -727,6 +734,7 @@ class MockHubService:
                         QueuePeekEntry(
                             chunk_id=chunk.chunk_id,
                             graph_id=chunk.graph_id,
+                            environments_wanted=chunk.environments_wanted,
                             position=position,
                             work_refs=[p.model_dump() for p in chunk.work_refs],
                             blocked=None,
@@ -795,6 +803,17 @@ class MockHubService:
             raise ClaimIncompatible(
                 runner_id, reason=CLAIM_DENIED_PROJECT, detail=self._unserved_detail(chunk.project_id)
             )
+        if (
+            chunk.environments_wanted > self._claim_limit(registration, chunk.project_id, workspace_id)
+            or len(environment_ids) != chunk.environments_wanted
+            or any(not environment_id for environment_id in environment_ids)
+            or len(set(environment_ids)) != len(environment_ids)
+        ):
+            raise ClaimIncompatible(
+                runner_id,
+                reason=CLAIM_DENIED_ENVIRONMENT,
+                detail=f"runner {runner_id} cannot satisfy chunk {chunk_id}'s environment demand",
+            )
         node_id = chunk.current_node_id or chunk.entry
         if matching.capability_ineligible(chunk, node_id, registration.capabilities):
             raise ClaimIncompatible(runner_id)
@@ -802,6 +821,7 @@ class MockHubService:
             raise ClaimIncompatible(runner_id, reason=CLAIM_DENIED_TARGETS, detail=TARGETS_DENIAL_DETAIL)
         chunk.claimed = True
         chunk.route_runner_id = runner_id
+        chunk.route_id = f"route_{uuid.uuid4().hex}"
         chunk.route_workspace_id = workspace_id
         chunk.route_environment_ids = list(environment_ids)
         chunk.current_node_id = node_id
@@ -819,7 +839,9 @@ class MockHubService:
             route_token=chunk.live_route_token,
         )
 
-    def rekey_route_token(self, chunk_id: str, *, runner_id: str) -> RouteTokenRekeyResponse:
+    def rekey_route_token(
+        self, chunk_id: str, *, runner_id: str, expected_route_id: str | None = None
+    ) -> RouteTokenRekeyResponse:
         """Rotate the chunk's live route capability token —
         mirrors the real hub's ``POST /api/fleet/chunks/{id}/route-token``. Why it exists:
         `blizzard/src/blizzard/hub/domain/execution/claim.py`'s ``ClaimService.rekey``. Deterministic,
@@ -829,6 +851,8 @@ class MockHubService:
             raise ChunkNotFound(f"chunk {chunk_id} has no live route")
         if chunk.route_runner_id != runner_id:
             raise RekeyNotHolder(f"token belongs to runner {runner_id!r}, not {chunk.route_runner_id!r}")
+        if expected_route_id is not None and chunk.route_id != expected_route_id:
+            raise RekeyNotHolder(f"chunk {chunk_id} is held by another runner")
         chunk.refuse_rekey()
         chunk.route_token_rekey_count += 1
         chunk.live_route_token = (
@@ -859,6 +883,90 @@ class MockHubService:
             if detail is not None:
                 raise ReleaseNotHolder(chunk_id=chunk_id, runner_id=runner_id, detail=detail)
         released_id = chunk.release(runner_id=runner_id, epoch=epoch, reason=reason)
+        chunk.live_route_token = None
+        self._state.put_chunk(chunk)
+        return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
+
+    def release_throttled(
+        self, chunk_id: str, *, runner_id: str, epoch: int, route_id: str, route_token: str
+    ) -> ReleaseResponse:
+        chunk = self._require(chunk_id)
+        if not chunk.claimed or chunk.route_runner_id != runner_id or chunk.live_route_token != route_token:
+            raise ReleaseNotHolder(chunk_id=chunk_id, runner_id=runner_id, detail="route not held")
+        chunk.refuse_release(runner_id=runner_id, epoch=epoch)
+        if chunk.route_id != route_id:
+            raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="route observation changed")
+        released_id = chunk.release_held_route(runner_id=runner_id, epoch=epoch, reason="throttled")
+        chunk.live_route_token = None
+        self._state.put_chunk(chunk)
+        return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
+
+    def release_incomplete_binding(
+        self,
+        chunk_id: str,
+        *,
+        runner_id: str,
+        epoch: int,
+        route_token: str,
+        route_id: str,
+        workspace_id: str,
+        environment_ids: list[str],
+        local_environment_ids: list[str],
+        local_workspace_ids: list[str | None],
+    ) -> ReleaseResponse:
+        chunk = self._require(chunk_id)
+        if not chunk.claimed or chunk.route_runner_id != runner_id or chunk.live_route_token != route_token:
+            raise ReleaseNotHolder(chunk_id=chunk_id, runner_id=runner_id, detail="route not held")
+        if epoch != chunk.latest_epoch:
+            raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="stale epoch")
+        if (
+            chunk.status not in (ChunkStatus.RUNNING, ChunkStatus.NEEDS_HUMAN)
+            or chunk.status_before_pause is not None
+            or chunk.current_visit_open_decision
+        ):
+            raise ReleaseRefused(chunk_id=chunk_id, reason="not-running", detail="recovery refused")
+        if (
+            chunk.route_id != route_id
+            or chunk.route_workspace_id != workspace_id
+            or set(chunk.route_environment_ids) != set(environment_ids)
+            or (
+                set(chunk.route_environment_ids) == set(local_environment_ids)
+                and set(local_workspace_ids) == {chunk.route_workspace_id}
+            )
+        ):
+            raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="binding observation changed")
+        released_id = chunk.release_held_route(runner_id=runner_id, epoch=epoch, reason="incomplete-binding")
+        chunk.live_route_token = None
+        self._state.put_chunk(chunk)
+        return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
+
+    def release_active_dormant(
+        self,
+        chunk_id: str,
+        *,
+        runner_id: str,
+        epoch: int,
+        route_id: str,
+        workspace_id: str,
+        environment_ids: list[str],
+    ) -> ReleaseResponse:
+        chunk = self._require(chunk_id)
+        if not chunk.claimed or chunk.route_runner_id != runner_id:
+            raise ReleaseNotHolder(chunk_id=chunk_id, runner_id=runner_id, detail="route not held")
+        if (
+            epoch != chunk.latest_epoch
+            or chunk.route_id != route_id
+            or chunk.route_workspace_id != workspace_id
+            or set(chunk.route_environment_ids) != set(environment_ids)
+        ):
+            raise ReleaseRefused(chunk_id=chunk_id, reason="stale", detail="binding observation changed")
+        if (
+            chunk.status is not ChunkStatus.RUNNING
+            or chunk.status_before_pause is not None
+            or chunk.current_visit_open_decision
+        ):
+            raise ReleaseRefused(chunk_id=chunk_id, reason="not-running", detail="recovery refused")
+        released_id = chunk.release_held_route(runner_id=runner_id, epoch=epoch, reason="active-dormant")
         chunk.live_route_token = None
         self._state.put_chunk(chunk)
         return ReleaseResponse(chunk_id=chunk_id, released_id=released_id)
@@ -946,6 +1054,7 @@ class MockHubService:
         return ChunkDetail(
             chunk_id=chunk.chunk_id,
             graph_id=chunk.graph_id,
+            environments_wanted=chunk.environments_wanted,
             status=status.value,
             current_node_id=chunk.current_node_id,
             pausable=status in PAUSABLE_STATUSES,
@@ -1021,6 +1130,10 @@ class MockHubService:
                     chunk_id=chunk.chunk_id,
                     status=chunk.status.value,
                     route_runner_id=route_runner_id,
+                    route_id=chunk.route_id if chunk.claimed else None,
+                    route_workspace_id=chunk.route_workspace_id if chunk.claimed else None,
+                    route_environment_ids=list(chunk.route_environment_ids) if chunk.claimed else None,
+                    environments_wanted=chunk.environments_wanted,
                     latest_epoch=chunk.latest_epoch or None,
                     cost=ChunkUsageTotalView.model_validate(chunk.cost.model_dump())
                     if chunk.cost is not None
@@ -1522,6 +1635,7 @@ class MockHubService:
         incoherent = self._incoherent_attempt(chunk, from_node_id=from_node_id, epoch=epoch)
         if incoherent is not None:
             return self._fail(chunk, incoherent)
+        chunk.current_visit_open_decision = True
         chunk.status = ChunkStatus.NEEDS_HUMAN
         self._state.put_chunk(chunk)
         return ApplyResponse(outcome=ApplyOutcome.PARKED_AT_GATE, detail="parked at gate")
@@ -1735,6 +1849,23 @@ class MockHubService:
         host = self._state.get_host(row.host_id) if row.host_id is not None else None
         return host if host is not None and host.registered_at is not None else None
 
+    def _claim_limit(self, row: RunnerRow, project_id: str, workspace_id: str | None = None) -> int:
+        host = self._host_report(row)
+        if row.bindings is None or host is None:
+            return 1
+        entries = {entry.entry for entry in row.projects if entry.project_id == project_id}
+        binding = next(
+            (
+                b
+                for b in row.bindings
+                if b.project in entries and (workspace_id is None or b.workspace_id == workspace_id)
+            ),
+            None,
+        )
+        if binding is None:
+            return 1
+        return next((limit for ws, _, limit in host.workspaces if ws == binding.workspace_id), 1)
+
     def _withheld(self, row: RunnerRow, binding: RunnerBinding) -> bool:
         """Whether no work is offered through ``binding``: the host has not reported its workspace, or the subscription
         every binding spends is outside the host's roster."""
@@ -1745,7 +1876,7 @@ class MockHubService:
 
     @staticmethod
     def _workspace_unreported(host: HostRow, binding: RunnerBinding) -> bool:
-        return binding.workspace_id not in {workspace_id for workspace_id, _ in host.workspaces}
+        return binding.workspace_id not in {workspace_id for workspace_id, _, _ in host.workspaces}
 
     @staticmethod
     def _subscription_unrostered(host: HostRow, subscription: str | None) -> bool:
@@ -1949,7 +2080,7 @@ class MockHubService:
         name: str | None,
         url: str | None,
         redirect_uris: Sequence[str],
-        workspaces: Sequence[tuple[str, int | None]],
+        workspaces: Sequence[tuple[str, int | None, int]],
         subscriptions: Sequence[DeclaredSubscription],
     ) -> HostRecordResponse:
         """Record the calling host's report, replacing what it reported whole, and answer its record. A blank name,
@@ -2508,12 +2639,14 @@ class MockHubService:
 
     def _advance(self, chunk: ChunkState, target: str) -> ApplyResponse:
         if target == TERMINAL:
+            chunk.current_visit_open_decision = False
             chunk.status = ChunkStatus.DONE
             chunk.current_node_id = TERMINAL
             return ApplyResponse(outcome=ApplyOutcome.DONE, detail="reached terminal")
         node = chunk.node(target)
         if node is None:
             return self._fail(chunk, f"choice points at unknown node {target!r}")
+        chunk.current_visit_open_decision = False
         chunk.current_node_id = target
         if node.executor is Executor.HUB:
             chunk.status = ChunkStatus.DONE

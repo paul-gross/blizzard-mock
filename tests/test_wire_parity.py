@@ -41,7 +41,7 @@ from blizzard_mock.mock_data.domain.seeding import HUB_GLOBAL_TABLES
 from blizzard_mock.mock_hub.api import deps
 from blizzard_mock.mock_hub.domain import service as hub_service
 from blizzard_mock.mock_hub.domain import state as hub_state
-from blizzard_mock.mock_hub.domain.models import TransitionRecord
+from blizzard_mock.mock_hub.domain.models import ChunkSpec, ChunkState, TransitionRecord
 from blizzard_mock.mock_runner.domain import gateway as runner_gateway
 from blizzard_mock.mock_runner.domain import service as runner_service
 
@@ -57,6 +57,30 @@ _HUB_EVENTS_SOURCE = _BLIZZARD / "src" / "blizzard" / "hub" / "domain" / "observ
 _HUB_SCHEMA_SOURCE = _BLIZZARD / "src" / "blizzard" / "hub" / "store" / "schema.py"
 _CHUNK_MODEL_SOURCE = _BLIZZARD / "src" / "blizzard" / "hub" / "domain" / "chunk" / "model.py"
 _CLAIM_DENIALS_SOURCE = _BLIZZARD / "src" / "blizzard" / "foundation" / "claim_denials.py"
+
+
+@needs_blizzard
+def test_recovery_rekey_endpoint_matches_real_route_and_query() -> None:
+    from blizzard_mock.mock_hub.app import create_app
+
+    module = ast.parse(_sibling(_BLIZZARD / "src/blizzard/hub/api/fleet.py"))
+    real = next(
+        node
+        for node in module.body
+        if isinstance(node, ast.FunctionDef) and node.name == "rekey_route_token_for_recovery"
+    )
+    assert any(
+        isinstance(decorator, ast.Call)
+        and decorator.args
+        and isinstance(decorator.args[0], ast.Constant)
+        and decorator.args[0].value == "/chunks/{chunk_id}/route-token/recovery"
+        for decorator in real.decorator_list
+    )
+    route_id = next(arg for arg in real.args.args if arg.arg == "route_id")
+    assert isinstance(route_id.annotation, ast.Name) and route_id.annotation.id == "str"
+    operation = create_app().openapi()["paths"]["/api/fleet/chunks/{chunk_id}/route-token/recovery"]["post"]
+    query = next(p for p in operation["parameters"] if p["name"] == "route_id")
+    assert query["in"] == "query" and query["required"] and query["schema"]["type"] == "string"
 
 
 @needs_blizzard
@@ -482,6 +506,7 @@ _UNSCHEMAED = {"RouteClaimConflict"}
 
 #: Request-body mirrors, invisible to ``_mirror_models`` since they live in ``mock_hub.api.deps``.
 _MIRRORED_BODIES: dict[str, tuple[str, frozenset[str]]] = {
+    "ActiveDormantReleaseBody": ("ActiveDormantReleaseRequest", frozenset()),
     "ArtifactCheckBody": ("ArtifactCheckRequest", frozenset()),
     "ClaimedRepositoryTargetBody": ("ClaimedRepositoryTarget", frozenset()),
     "HostAddBody": ("HostAddRequest", frozenset()),
@@ -490,6 +515,7 @@ _MIRRORED_BODIES: dict[str, tuple[str, frozenset[str]]] = {
     "HostReportBody": ("HostReportRequest", frozenset()),
     "HostRunnerAddBody": ("HostRunnerAddRequest", frozenset()),
     "HostWorkspaceBody": ("HostWorkspace", frozenset()),
+    "IncompleteBindingReleaseBody": ("IncompleteBindingReleaseRequest", frozenset()),
     "QueuePeekBody": ("QueuePeekRequest", frozenset()),
     "RunnerAddBody": ("RunnerAddRequest", frozenset()),
     "RunnerBindingBody": ("RunnerBinding", frozenset()),
@@ -500,6 +526,7 @@ _MIRRORED_BODIES: dict[str, tuple[str, frozenset[str]]] = {
     "RunnerSubscriptionDeclarationBody": ("RunnerSubscriptionDeclaration", frozenset()),
     "SidechainSegmentBody": ("SidechainSegmentView-Input", frozenset()),
     "ToolCallSegmentBody": ("ToolCallSegmentView", frozenset()),
+    "ThrottleReleaseBody": ("ThrottleReleaseRequest", frozenset()),
     "TranscriptSegmentBatchBody": ("TranscriptSegmentBatch", frozenset()),
     "TranscriptSegmentRecordBody": ("TranscriptSegmentRecord", frozenset()),
     "TurnSegmentBody": ("TurnSegmentView-Input", frozenset()),
@@ -527,6 +554,18 @@ def _deps_mirror_bodies() -> dict[str, type[BaseModel]]:
 
 def _hub_schemas() -> dict[str, Any]:
     return json.loads(_sibling(_HUB_SPEC))["components"]["schemas"]
+
+
+@needs_blizzard
+def test_environment_demand_bounds_match_hub_patch_schema() -> None:
+    real = _hub_schemas()["ChunkPatchRequest"]["properties"]["environments_wanted"]
+    for model in (ChunkSpec, ChunkState):
+        mock = model.model_json_schema()["properties"]["environments_wanted"]
+        assert (mock["minimum"], mock["maximum"], mock["default"]) == (
+            real["minimum"],
+            real["maximum"],
+            real["default"],
+        )
 
 
 def _wire_field_names(model: type[BaseModel]) -> set[str]:
@@ -634,11 +673,17 @@ def test_claim_denial_reasons_match_the_real_vocabulary() -> None:
     real = _enum_values(_sibling(_CLAIM_DENIALS_SOURCE), "ClaimDenialReason")
     # The mock never denies a claim on binding.
     omitted = {"binding"}
-    mirrored = {hub_service.CLAIM_DENIED_CAPABILITY, hub_service.CLAIM_DENIED_PROJECT, hub_service.CLAIM_DENIED_TARGETS}
+    mirrored = {
+        hub_service.CLAIM_DENIED_CAPABILITY,
+        hub_service.CLAIM_DENIED_PROJECT,
+        hub_service.CLAIM_DENIED_TARGETS,
+        hub_service.CLAIM_DENIED_ENVIRONMENT,
+    }
     assert mirrored | omitted == set(real.values()), "claim denial vocabulary differs"
     assert real["CAPABILITY"] == hub_service.CLAIM_DENIED_CAPABILITY
     assert real["PROJECT"] == hub_service.CLAIM_DENIED_PROJECT
     assert real["TARGETS"] == hub_service.CLAIM_DENIED_TARGETS
+    assert real["ENVIRONMENT"] == hub_service.CLAIM_DENIED_ENVIRONMENT
 
 
 @needs_blizzard

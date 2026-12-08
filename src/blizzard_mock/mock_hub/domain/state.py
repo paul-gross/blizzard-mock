@@ -200,7 +200,7 @@ class HostRow:
         self.last_seen_at: datetime | None = None
         self.url: str | None = None
         self.redirect_uris: tuple[str, ...] = ()
-        self.workspaces: tuple[tuple[str, int | None], ...] = ()
+        self.workspaces: tuple[tuple[str, int | None, int], ...] = ()
         self.subscriptions: tuple[DeclaredSubscription, ...] = ()
         self.retired_at: datetime | None = None
         self.retired_by: str | None = None

@@ -6,7 +6,7 @@ hosts:
   - key: rack
     name: rack
     presence: online
-    workspaces: [{workspace_id: rack-ws, env_capacity: 4}]
+    workspaces: [{workspace_id: rack-ws, env_capacity: 4, claim_limit: 2}]
     subscriptions: [{slug: team-max, name: Team Max, provider: anthropic}]
     usage_samples:
       - {subscription: team-max, at: -10m, fingerprint: f-rack,

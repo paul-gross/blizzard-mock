@@ -189,6 +189,7 @@ class UrgencyRef(BaseModel):
 class ChunkDetail(BaseModel):
     chunk_id: str
     graph_id: str
+    environments_wanted: int = 1
     status: str
     current_node_id: str | None
     latest_epoch: int | None
@@ -236,6 +237,10 @@ class ChunkStatusView(BaseModel):
     chunk_id: str
     status: str
     route_runner_id: str | None = None
+    route_id: str | None = None
+    route_workspace_id: str | None = None
+    route_environment_ids: list[str] | None = None
+    environments_wanted: int | None = None
     latest_epoch: int | None = None
     cost: ChunkUsageTotalView = Field(default_factory=ChunkUsageTotalView)
     # The project the chunk belongs to — its id, current slug and display name.
@@ -260,6 +265,7 @@ class RepositoryTarget(BaseModel):
 class QueuePeekEntry(BaseModel):
     chunk_id: str
     graph_id: str
+    environments_wanted: int = 1
     position: int
     work_refs: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
     blocked: BlockedView | None = None

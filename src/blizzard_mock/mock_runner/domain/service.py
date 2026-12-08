@@ -183,13 +183,30 @@ class MockRunnerService:
         status, body = self._gw.peek()
         if status != 200:
             return {"claimed": False, **self._observed(status, body)}
-        entry = self._select_next(body.get("entries", []), strict=strict)
+        entry = self._select_next(body.get("entries", []), strict=strict, capacity=len(environment_ids))
         if entry is None:
             return {"claimed": False, "reason": "no unmarked entry in the peeked queue"}
-        return self.claim(entry["chunk_id"], environment_ids)
+        return self.claim(entry["chunk_id"], environment_ids[: entry.get("environments_wanted", 1)])
+
+    def release_incomplete_binding(self, chunk_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        status, response = self._gw.release_incomplete_binding(chunk_id, body)
+        if status == 200:
+            self._held.pop(chunk_id, None)
+        return self._observed(status, response)
+
+    def rekey_for_recovery(self, *, chunk_id: str, route_id: str) -> dict[str, Any]:
+        status, response = self._gw.rekey_for_recovery(chunk_id=chunk_id, route_id=route_id)
+        return self._observed(status, response)
+
+    def release_throttled(self, chunk_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        status, response = self._gw.release_throttled(chunk_id, body)
+        if status == 200:
+            self._held.pop(chunk_id, None)
+        return self._observed(status, response)
 
     @staticmethod
-    def _select_next(entries: list[dict[str, Any]], *, strict: bool) -> dict[str, Any] | None:
+    def _select_next(entries: list[dict[str, Any]], *, strict: bool, capacity: int = 1) -> dict[str, Any] | None:
+        entries = [entry for entry in entries if entry.get("environments_wanted", 1) <= capacity]
         if not entries:
             return None
         if strict:

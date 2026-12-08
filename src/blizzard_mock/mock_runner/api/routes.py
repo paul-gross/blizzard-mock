@@ -29,7 +29,11 @@ from blizzard_mock.mock_runner.domain.models import (
     PeekMatchedBody,
     PollAnswerBody,
     PushTranscriptBody,
+    RecoveryRekeyBody,
     RegisterBody,
+    ReleaseActiveDormantBody,
+    ReleaseIncompleteBindingBody,
+    ReleaseThrottledBody,
     ReportEventBody,
     ReportExternalUsageBody,
     ReportExternalUsageMissBody,
@@ -103,6 +107,28 @@ def drive_claim_next(
     body: ClaimNextBody, service: Annotated[MockRunnerService, Depends(get_service)]
 ) -> dict[str, Any]:
     return service.claim_next(body.environment_ids, strict=body.strict)
+
+
+@drive_router.post("/release-incomplete-binding")
+def drive_release_incomplete_binding(
+    body: ReleaseIncompleteBindingBody | ReleaseActiveDormantBody,
+    service: Annotated[MockRunnerService, Depends(get_service)],
+) -> dict[str, Any]:
+    return service.release_incomplete_binding(body.chunk_id, body.model_dump(exclude={"chunk_id"}))
+
+
+@drive_router.post("/release-throttled")
+def drive_release_throttled(
+    body: ReleaseThrottledBody, service: Annotated[MockRunnerService, Depends(get_service)]
+) -> dict[str, Any]:
+    return service.release_throttled(body.chunk_id, body.model_dump(exclude={"chunk_id"}))
+
+
+@drive_router.post("/rekey-for-recovery")
+def drive_rekey_for_recovery(
+    body: RecoveryRekeyBody, service: Annotated[MockRunnerService, Depends(get_service)]
+) -> dict[str, Any]:
+    return service.rekey_for_recovery(chunk_id=body.chunk_id, route_id=body.route_id)
 
 
 @drive_router.post("/complete")

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from blizzard_mock.mock_hub.api.deps import (
+    ActiveDormantReleaseBody,
     ArtifactCheckBody,
     CompletionBody,
     DecisionBody,
@@ -19,6 +20,7 @@ from blizzard_mock.mock_hub.api.deps import (
     HostFactBatchBody,
     HostReportBody,
     HostRunnerAddBody,
+    IncompleteBindingReleaseBody,
     QueuePeekBody,
     ReleaseBody,
     RouteClaimBody,
@@ -26,6 +28,7 @@ from blizzard_mock.mock_hub.api.deps import (
     RunnerFactBatchBody,
     RunnerRegistrationBody,
     RunnerRetireBody,
+    ThrottleReleaseBody,
     TranscriptSegmentBatchBody,
     fleet_tenant_bound,
     get_host_principal,
@@ -396,6 +399,24 @@ def rekey_route_token(
         return _rekey_refusal(service, request, chunk_id, 409, "route-terminal", "Route terminal", str(exc))
 
 
+@fleet_router.post("/chunks/{chunk_id}/route-token/recovery")
+def rekey_route_token_for_recovery(
+    chunk_id: str,
+    route_id: str,
+    request: Request,
+    service: Annotated[MockHubService, Depends(get_service)],
+    principal: Principal,
+) -> object:
+    try:
+        return service.rekey_route_token(chunk_id, runner_id=principal, expected_route_id=route_id)
+    except ChunkNotFound as exc:
+        return _rekey_refusal(service, request, chunk_id, 404, "route-not-found", "Route not found", str(exc))
+    except RekeyNotHolder as exc:
+        return _rekey_refusal(service, request, chunk_id, 403, "route-not-held", "Route not held", str(exc))
+    except RekeyDeniedTerminal as exc:
+        return _rekey_refusal(service, request, chunk_id, 409, "route-terminal", "Route terminal", str(exc))
+
+
 def _rekey_refusal(
     service: MockHubService, request: Request, chunk_id: str, status: int, kind: str, title: str, detail: str
 ) -> JSONResponse:
@@ -429,6 +450,66 @@ def release_chunk(
         return service.release(
             chunk_id, runner_id=runner_id, epoch=body.epoch, reason=body.reason, route_token=body.route_token
         )
+    except ChunkNotFound as exc:
+        return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
+    except ReleaseNotHolder as exc:
+        return _resource_refusal(
+            service, request, chunk_id, 403, "route-not-held", "Route not held", {"detail": str(exc)}
+        )
+    except ReleaseRefused as exc:
+        return _resource_refusal(
+            service,
+            request,
+            chunk_id,
+            409,
+            "release-refusal",
+            "Release refused",
+            {"chunk_id": exc.chunk_id, "reason": exc.reason, "detail": exc.detail},
+        )
+
+
+@fleet_router.post("/chunks/{chunk_id}/release-throttled")
+def release_throttled(
+    chunk_id: str,
+    body: ThrottleReleaseBody,
+    runner_id: Principal,
+    request: Request,
+    service: Annotated[MockHubService, Depends(get_service)],
+) -> object:
+    try:
+        service.refuse_foreign_runner_chunk(chunk_id, runner_id=runner_id)
+        return service.release_throttled(chunk_id, runner_id=runner_id, **body.model_dump())
+    except ChunkNotFound as exc:
+        return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
+    except ReleaseNotHolder as exc:
+        return _resource_refusal(
+            service, request, chunk_id, 403, "route-not-held", "Route not held", {"detail": str(exc)}
+        )
+    except ReleaseRefused as exc:
+        return _resource_refusal(
+            service,
+            request,
+            chunk_id,
+            409,
+            "release-refusal",
+            "Release refused",
+            {"chunk_id": exc.chunk_id, "reason": exc.reason, "detail": exc.detail},
+        )
+
+
+@fleet_router.post("/chunks/{chunk_id}/release-incomplete-binding")
+def release_incomplete_binding(
+    chunk_id: str,
+    body: IncompleteBindingReleaseBody | ActiveDormantReleaseBody,
+    runner_id: Principal,
+    request: Request,
+    service: Annotated[MockHubService, Depends(get_service)],
+) -> object:
+    try:
+        service.refuse_foreign_runner_chunk(chunk_id, runner_id=runner_id)
+        if isinstance(body, ActiveDormantReleaseBody):
+            return service.release_active_dormant(chunk_id, runner_id=runner_id, **body.model_dump(exclude={"kind"}))
+        return service.release_incomplete_binding(chunk_id, runner_id=runner_id, **body.model_dump(exclude={"kind"}))
     except ChunkNotFound as exc:
         return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
     except ReleaseNotHolder as exc:
@@ -1126,7 +1207,7 @@ def report_host(
         name=body.name,
         url=body.url,
         redirect_uris=body.redirect_uris,
-        workspaces=[(w.workspace_id, w.env_capacity) for w in body.workspaces],
+        workspaces=[(w.workspace_id, w.env_capacity, w.claim_limit) for w in body.workspaces],
         subscriptions=[DeclaredSubscription(slug=d.slug, name=d.name, provider=d.provider) for d in body.subscriptions],
     )
 

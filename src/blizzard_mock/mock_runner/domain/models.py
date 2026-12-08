@@ -8,7 +8,7 @@ the driver which chunk to claim and which choice to complete with.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -55,7 +55,7 @@ class PeekMatchedBody(BaseModel):
 
 
 class ClaimBody(BaseModel):
-    """POST /_drive/claim — claim a chunk (its environments are cosmetic for the mock)."""
+    """POST /_drive/claim — claim a chunk using the supplied environment identities."""
 
     chunk_id: str
     environment_ids: list[str] = Field(default_factory=lambda: ["e1"])
@@ -69,6 +69,39 @@ class ClaimNextBody(BaseModel):
 
     environment_ids: list[str] = Field(default_factory=lambda: ["e1"])
     strict: bool = False
+
+
+class RecoveryRekeyBody(BaseModel):
+    chunk_id: str
+    route_id: str
+
+
+class ReleaseThrottledBody(BaseModel):
+    chunk_id: str
+    epoch: int
+    route_id: str
+    route_token: str
+
+
+class ReleaseIncompleteBindingBody(BaseModel):
+    chunk_id: str
+    kind: Literal["incomplete-binding"] = "incomplete-binding"
+    epoch: int
+    route_token: str
+    route_id: str
+    workspace_id: str
+    environment_ids: list[str]
+    local_environment_ids: list[str]
+    local_workspace_ids: list[str | None]
+
+
+class ReleaseActiveDormantBody(BaseModel):
+    chunk_id: str
+    kind: Literal["active-dormant"]
+    epoch: int
+    route_id: str
+    workspace_id: str
+    environment_ids: list[str]
 
 
 class CompleteBody(BaseModel):

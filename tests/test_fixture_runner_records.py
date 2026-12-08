@@ -67,6 +67,27 @@ def test_every_registered_host_carries_a_token_hash() -> None:
         assert host.values["token_hash"] == "hash"
 
 
+def test_host_workspaces_write_default_and_explicit_claim_limits() -> None:
+    host = Host.model_validate(
+        {
+            "key": "h",
+            "name": "h",
+            "presence": "online",
+            "workspaces": [
+                {"workspace_id": "old", "env_capacity": 2},
+                {"workspace_id": "multi", "env_capacity": 4, "claim_limit": 3},
+                {"workspace_id": "none", "env_capacity": 1, "claim_limit": 0},
+            ],
+        }
+    )
+    row = compose_host(host, "hs_1", "hash", NOW)[0]
+    assert json.loads(str(row.values["workspaces"])) == [
+        {"workspace_id": "old", "env_capacity": 2, "claim_limit": 1},
+        {"workspace_id": "multi", "env_capacity": 4, "claim_limit": 3},
+        {"workspace_id": "none", "env_capacity": 1, "claim_limit": 0},
+    ]
+
+
 def test_rosters_projects_and_brakes_are_written_as_declared() -> None:
     rows = compose(
         runner(

@@ -203,6 +203,7 @@ class Subscription(Model):
 class Workspace(Model):
     workspace_id: str
     env_capacity: int
+    claim_limit: int = 1
 
 
 class Window(Model):

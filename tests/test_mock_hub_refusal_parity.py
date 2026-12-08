@@ -199,9 +199,11 @@ def test_enforced_release_token_refusal_preserves_state(case: str) -> None:
     chunk = client.post("/_seed/chunk", json={"entry": "b", "nodes": {"b": {"executor": "runner"}}}).json()["chunk_id"]
     token = None
     if case != "no-route":
-        token = client.post("/api/fleet/routes", headers=headers, json={"chunk_id": chunk, "workspace_id": "w"}).json()[
-            "route_token"
-        ]
+        token = client.post(
+            "/api/fleet/routes",
+            headers=headers,
+            json={"chunk_id": chunk, "workspace_id": "w", "environment_ids": ["e1"]},
+        ).json()["route_token"]
     if case == "rekeyed":
         client.post(f"/api/fleet/chunks/{chunk}/route-token", headers=headers)
     if case == "foreign":
@@ -684,7 +686,11 @@ def test_pause_resume_keep_route_and_missing_chunk_refusals() -> None:
     )
     chunk = client.post("/_seed/chunk", json={"entry": "b", "nodes": {"b": {"executor": "runner"}}}).json()["chunk_id"]
     assert (
-        client.post("/api/fleet/routes", headers=headers, json={"chunk_id": chunk, "workspace_id": "w"}).status_code
+        client.post(
+            "/api/fleet/routes",
+            headers=headers,
+            json={"chunk_id": chunk, "workspace_id": "w", "environment_ids": ["e1"]},
+        ).status_code
         == 201
     )
     path = f"/api/fleet/chunks/{chunk}"
@@ -734,12 +740,16 @@ def test_host_retirement_refusal_and_retry_of_interrupted_retirement() -> None:
     )
     chunk = client.post("/_seed/chunk", json={"entry": "b", "nodes": {"b": {"executor": "runner"}}}).json()["chunk_id"]
     assert (
-        client.post("/api/fleet/routes", headers=headers, json={"chunk_id": chunk, "workspace_id": "w"}).status_code
+        client.post(
+            "/api/fleet/routes",
+            headers=headers,
+            json={"chunk_id": chunk, "workspace_id": "w", "environment_ids": ["e1"]},
+        ).status_code
         == 201
     )
     path = f"/api/fleet/host/runners/{runner['runner_id']}/retire"
     detail = (
-        f"runner {runner['runner_id']} holds 1 chunk(s): {chunk} (environments: none) — retire with --force to release"
+        f"runner {runner['runner_id']} holds 1 chunk(s): {chunk} (environments: e1) — retire with --force to release"
     )
     modern = client.post(path, headers=host_headers, json={"by": "first"})
     assert modern.status_code == 409
@@ -784,7 +794,9 @@ def test_host_retirement_lifecycle_refusals(interrupted: bool, legacy: bool) -> 
     chunk = client.post("/_seed/chunk", json={"entry": "b", "nodes": {"b": {"executor": "runner"}}}).json()["chunk_id"]
     assert (
         client.post(
-            "/api/fleet/routes", headers=runner_headers, json={"chunk_id": chunk, "workspace_id": "w"}
+            "/api/fleet/routes",
+            headers=runner_headers,
+            json={"chunk_id": chunk, "workspace_id": "w", "environment_ids": ["e1"]},
         ).status_code
         == 201
     )

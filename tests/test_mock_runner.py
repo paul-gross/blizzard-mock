@@ -951,6 +951,27 @@ def test_driver_reads_a_batch_of_chunk_statuses_over_the_wire(stack: tuple[TestC
     assert statuses[0]["route_runner_id"] == "runner-mock"
 
 
+def test_driver_releases_an_incomplete_binding(stack: tuple[TestClient, TestClient]) -> None:
+    hub, runner = stack
+    chunk_id = _seed(hub)
+    claim = _claim(runner, chunk_id)
+    observed = runner.post("/_drive/chunk-statuses", json={"chunk_ids": [chunk_id]}).json()["response"]["body"][0]
+    request: dict[str, Any] = {
+        "chunk_id": chunk_id,
+        "epoch": observed["latest_epoch"] or 0,
+        "route_token": claim["response"]["route_token"],
+        "route_id": observed["route_id"],
+        "workspace_id": observed["route_workspace_id"],
+        "environment_ids": observed["route_environment_ids"],
+        "local_environment_ids": [],
+        "local_workspace_ids": [],
+    }
+    answer = runner.post("/_drive/release-incomplete-binding", json=request).json()
+    assert answer["status"] == 200
+    detail = runner.post("/_drive/get-chunk", json={"chunk_id": chunk_id}).json()
+    assert detail["response"]["status"] == "ready"
+
+
 def test_lever_delay_slows_a_drive_call(stack: tuple[TestClient, TestClient]) -> None:
     import time
 

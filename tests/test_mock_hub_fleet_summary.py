@@ -33,7 +33,7 @@ def test_summary_counts_all_projects_in_callers_tenant() -> None:
         ).status_code
         == 201
     )
-    claim = client.post("/api/fleet/routes", headers=headers, json={"chunk_id": claimable})
+    claim = client.post("/api/fleet/routes", headers=headers, json={"chunk_id": claimable, "environment_ids": ["e1"]})
     assert claim.status_code == 201, claim.text
     assert client.get("/api/fleet/summary", headers=headers).json() == {
         "ready": 1,
