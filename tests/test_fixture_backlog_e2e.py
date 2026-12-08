@@ -12,7 +12,8 @@ import httpx2 as httpx
 import pytest
 
 from tests.support.fixture_apply_environment import FixtureApplyEnvironment, failing_forge, provisioned_target
-from tests.test_fixture_apply_e2e import MOCK, command, get, people_document, person, report, shell
+from tests.support.fixture_runs import MOCK, command, report
+from tests.test_fixture_apply_e2e import get, people_document, person, shell
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
 

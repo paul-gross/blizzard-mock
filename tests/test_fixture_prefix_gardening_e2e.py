@@ -3,7 +3,8 @@
 import pytest
 
 from tests.support.fixture_apply_environment import FixtureApplyEnvironment
-from tests.test_fixture_apply_e2e import command, export, get, report
+from tests.support.fixture_runs import command, report
+from tests.test_fixture_apply_e2e import export, get
 from tests.test_fixture_apply_e2e import target as target
 from tests.test_fixture_gardening_apply_e2e import GARDEN, documents
 

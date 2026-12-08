@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from tests.support.fixture_apply_environment import FixtureApplyEnvironment
-from tests.test_fixture_apply_e2e import command, get, report
+from tests.support.fixture_runs import command, report
+from tests.test_fixture_apply_e2e import get
 from tests.test_fixture_apply_e2e import target as target
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]

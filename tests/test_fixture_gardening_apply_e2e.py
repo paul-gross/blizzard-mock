@@ -10,7 +10,8 @@ import httpx2 as httpx
 import pytest
 
 from tests.support.fixture_apply_environment import FixtureApplyEnvironment, persistence_failure_driver
-from tests.test_fixture_apply_e2e import MOCK, command, export, get, observed_apply, report
+from tests.support.fixture_runs import MOCK, command, observed_apply, report
+from tests.test_fixture_apply_e2e import export, get
 from tests.test_fixture_apply_e2e import target as target
 
 pytestmark = [pytest.mark.e2e, pytest.mark.needs_blizzard]
