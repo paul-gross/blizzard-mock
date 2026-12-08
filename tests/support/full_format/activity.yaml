@@ -1,0 +1,85 @@
+fixture: 1
+kind: activity
+name: full
+
+defaults: {graph: review-gated, project: default, urgency: standard}
+chunks:
+  - {key: nr, work: [backlog], status: not_ready}
+  - {key: rd, work: [queued], status: ready, urgency: urgent, after: [rn]}
+  - key: rn
+    work: [working]
+    status: running
+    node: build
+    runner: hosted
+    usage:
+      - {kind: spawn, node: build, model: claude-sonnet-5-5, input_tokens: 90000, output_tokens: 6000,
+         cache_read_tokens: 1200, cache_create_tokens: 300, cost_usd: null, estimated_cost_usd: 0.42}
+  - key: gen
+    work: [generated]
+    project: ledger
+    graph: review-gated
+    repositories: [ledger]
+    status: running
+    node: build
+    runner: hosted
+    usage: {generate: {every: 1h, for: 6h, models: [claude-sonnet-5-5], cost_per_call: [0.02, 0.4]}}
+  - key: ship
+    work: [shipping]
+    status: delivering
+    node: deliver
+    runner: hosted
+    history:
+      - {node: build, at: -5h, choice: built, reason: Tests pass.}
+      - {node: signoff, at: -4h, choice: approve}
+      - {node: deliver, at: -3h, choice: conflict}
+      - {node: build, at: -2h30m}
+      - {node: signoff, at: -2h}
+    bounces: [{cause: conflict, at: -2h40m}]
+    pull_requests:
+      - repo: toy-api
+        branch: full/ship
+        state: open
+        checks: pending
+        title: Ship the change
+        body: {generate: {paragraphs: 1}}
+        commits:
+          - {message: "feat: ship", author: dana, at: -3h, files: {shipped.txt: "shipped\n"}}
+    artifacts:
+      - {name: commit, kind: git_commit, node: build, repo: toy-api, branch: full/ship}
+      - {name: notes, kind: asset, node: build, content: {generate: {paragraphs: 2}}}
+  - key: dn
+    work: [finished]
+    status: done
+    runner: hosted
+    history: [{node: build, at: -2d}, {node: signoff, at: -2d+40m}, {node: deliver, at: -2d+1h}]
+    pull_requests: [{repo: toy-api, branch: full/done, state: merged, at: -2d+1h10m, body: Merged.}]
+  - {key: pa, work: [held], status: paused, node: build, paused: {at: -1d, by: lee}}
+  - key: wq
+    work: [asked]
+    status: waiting_on_human
+    node: build
+    runner: self
+    questions:
+      - {text: 'Which way?', options: [left, right], at: -20m, answer: {text: Left., by: lee, at: -10m}}
+      - {text: 'And the second?', at: -5m}
+    transcript:
+      generate: {turns: 4, tool_use: 0.5}
+      then: [{role: user, text: Either is fine.}, {role: assistant, text: Waiting on the answer.}]
+  - key: wd
+    work: [gated]
+    status: waiting_on_human
+    node: build
+    runner: hosted
+    decision: {imposed_by: hosted}
+  - key: nh
+    work: [stuck]
+    status: needs_human
+    node: build
+    runner: self
+    escalation: {cause: retries-exhausted, at: -1h, detail: Three attempts failed.}
+    takeover: {by: dana, at: -50m}
+    transcript: {generate: {turns: 2}, finalized: true}
+  - {key: st, work: [abandoned], status: stopped, stopped: {at: -4d, by: dana}}
+events:
+  - {key: lost, kind: worker-lost, at: -1h, chunk: nh, runner: self, message: Worker exited without a verdict.}
+generate: {count: 6, over: 1d, severities: {info: 0.6, warning: 0.3, critical: 0.1}}

@@ -1,0 +1,24 @@
+# The billing-service issues, on the forge repository codebase-billing.yaml creates: apply it after that file.
+fixture: 1
+kind: backlog
+name: storefront-billing
+
+labels:
+  - {repo: billing-service, names: [bug, data]}
+
+issues:
+  - key: refund-double-count
+    repo: billing-service
+    title: Nightly export double-counts partial refunds
+    labels: [bug, data]
+    author: sam
+    body: |
+      An order refunded in two parts appears twice in the ledger export, once per refund, each with the full order
+      total. Finance caught it in the October close.
+
+  - key: invoice-pdf-auth
+    repo: billing-service
+    title: Invoice PDFs are served without checking the account
+    labels: [bug]
+    author: dana
+    body: "`GET /invoices/{id}.pdf` returns any invoice to any signed-in user."

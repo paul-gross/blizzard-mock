@@ -1,0 +1,30 @@
+fixture: 1
+kind: gardening
+name: full
+
+scopes:
+  - {slug: whole-repo, description: Every file in the project's repositories., project: default}
+routines:
+  - {slug: dependency-hygiene, name: Dependency hygiene, graph_name: garden-routine,
+     default_scope_slug: whole-repo, default_model: [claude-sonnet-5-5], default_effort: medium,
+     default_harnesses: [claude_code], default_urgency: someday, scopes: [whole-repo], project: default}
+cadences:
+  - slug: weekly
+    name: Weekly hygiene
+    schedule: {cron: "0 6 * * MON", zone: America/Chicago}
+    chores:
+      - {key: deps, routine: dependency-hygiene, scopes: all, mode: delta, note: Patch releases only.,
+         promote: true, urgency: someday}
+    project: default
+  - slug: spaced
+    name: Spaced hygiene
+    spacing: 3d
+    anchor: finished
+    chores:
+      - {key: again, routine: dependency-hygiene, scopes: [whole-repo], mode: full}
+    project: default
+proposals:
+  - {key: bump, routine: dependency-hygiene, class: dependency-update, at: -9d, title: Bump fastapi,
+     body: {generate: {paragraphs: 1}}, closure: {kind: accepted, item_outcome: minted, by: lee, at: -8d}}
+  - {key: pin, routine: dependency-hygiene, class: dependency-update, at: -2d, title: Pin Node 22,
+     body: The current line ends in April.}

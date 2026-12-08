@@ -6,7 +6,6 @@ name: storefront
 labels:
   - {repo: toy-api, names: [bug, feature, chore, security, performance]}
   - {repo: toy-web, names: [bug, feature, a11y, design, performance]}
-  - {repo: billing-service, names: [bug, data]}
 
 issues:
   - key: checkout-500
@@ -64,15 +63,6 @@ issues:
     labels: [chore]
     author: dana
     body: Bump the runtime, the CI image, and the lockfile. `asyncpg` needs 0.30 or later.
-
-  - key: refund-double-count
-    repo: billing-service
-    title: Nightly export double-counts partial refunds
-    labels: [bug, data]
-    author: sam
-    body: |
-      An order refunded in two parts appears twice in the ledger export, once per refund, each with the full order
-      total. Finance caught it in the October close.
 
   - key: dark-mode
     repo: toy-web
@@ -161,13 +151,6 @@ issues:
     labels: [bug]
     author: sam
     body: The size chart for children's shoes renders `undefined` in the German locale.
-
-  - key: invoice-pdf-auth
-    repo: billing-service
-    title: Invoice PDFs are served without checking the account
-    labels: [bug]
-    author: dana
-    body: "`GET /invoices/{id}.pdf` returns any invoice to any signed-in user."
 
   - key: order-confirmation
     repo: toy-api

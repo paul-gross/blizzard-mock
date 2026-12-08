@@ -1,0 +1,48 @@
+fixture: 1
+kind: runners
+name: full
+
+hosts:
+  - key: rack
+    name: rack
+    presence: online
+    workspaces: [{workspace_id: rack-ws, env_capacity: 4}]
+    subscriptions: [{slug: team-max, name: Team Max, provider: anthropic}]
+    usage_samples:
+      - {subscription: team-max, at: -10m, fingerprint: f-rack,
+         windows: [{window: weekly-opus, utilization_pct: 42.0, resets_at: +3d, window_seconds: 604800}]}
+  - key: attic
+    name: attic
+    presence: offline
+    last_seen: -2d
+    subscriptions: [{slug: codex-pro, name: Codex Pro, provider: openai}]
+    usage_misses: [{subscription: codex-pro, at: -3d, reason: credential_lapsed}]
+
+runners:
+  - key: hosted
+    name: hosted
+    presence: online
+    capabilities:
+      - {harness_id: claude_code, version: 2.4.1, default: true, available: true,
+         supported_models: [claude-sonnet-5-5]}
+    gates: [build]
+    version: 0.9.0
+    host: rack
+    subscription: team-max
+    bindings: [{project: default, workspace: rack-ws}, {project: ledger, workspace: rack-ws}]
+    agents: 2
+  - key: loose
+    name: loose
+    presence: offline
+    last_seen: -8h
+    version: 0.1.0
+    version_refused: too-old
+    declining: [{lever: utilization, subscription: team-max, detail: 96% of the window, until: +40m}]
+    fleet_paused: {at: -3h, by: dana}
+    local_paused: {at: -2h, by: lee, reason: Spend ceiling}
+    retired: {at: -1h, by: dana}
+    subscriptions: [{slug: team-max, name: Team Max, provider: anthropic}]
+    projects: [default]
+    usage_samples:
+      - {subscription: team-max, at: -9h, windows: [{window: 5h, utilization_pct: 96.0, resets_at: +1h}]}
+    usage_misses: [{subscription: team-max, at: -10h, reason: endpoint_unreachable}]

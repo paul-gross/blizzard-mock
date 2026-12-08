@@ -1,0 +1,37 @@
+fixture: 1
+kind: graphs
+name: full
+
+packaged: [bas-dwf, garden-routine]
+
+graphs:
+  - definition:
+      name: review-gated
+      entry: build
+      nodes:
+        build:
+          executor: runner
+          prompt: Implement the work item. Run the tests before you finish.
+          produces: [{name: commit, kind: git_commit}]
+          retries: {max: 2, exhausted: escalate}
+          judgement:
+            prompt: Is the change complete and tested?
+            choices:
+              built: {description: Built and tested., to: signoff}
+              blocked: {description: Cannot proceed without help., to: escalate}
+        signoff:
+          executor: runner
+          judgement:
+            by: human
+            choices:
+              approve: {description: Ship it., to: deliver}
+              rework: {description: Send it back., to: build}
+        deliver:
+          executor: hub
+          action: land
+          judgement:
+            choices:
+              landed: {description: Landed., to: done}
+              conflict: {description: Conflicts with main., to: build}
+              failure: {description: Landing failed., to: build}
+              inherited-failure: {description: Main was already red., to: build}

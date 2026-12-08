@@ -1,0 +1,16 @@
+fixture: 1
+kind: codebase
+name: ledger
+
+repo: {owner: blizzard, name: ledger, default_branch: main}
+history:
+  - message: "chore: scaffold the ledger"
+    author: dana
+    at: -30d
+    files:
+      README.md: "# ledger\n"
+  - message: "feat: export totals"
+    author: lee
+    at: -10d
+    files:
+      export.py: "TOTAL = 0\n"

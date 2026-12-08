@@ -1,0 +1,35 @@
+fixture: 1
+kind: backlog
+name: full
+
+labels:
+  - {repo: toy-api, names: [bug, chore]}
+  - {repo: ledger, names: [data]}
+issues:
+  - key: threaded
+    repo: toy-api
+    title: Checkout fails for a discontinued SKU
+    body: {generate: {paragraphs: 2}}
+    labels: [bug]
+    author: dana
+    at: -4d
+    comments:
+      - {author: lee, at: -3d, body: Reproduced on staging.}
+      - {author: dana, at: -2d, body: {generate: {paragraphs: 1}}}
+  - {key: generated, repo: ledger, title: Export double-counts refunds, body: Each refund repeats the total.,
+     labels: [data], author: lee, comments: {generate: {comments: 3, authors: [dana, lee]}}}
+  - {key: finished, repo: toy-api, title: Remove the v1 route, body: No traffic in 60 days., labels: [chore],
+     author: lee, state: closed, state_reason: completed}
+  - {key: abandoned, repo: toy-api, title: Spike GraphQL, body: Two days at most., author: lee, state: closed,
+     state_reason: not_planned}
+  - {key: queued, repo: toy-api, title: Work item queued, body: The queued case., author: dana}
+  - {key: working, repo: toy-api, title: Work item working, body: The working case., author: dana}
+  - {key: shipping, repo: toy-api, title: Work item shipping, body: The shipping case., author: dana}
+  - {key: held, repo: toy-api, title: Work item held, body: The held case., author: dana}
+  - {key: asked, repo: toy-api, title: Work item asked, body: The asked case., author: dana}
+  - {key: gated, repo: toy-api, title: Work item gated, body: The gated case., author: dana}
+  - {key: stuck, repo: toy-api, title: Work item stuck, body: The stuck case., author: dana}
+  - {key: backlog, repo: toy-api, title: Work item backlog, body: The backlog case., author: dana}
+hub_items:
+  - {key: rotate, source: hub, project: default, title: Rotate the staging password, body: It leaked into a ticket.,
+     stated_priority: high, urgency: urgent}

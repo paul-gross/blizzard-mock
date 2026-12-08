@@ -161,11 +161,8 @@ def _restore_presence(original: object, rewritten: object) -> None:
 def validate_application(
     documents: Sequence[Document], handlers: Mapping[str, KindHandler], prefix: str = ""
 ) -> dict[str, list[Document]]:
-    """Refuse an unsupported kind or an invalid document without reading anything; the prefixed documents by kind."""
+    """Refuse an invalid document without reading anything; the prefixed documents by kind."""
     ordered = sorted(documents, key=lambda document: KIND_ORDER.index(document.fixture.kind))
-    for document in ordered:
-        if document.fixture.kind not in handlers:
-            raise ApplicationRefusal(f"{document.location(('kind',))}: kind {document.fixture.kind} is not yet applied")
     rewritten = prefix_fixtures([document.fixture for document in ordered], prefix)
     for document, fixture in zip(ordered, rewritten, strict=True):
         _restore_presence(document.fixture, fixture)
