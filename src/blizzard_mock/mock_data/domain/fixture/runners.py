@@ -340,7 +340,9 @@ class _Index:
     def host_view(self, row: Row) -> dict[str, object]:
         return {
             **self.held_view(row, str(row["host_id"])),
-            "workspaces": _json_list(row["workspaces"]),
+            "workspaces": [
+                {"claim_limit": 1, **item} for item in cast(list[dict[str, object]], _json_list(row["workspaces"]))
+            ],
             "subscriptions": _json_list(row["subscriptions"]),
         }
 

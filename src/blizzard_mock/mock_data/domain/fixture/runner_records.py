@@ -116,9 +116,7 @@ def compose_host(host: Host, identity: str, token_hash: str | None, anchor: date
             "last_seen_at": seen,
             "redirect_uris": json.dumps([]) if registered else None,
             "urls": json.dumps([]) if registered else None,
-            "workspaces": json.dumps(
-                [{"workspace_id": item.workspace_id, "env_capacity": item.env_capacity} for item in host.workspaces]
-            ),
+            "workspaces": json.dumps([item.model_dump(mode="json") for item in host.workspaces]),
             "subscriptions": compose_declared_roster(
                 [(item.slug, item.name, item.provider) for item in host.subscriptions]
             ),

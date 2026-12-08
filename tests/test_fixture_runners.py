@@ -1,5 +1,6 @@
 """Runners planning against read-only snapshots: step-3 refusals at their line, creation, and reconciliation."""
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -163,6 +164,25 @@ def test_a_held_identical_record_plans_nothing() -> None:
     result = plan(WORLD, held(WORLD))
     assert {item.action for item in result.intentions} == {"unchanged"}
     assert result.differences == ()
+
+
+def test_legacy_workspace_defaults_to_one_but_changed_claim_limit_is_unreconciled() -> None:
+    state = held(WORLD)
+    legacy = replace(
+        state,
+        hosts=[{**row, "workspaces": json.dumps([{"workspace_id": "ws", "env_capacity": 2}])} for row in state.hosts],
+    )
+    assert plan(WORLD, legacy).differences == ()
+    changed = WORLD.replace("env_capacity: 2", "env_capacity: 2, claim_limit: 0")
+    differences = plan(changed, legacy).differences
+    assert [(d.kind, d.field, d.env, d.fixture) for d in differences] == [
+        (
+            "host",
+            "workspaces",
+            [{"workspace_id": "ws", "env_capacity": 2, "claim_limit": 1}],
+            [{"workspace_id": "ws", "env_capacity": 2, "claim_limit": 0}],
+        )
+    ]
 
 
 def test_a_pending_held_record_is_adopted_so_the_batch_marks_it_done() -> None:
