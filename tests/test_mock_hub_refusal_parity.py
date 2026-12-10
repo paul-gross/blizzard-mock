@@ -751,7 +751,7 @@ def test_host_retirement_refusal_and_retry_of_interrupted_retirement() -> None:
     detail = (
         f"runner {runner['runner_id']} holds 1 chunk(s): {chunk} (environments: e1) — retire with --force to release"
     )
-    modern = client.post(path, headers=host_headers, json={"by": "first"})
+    modern = client.post(path, headers=host_headers, json={})
     assert modern.status_code == 409
     assert modern.headers["content-type"] == "application/problem+json"
     assert modern.json() == {
@@ -762,20 +762,20 @@ def test_host_retirement_refusal_and_retry_of_interrupted_retirement() -> None:
         "status": 409,
     }
     client.post("/_levers/legacy_host_runner_refusals", json={"remaining": 1})
-    legacy = client.post(path, headers=host_headers, json={"by": "first"})
+    legacy = client.post(path, headers=host_headers, json={})
     assert legacy.status_code == 409
     assert legacy.headers["content-type"] == "application/json"
     assert legacy.json() == {"detail": detail}
-    assert client.post(path, headers=host_headers, json={"by": "first"}).json() == modern.json()
+    assert client.post(path, headers=host_headers, json={}).json() == modern.json()
     assert client.get(f"/api/fleet/chunks/{chunk}", headers=headers).json()["route"]["runner_id"] == runner["runner_id"]
 
     # A retirement committed before its route-release pass is retried without force.
     client.post(f"/_seed/runners/{runner['runner_id']}/retire", json={"by": "first"})
-    retried = client.post(path, headers=host_headers, json={"by": "second"})
+    retried = client.post(path, headers=host_headers, json={})
     assert retried.status_code == 200
     assert retried.json()["released_chunk_ids"] == [chunk]
     assert retried.json()["runner"]["retired_by"] == "first"
-    assert client.post(path, headers=host_headers, json={"by": "third"}).json()["released_chunk_ids"] == []
+    assert client.post(path, headers=host_headers, json={}).json()["released_chunk_ids"] == []
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -806,7 +806,7 @@ def test_host_retirement_lifecycle_refusals(interrupted: bool, legacy: bool) -> 
     )
     if legacy:
         client.post("/_levers/legacy_host_runner_refusals", json={"remaining": 1})
-    response = client.post(path, headers=headers, json={"by": "first", "force": True})
+    response = client.post(path, headers=headers, json={"force": True})
     detail = f"runner {runner['runner_id']} changed after it was read — run it again"
     assert response.status_code == 409
     if legacy:
@@ -824,7 +824,7 @@ def test_host_retirement_lifecycle_refusals(interrupted: bool, legacy: bool) -> 
             "status": 409,
         }
     assert client.get("/api/fleet/identity", headers=runner_headers).status_code == (401 if interrupted else 200)
-    retry = client.post(path, headers=headers, json={"by": "second", "force": True})
+    retry = client.post(path, headers=headers, json={"force": True})
     assert retry.status_code == 200
     assert retry.json()["released_chunk_ids"] == [chunk]
-    assert retry.json()["runner"]["retired_by"] == ("first" if interrupted else "second")
+    assert retry.json()["runner"]["retired_by"] == "operator"

@@ -1256,7 +1256,7 @@ def retire_host_runner(
     """Retire a runner under the calling host, refusing held routes unless forced."""
     try:
         runner, released = service.retire_host_runner(
-            host_id=host_id, runner_id=runner_id, by=body.by, force=body.force
+            host_id=host_id, runner_id=runner_id, by="operator", force=body.force
         )
     except UnknownRunner as exc:
         return _host_runner_refusal(service, request, 404, "runner-not-found", "Runner not found", str(exc))
