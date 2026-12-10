@@ -1893,7 +1893,6 @@ class MockHubService:
                 RunnerBindingView(
                     project=b.project,
                     workspace_id=b.workspace_id,
-                    agents=row.agents or 0,
                     workspace_unreported=host is not None and self._workspace_unreported(host, b),
                 )
                 for b in row.bindings

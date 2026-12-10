@@ -337,19 +337,16 @@ class ServedProjectView(BaseModel):
 
 class RunnerBindingView(BaseModel):
     """A runner's binding as the hub holds it — mirrors ``blizzard.wire.runner.RunnerBindingView``.
-    ``workspace_unreported`` is derived on read from the host's latest report. ``agents`` is deprecated, removed in
-    0.6: it repeats the runner's shared count, ``0`` where the runner sent none."""
+    ``workspace_unreported`` is derived on read from the host's latest report."""
 
     project: str
     workspace_id: str
-    agents: int = Field(deprecated=True)
     workspace_unreported: bool = False
 
 
 class RunnerDecliningView(BaseModel):
     """One throttle a runner reported as saying no — mirrors ``blizzard.wire.runner.RunnerDecliningView``."""
 
-    lever: str
     lever_kind: str
     detail: str
     subscription: str | None = None

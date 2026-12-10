@@ -717,14 +717,14 @@ def test_registration_stores_declining_and_the_runner_view_serves_it_superseded_
 
     first: _RunnerView = client.get("/api/fleet/runners/r-declining").json()
     view = first["declining"]
-    assert [(d["lever"], d["subscription"], d["until"]) for d in view] == [
+    assert [(d["lever_kind"], d["subscription"], d["until"]) for d in view] == [
         ("floor", "anthropic", "2026-10-22T14:00:00+00:00"),
         ("pace", None, None),
     ]
 
     assert client.post("/api/fleet/runners", json={**body, "declining": [pace]}).status_code == 201
     second: _RunnerView = client.get("/api/fleet/runners/r-declining").json()
-    assert [d["lever"] for d in second["declining"]] == ["pace"]
+    assert all("lever" not in d for d in view + second["declining"])
     assert [d["lever_kind"] for d in second["declining"]] == ["pace"]
 
     assert client.post("/api/fleet/runners", json=body).status_code == 201

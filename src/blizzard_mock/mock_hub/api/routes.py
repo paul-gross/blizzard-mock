@@ -965,7 +965,6 @@ def register_runner(
             agents=body.agents,
             declining=tuple(
                 RunnerDecliningView(
-                    lever=d.lever,
                     lever_kind=d.lever,
                     detail=d.detail,
                     subscription=d.subscription,
