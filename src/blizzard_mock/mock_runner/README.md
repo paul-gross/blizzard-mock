@@ -73,11 +73,10 @@ Drive calls report the hub's body unchanged,
 including typed problems, unknown types, and legacy responses without a type. Their
 `headers` include only `content-type`, `www-authenticate`, and `retry-after` when
 present. Refused claims additionally expose `refusal`: `terminal`, `dependency`,
-`incompatible`, `conflict`, `paused`, or `unexpected`. Known problem types take
-precedence; only a body without `type` uses the legacy field-based fallback.
-Unknown types, mismatched HTTP statuses, and malformed denial bodies are unexpected.
+`incompatible`, `conflict`, `paused`, or `unexpected`. Known problem types are required;
+legacy bodies, unknown types, mismatched HTTP statuses, and malformed denial bodies are unexpected.
 Registration, peeks, chunk and question reads, and runner pause/resume also expose
-`refusal` on HTTP errors: `identity`, `version`, or `unexpected`. The same type-first
+`refusal` on HTTP errors: `identity`, `version`, or `unexpected`. The same type-only
 rule applies; success clears the previous observation. The tokenless matched-peek
 control drives an actual identity refusal rather than synthesizing a hub response.
 

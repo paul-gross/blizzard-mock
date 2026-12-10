@@ -23,7 +23,7 @@ def test_nonclaim_type_first_and_legacy(
 ) -> None:
     if typed:
         body = {**body, "type": f"urn:blizzard:problem:{kind}"}
-    assert classify_nonclaim_refusal(status, body) == expected
+    assert classify_nonclaim_refusal(status, body) == (expected if typed else "unexpected")
     assert classify_nonclaim_refusal(status, {**body, "type": "urn:blizzard:problem:future"}) == "unexpected"
     assert classify_nonclaim_refusal(status, {**body, "type": None}) == "unexpected"
     assert classify_nonclaim_refusal(500, body) == "unexpected"
@@ -80,6 +80,6 @@ def test_drive_reports_identity_and_clears_it_after_success(typed: bool) -> None
         )
         result = service.claim_next([])
         assert result["claimed"] is False
-        assert result["refusal"] == "identity"
+        assert result["refusal"] == ("identity" if typed else "unexpected")
         assert result["headers"]["www-authenticate"] == "Bearer"
         assert "refusal" not in service.peek()

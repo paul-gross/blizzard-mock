@@ -556,6 +556,38 @@ def _hub_schemas() -> dict[str, Any]:
     return json.loads(_sibling(_HUB_SPEC))["components"]["schemas"]
 
 
+@pytest.mark.needs_blizzard
+@pytest.mark.parametrize(
+    ("kind", "schema", "status"),
+    [
+        ("claim-terminal", "RouteClaimTerminalProblem", 409),
+        ("claim-not-ready", "RouteClaimNotReadyProblem", 409),
+        ("claim-dependency", "RouteClaimDependencyProblem", 409),
+        ("claim-incompatible", "RouteClaimIncompatibleProblem", 409),
+        ("claim-conflict", "RouteClaimConflictProblem", 409),
+        ("claim-paused", "RouteClaimPausedProblem", 403),
+        ("claim-runner-retired", "ClaimRunnerRetiredProblem", 403),
+        ("claim-runner-unregistered", "ClaimRunnerUnregisteredProblem", 403),
+        ("claim-runner-version-refused", "ClaimRunnerVersionRefusedProblem", 403),
+    ],
+)
+def test_claim_problem_fields_match_hub_schema(kind: str, schema: str, status: int) -> None:
+    from blizzard_mock.mock_hub.api.routes import _claim_refusal  # pyright: ignore[reportPrivateUsage]  # parity seam
+    from blizzard_mock.mock_hub.app import create_app
+
+    response = _claim_refusal(
+        create_app().state.service,
+        "chunk",
+        status,
+        kind,
+        "Denied",
+        {"detail": "denied", "status": "done", "reason": "capability", "chunk_id": "chunk"},
+    )
+    body = json.loads(bytes(response.body))
+    assert set(body) == set(_hub_schemas()[schema]["properties"])
+    assert body["status"] == status
+
+
 @needs_blizzard
 def test_environment_demand_bounds_match_hub_patch_schema() -> None:
     real = _hub_schemas()["ChunkPatchRequest"]["properties"]["environments_wanted"]

@@ -375,7 +375,8 @@ def test_second_claim_conflicts(client: TestClient) -> None:
     conflict = _claim(client, {"chunk_id": chunk_id, "runner_id": "r2"})
     assert conflict.status_code == 409
     body: dict[str, object] = conflict.json()
-    assert body["held_by_runner_id"] == "r1"
+    assert body["type"] == "urn:blizzard:problem:claim-conflict"
+    assert "held_by_runner_id" not in body
 
 
 def test_chunk_statuses_batches_reads_deduping_and_omitting_unknown_ids(client: TestClient) -> None:
@@ -1275,8 +1276,7 @@ def test_claim_denied_when_stored_capabilities_no_longer_satisfy_the_chunk(clien
 
     assert denied.status_code == 409, denied.text
     body: dict[str, object] = denied.json()
-    assert body["chunk_id"] == chunk_id
-    assert body["incompatible_runner_id"] == "r1"
+    assert body["type"] == "urn:blizzard:problem:claim-incompatible"
     assert "held_by_runner_id" not in body
     assert "prerequisite_chunk_id" not in body
     detail: dict[str, object] = client.get(f"/api/fleet/chunks/{chunk_id}").json()
@@ -1304,7 +1304,7 @@ def test_claim_with_no_registered_capabilities_is_refused(client: TestClient) ->
 
     assert denied.status_code == 409, denied.text
     body: dict[str, object] = denied.json()
-    assert body["incompatible_runner_id"] == "r1"
+    assert body["type"] == "urn:blizzard:problem:claim-incompatible"
 
 
 def test_claim_denied_once_capabilities_regress_between_registration_and_claim(client: TestClient) -> None:
@@ -1318,7 +1318,7 @@ def test_claim_denied_once_capabilities_regress_between_registration_and_claim(c
 
     assert denied.status_code == 409, denied.text
     body: dict[str, object] = denied.json()
-    assert body["incompatible_runner_id"] == "r1"
+    assert body["type"] == "urn:blizzard:problem:claim-incompatible"
 
 
 # --- levers -----------------------------------------------------------------
@@ -1618,9 +1618,7 @@ def test_lever_chunk_unknown_404s_mid_lease_then_self_expires(client: TestClient
 
 
 def test_lever_dependency_unmet_denies_the_claim_naming_the_prerequisite(client: TestClient) -> None:
-    """A claim on a chunk the lever names as depending on an unmet
-    prerequisite is refused with a 409 shape distinct from ``ClaimConflict`` — no
-    ``held_by_runner_id``, a ``prerequisite_chunk_id`` instead."""
+    """An unmet prerequisite denies the claim without exposing its identity."""
     chunk_id = _seed(client)
     client.post(
         "/_levers/dependency_unmet",
@@ -1631,8 +1629,8 @@ def test_lever_dependency_unmet_denies_the_claim_naming_the_prerequisite(client:
 
     assert denied.status_code == 409, denied.text
     body: dict[str, object] = denied.json()
-    assert body["chunk_id"] == chunk_id
-    assert body["prerequisite_chunk_id"] == "ch_prereq"
+    assert body["type"] == "urn:blizzard:problem:claim-dependency"
+    assert "prerequisite_chunk_id" not in body
     assert "held_by_runner_id" not in body
     detail: dict[str, object] = client.get(f"/api/fleet/chunks/{chunk_id}").json()
     assert detail["route"] is None
@@ -2824,7 +2822,8 @@ def test_retired_current_token_fleet_gate_and_claim(legacy: bool) -> None:
         assert client.post("/_levers/legacy_claim_refusals", json={"remaining": 1}).status_code == 200
     claim = client.post("/api/fleet/routes", headers=headers, json={"chunk_id": chunk})
     assert claim.status_code == 403
-    assert claim.json()["runner_id"] == runner_id
+    if legacy:
+        assert claim.json()["runner_id"] == runner_id
     if not legacy:
         assert claim.json()["type"] == "urn:blizzard:problem:claim-runner-retired"
     else:
@@ -4744,8 +4743,6 @@ def test_a_claim_from_an_unregistered_runner_answers_403_and_leaves_the_chunk_un
         "title": "Claim denied: unregistered runner",
         "instance": "/api/fleet/routes",
         "status": 403,
-        "chunk_id": chunk_id,
-        "runner_id": "ghost",
         "detail": "runner ghost is not registered at the hub",
     }
     queue: _Queue = client.get("/api/fleet/queue/peek").json()
@@ -4766,8 +4763,6 @@ def test_a_claim_from_a_runner_paused_at_the_hub_answers_403(client: TestClient)
         "title": "Claim denied: paused runner",
         "instance": "/api/fleet/routes",
         "status": 403,
-        "chunk_id": chunk_id,
-        "runner_id": "r1",
         "detail": "runner is paused at the hub",
     }
 
@@ -4809,11 +4804,10 @@ def test_claim_runner_refusal_levers(client: TestClient, kind: str, detail: str,
     response = _claim(client, {"chunk_id": chunk_id, "runner_id": "r1"})
     assert response.status_code == 403
     payload = response.json()
-    assert {k: payload[k] for k in ("chunk_id", "runner_id", "detail")} == {
-        "chunk_id": chunk_id,
-        "runner_id": "r1",
-        "detail": detail,
-    }
+    assert payload["detail"] == detail
+    if legacy:
+        assert payload["chunk_id"] == chunk_id
+        assert payload["runner_id"] == "r1"
     assert response.headers["content-type"] == ("application/json" if legacy else "application/problem+json")
     if legacy:
         assert set(payload) == {"chunk_id", "runner_id", "detail"}
@@ -4864,8 +4858,8 @@ def test_a_claim_on_a_stopped_chunk_answers_409_terminal(client: TestClient) -> 
         "type": "urn:blizzard:problem:claim-terminal",
         "title": "Claim denied: terminal chunk",
         "instance": "/api/fleet/routes",
-        "chunk_id": chunk_id,
-        "status": "stopped",
+        "chunk_status": "stopped",
+        "status": 409,
         "detail": "chunk is terminal",
     }
 
@@ -4883,8 +4877,8 @@ def test_a_claim_on_a_done_chunk_still_carrying_its_route_answers_terminal_befor
         "type": "urn:blizzard:problem:claim-terminal",
         "title": "Claim denied: terminal chunk",
         "instance": "/api/fleet/routes",
-        "chunk_id": chunk_id,
-        "status": "done",
+        "chunk_status": "done",
+        "status": 409,
         "detail": "chunk is terminal",
     }
 
@@ -4901,8 +4895,8 @@ def test_a_claim_on_a_chunk_not_ready_answers_409_with_its_status(client: TestCl
         "type": "urn:blizzard:problem:claim-not-ready",
         "title": "Claim denied: chunk not ready",
         "instance": "/api/fleet/routes",
-        "chunk_id": chunk_id,
-        "status": status,
+        "chunk_status": status,
+        "status": 409,
         "detail": f"chunk {chunk_id} is {status}, not ready to claim",
     }
     queue: _Queue = client.get("/api/fleet/queue/peek").json()

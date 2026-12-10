@@ -298,10 +298,11 @@ def test_a_claim_on_an_unserved_project_is_refused_with_the_project_reason(clien
 
     assert denied.status_code == 409, denied.text
     body = denied.json()
-    assert body["chunk_id"] == chunk_id
-    assert body["incompatible_runner_id"] == "r1"
+    assert body["type"] == "urn:blizzard:problem:claim-incompatible"
+    assert "chunk_id" not in body
+    assert "incompatible_runner_id" not in body
     assert body["reason"] == "project"
-    assert "web" in body["detail"]
+    assert body["detail"] == "runner does not serve the chunk's project web"
     assert client.get(f"/api/fleet/chunks/{chunk_id}").json()["route"] is None
 
 
