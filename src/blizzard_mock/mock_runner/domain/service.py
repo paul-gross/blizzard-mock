@@ -21,7 +21,7 @@ from blizzard_mock.mock_runner.domain.models import Held
 #: What a driver that supplies no snapshot reports — one default binding, since an empty snapshot works nothing.
 #: The version the driver reports at registration: a hub whose window floor is at or above the handshake line refuses
 #: a runner reporting none.
-REPORTED_VERSION = "0.4.0"
+REPORTED_VERSION = "0.5.0"
 DEFAULT_CAPABILITIES: list[dict[str, Any]] = [{"harness_id": "claude_code", "default": True}]
 #: The runner-fact kind that advances the hub's fence (``blizzard.foundation.fact_kinds.LEASE_MINTED``).
 LEASE_MINTED = "lease.minted"
