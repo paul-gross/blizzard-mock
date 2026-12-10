@@ -216,14 +216,14 @@ def test_the_declared_agents_are_stored_and_read_back_and_a_bare_registration_cl
     world = _World(client)
 
     answer = world.register(bindings=[{"project": "web", "workspace_id": "ws-a", "agents": 99}], agents=3)
-    assert answer["bindings"][0]["agents"] == 3
+    assert "agents" not in answer["bindings"][0]
     own = client.get(f"/api/fleet/runners/{world.runner_id}", headers=_bearer(world.token)).json()
     assert own["agents"] == 3
 
     world.register(bindings=_bindings(("web", "ws-a")))
     own = client.get(f"/api/fleet/runners/{world.runner_id}", headers=_bearer(world.token)).json()
     assert own["agents"] is None
-    assert own["bindings"][0]["agents"] == 0
+    assert "agents" not in own["bindings"][0]
 
 
 def test_a_non_positive_agents_is_refused(client: FleetClient) -> None:
