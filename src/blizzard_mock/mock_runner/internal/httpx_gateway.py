@@ -17,7 +17,7 @@ from blizzard_mock.mock_runner.internal.nonclaim_refusal import classify_nonclai
 #: Every mock-runner->hub call mounts under the fleet partition,
 #: mirroring the real hub's own router split.
 # The release this stand-in claims to be, inside any hub window that has dropped line 0.2.
-_REPORTED_VERSION = "0.4.0"
+_REPORTED_VERSION = "0.5.0"
 _API = "/api/fleet"
 
 

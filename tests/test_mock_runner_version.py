@@ -9,7 +9,7 @@ from blizzard_mock.mock_runner.config import MockRunnerConfig
 from blizzard_mock.mock_runner.internal.httpx_gateway import HttpxHubGateway
 
 
-@pytest.mark.parametrize("version", [None, "0.5.0"])
+@pytest.mark.parametrize("version", [None, "0.6.0"])
 def test_registration_reports_the_configured_version_over_the_default(version: str | None) -> None:
     bodies: list[dict[str, object]] = []
 
@@ -20,7 +20,7 @@ def test_registration_reports_the_configured_version_over_the_default(version: s
     with httpx.Client(base_url="http://hub.test", transport=httpx.MockTransport(answer)) as client:
         gateway = HttpxHubGateway(client, token="synthetic", runner_version=version)
         assert gateway.register(name="test", workspace_id="test")[0] == 201
-    assert bodies[0].get("version") == (version or "0.4.0")
+    assert bodies[0].get("version") == (version or "0.5.0")
 
 
 def test_reported_version_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
