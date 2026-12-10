@@ -151,7 +151,12 @@ class MockRunnerService:
         targets = self._peeked_targets.get(chunk_id)
         if targets is not None:
             claim_body["repository_targets"] = [
-                {"repository_id": t["repository_id"], "base_branch": t["base_branch"]} for t in targets
+                {
+                    "repository_id": t["repository_id"],
+                    "base_branch": t["base_branch"],
+                    "history": t.get("history", "any"),
+                }
+                for t in targets
             ]
         status, body = self._gw.claim(claim_body)
         if status != 201:
