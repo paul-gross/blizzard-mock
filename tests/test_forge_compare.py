@@ -55,11 +55,13 @@ def shas(tmp_path: Path) -> dict[str, str]:
     t2 = _commit(work, "merged topic")
     _git(work, "merge", "--no-ff", "-m", "merge main", "main")
     mm = _git(work, "rev-parse", "HEAD")
+    (work / "later.txt").write_text("later\n")
+    t3 = _commit(work, "after merge")
 
     bare = tmp_path / "repos" / "octocat" / "hello.git"
     bare.parent.mkdir(parents=True)
     subprocess.run(["git", "clone", "--bare", str(work), str(bare)], check=True, capture_output=True)
-    return {"c0": c0, "t1": t1, "m1": m1, "t2": t2, "mm": mm, "repos": str(tmp_path / "repos")}
+    return {"c0": c0, "t1": t1, "m1": m1, "t2": t2, "mm": mm, "t3": t3, "repos": str(tmp_path / "repos")}
 
 
 @pytest.fixture
@@ -124,19 +126,20 @@ def test_file_sha_is_the_blob_at_head(backend: GitBackend, shas: dict[str, str])
 
 def test_merge_commit_range_includes_base_side_commits_with_parents(backend: GitBackend, shas: dict[str, str]) -> None:
     result = backend.compare(REPO, "root", "feature/merged")
-    assert (result.status, result.ahead_by, result.behind_by) == ("ahead", 3, 0)
+    assert (result.status, result.ahead_by, result.behind_by) == ("ahead", 4, 0)
     by_sha = {c.sha: c.parents for c in result.commits}
-    assert set(by_sha) == {shas["t2"], shas["m1"], shas["mm"]}
+    assert set(by_sha) == {shas["t2"], shas["m1"], shas["mm"], shas["t3"]}
     assert by_sha[shas["mm"]] == [shas["t2"], shas["m1"]]
     assert by_sha[shas["m1"]] == [shas["c0"]]
-    assert result.commits[-1].sha == shas["mm"]
+    assert by_sha[shas["t3"]] == [shas["mm"]]
+    assert result.commits[-1].sha == shas["t3"]
 
 
 def test_merge_commit_against_current_base(backend: GitBackend, shas: dict[str, str]) -> None:
     result = backend.compare(REPO, "main", "feature/merged")
-    assert (result.status, result.ahead_by, result.behind_by) == ("ahead", 2, 0)
-    assert [c.sha for c in result.commits] == [shas["t2"], shas["mm"]]
-    assert [f.filename for f in result.files] == ["b.txt"]
+    assert (result.status, result.ahead_by, result.behind_by) == ("ahead", 3, 0)
+    assert [c.sha for c in result.commits] == [shas["t2"], shas["mm"], shas["t3"]]
+    assert {f.filename for f in result.files} == {"b.txt", "later.txt"}
 
 
 def test_unresolvable_ref_raises(backend: GitBackend) -> None:

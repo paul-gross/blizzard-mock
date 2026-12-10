@@ -130,11 +130,43 @@ def test_rebase_update_preserves_each_commit(tmp_path: Path) -> None:
         ).json()
         head = response["data"]["updatePullRequestBranch"]["pullRequest"]["headRefOid"]
         assert bare_git(tmp_path, "rev-parse", f"{head}~2") == pull["base"]["sha"]
+        comparison = client.get(f"/repos/{REPO}/compare/main...feature").json()
+        assert (comparison["status"], comparison["ahead_by"], comparison["behind_by"]) == ("ahead", 2, 0)
+        assert [commit["sha"] for commit in comparison["commits"]] == [
+            bare_git(tmp_path, "rev-parse", f"{head}^"),
+            head,
+        ]
         for original, rewritten in ((old, head), (f"{old}^", f"{head}^")):
             before = client.get(f"/repos/{REPO}/git/commits/{bare_git(tmp_path, 'rev-parse', original)}").json()
             after = client.get(f"/repos/{REPO}/git/commits/{bare_git(tmp_path, 'rev-parse', rewritten)}").json()
             assert (before["author"], before["message"]) == (after["author"], after["message"])
         assert bare_git(tmp_path, "rev-parse", "main") == pull["base"]["sha"]
+
+
+def test_open_pull_becomes_diverged_when_base_really_advances(tmp_path: Path) -> None:
+    with forge(tmp_path) as client:
+        pull = open_pull(client, "ahead")
+        base, head = pull["base"]["sha"], pull["head"]["sha"]
+        work = tmp_path / "repos" / "work"
+        subprocess.run(["git", "-C", str(work), "checkout", "main"], check=True, capture_output=True)
+        (work / "advanced.txt").write_text("advanced\n")
+        for args in (("add", "advanced.txt"), ("commit", "-m", "advance base")):
+            subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(work), "push", str(tmp_path / "repos" / "octocat" / "hello.git"), "main"],
+            check=True,
+            capture_output=True,
+        )
+        advanced = bare_git(tmp_path, "rev-parse", "main")
+        assert bare_git(tmp_path, "rev-parse", f"{advanced}^") == base
+        current = client.get(f"/repos/{REPO}/pulls/{pull['number']}").json()
+        assert current["state"] == "open"
+        assert current["head"]["sha"] == head
+        assert current["base"]["sha"] == advanced
+        comparison = client.get(f"/repos/{REPO}/compare/main...ahead").json()
+        assert (comparison["status"], comparison["ahead_by"], comparison["behind_by"]) == ("diverged", 1, 1)
+        assert comparison["merge_base_commit"]["sha"] == base
+        assert [commit["sha"] for commit in comparison["commits"]] == [head]
 
 
 def _merge_base_into(tmp_path: Path, branch: str) -> None:
