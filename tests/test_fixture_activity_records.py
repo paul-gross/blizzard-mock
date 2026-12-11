@@ -3,7 +3,7 @@ table."""
 
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from blizzard_mock.mock_data.domain.facts import FactRow
@@ -259,6 +259,20 @@ def test_a_chunk_minted_after_its_sources_link_is_moved_before_its_project_when_
         source_links={("pj", "src"): link},
     )
     assert table(young, "chunks")[0]["minted_at"] == NOW
+
+
+def test_chunks_declaring_a_mint_after_their_project_stay_apart_when_moved_before_it() -> None:
+    created = NOW - 3 * HOUR
+    rows = compose(
+        "  - {key: a, work: [i1], status: ready, minted: -2h}\n  - {key: b, work: [i2], status: ready, minted: -1h}\n",
+        project_created={"pj": created},
+        source_links={("pj", "src"): NOW + timedelta(minutes=5)},
+    )
+    first, second = (row["minted_at"] for row in table(rows, "chunks"))
+    assert isinstance(first, datetime) and isinstance(second, datetime)
+    assert first < second < created
+    assert second - first == HOUR
+    assert [row["promoted_at"] for row in table(rows, "chunk_promoted")] == [first, second]
 
 
 def test_entropy_asks_for_a_chunk_id_and_a_token_only_where_a_route_may_be_live() -> None:
