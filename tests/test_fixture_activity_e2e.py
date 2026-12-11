@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import time
 from collections.abc import Iterator
@@ -121,8 +122,22 @@ def invariants(target: FixtureApplyEnvironment) -> subprocess.CompletedProcess[s
     )
 
 
-#: The longest of the hub's fixed sweep intervals that can touch a chunk.
-HUB_PASS_SECONDS = 60
+def request_pass(target: FixtureApplyEnvironment, name: str) -> None:
+    """Run one pass of a hub sweep now and wait for it to finish; a pass that answers ``failed`` fails the test.
+
+    A timed pass of the same sweep may hold its lock, which the hub answers with a 409 and no pass run: ask again."""
+    deadline = time.monotonic() + 30
+    while True:
+        response = httpx.post(
+            target.env["BZ_HUB_URL"] + f"/api/admin/sweeps/{name}/passes", trust_env=False, timeout=60
+        )
+        if response.status_code != 409 or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    assert response.status_code == 200, (name, response.status_code, response.text)
+    answer = response.json()
+    assert answer["outcome"] != "failed", (name, answer)
+
 
 #: A chunk that has not moved reads at its graph's entry node.
 EXPECTED = {
@@ -243,10 +258,11 @@ def settled(target: FixtureApplyEnvironment, tenant: str) -> list[tuple[str, str
     done = next(row for row in found.values() if row["status"] == "done")
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
+        request_pass(target, "close_drain")
         item = get(target, f"/api/work-sources/hub/items/{done['work_refs'][0]['ref']}", tenant)
         if item["closed_at"] is not None:
             return sorted((row["status"], item["closure"] if row is done else "-") for row in found.values())
-        time.sleep(1)
+        time.sleep(0.5)
     raise AssertionError("the hub never closed the done chunk's item")
 
 
@@ -259,8 +275,9 @@ def test_a_chunk_adopts_its_hub_items_chunk_and_the_hub_closes_a_done_ones_item(
     assert applied["created"]["hub_item"] == 2
     tenant = tenant_of(target)
     assert settled(target, tenant) == [("done", "delivered"), ("ready", "-")]
-    # The done chunk's item closed, so a hub pass has run since the apply; wait out a whole interval for the rest.
-    time.sleep(HUB_PASS_SECONDS + 5)
+    # The done chunk's item closed, so a close pass has run since the apply; run the hub's other passes over it too.
+    for name in ("cadence", "event_derivation", "forge_status"):
+        request_pass(target, name)
     assert sorted(row["status"] for row in hub_chunks(target, tenant).values()) == ["done", "ready"]
     held = invariants(target)
     assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
@@ -483,6 +500,11 @@ def delivery_world(target: FixtureApplyEnvironment) -> Path:
     )
     (directory / "codebase-ledger.yaml").write_text(CODEBASE.format(repo="ledger"))
     (directory / "activity.yaml").write_text(capped(6))
+    graphs = (directory / "graphs.yaml").read_text()
+    assert graphs.count("          action: land\n") == 1
+    (directory / "graphs.yaml").write_text(
+        graphs.replace("          action: land\n", "          action: land\n          poll_interval: 2\n")
+    )
     return directory
 
 
@@ -511,6 +533,25 @@ def holds(target: FixtureApplyEnvironment) -> None:
     assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
 
 
+def hub_node_polls(target: FixtureApplyEnvironment) -> int:
+    """How many wait polls the hub has recorded at hub command nodes, across every chunk. The delivery world's only
+    hub command node that waits is the land node, so its polls are what move this count."""
+    with sqlite3.connect(Path(target.env["BZ_HUB_RUNTIME"]) / "data/hub.db") as db:
+        return db.execute("SELECT COUNT(*) FROM hub_node_poll").fetchone()[0]
+
+
+def hub_node_polled(target: FixtureApplyEnvironment, before: int, wanted: int) -> None:
+    """Run the hub's passes until its hub command nodes have been polled ``wanted`` times since ``before``."""
+    deadline = time.monotonic() + 60
+    while hub_node_polls(target) - before < wanted:
+        assert time.monotonic() < deadline, (
+            f"the land node was polled {hub_node_polls(target) - before} times, not {wanted}"
+        )
+        for name in ("cadence", "event_derivation", "forge_status", "close_drain"):
+            request_pass(target, name)
+        time.sleep(1)
+
+
 def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second_apply_writes_nothing(
     target: FixtureApplyEnvironment,
 ) -> None:
@@ -524,6 +565,7 @@ def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second
     assert applied["created"]["chunk"] == 4 and applied["unreconciled"] == [], applied
     tenant = next(row["tenant_id"] for row in get(target, "/api/admin/tenants") if row["name"] == DELIVERY_TENANT)
     holds(target)
+    polled_before = hub_node_polls(target)
     pulls = {
         repo: {pull["head"]["ref"]: pull for pull in forge(target, f"/repos/blizzard/{repo}/pulls?state=all")}
         for repo in ("toy-api", "toy-web", "ledger")
@@ -561,8 +603,8 @@ def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second
         "bounce-cap",
         6,
     )
-    # Two full poll intervals: the land node answers, and any close the hub would drain is drained.
-    time.sleep(2 * HUB_PASS_SECONDS + 5)
+    # The land node answers at least twice, and the hub's passes run, before the chunks are read again.
+    hub_node_polled(target, polled_before, 2)
     holds(target)
     after = delivered(target, tenant)
     assert {label: (row["status"], row["current_node_name"]) for label, row in after.items()} == {
