@@ -369,6 +369,18 @@ the world names. Each apply's seconds and creates are printed as it finishes. A 
 partway is finished by running it again with the same arguments; a larger count adds to what is there. A failed or
 unreconciled apply ends the run with that apply's exit status.
 
+On the reference machine, `amd-9950x-fedora`, with a sqlite hub store that held only the env shell:
+
+| Run                      | Time                                  | Target       |
+| ------------------------ | ------------------------------------- | ------------ |
+| `single --chunks 100000` | 5 min 36 s                            | under 10 min |
+| The same `single`, rerun | 3 min 36 s                            | under 1 min  |
+| `copies --count 1000`    | stopped at copy 597, after 32 minutes | under 15 min |
+
+`copies` does not reach 1,000: each apply reads the hub's urgencies, a read that slows as the tenant's open chunks grow
+and at about 60,000 chunks outlasts the CLI's five-second request timeout, so the apply exits `4`. Until that read is
+fixed, use `single` for a world of that size.
+
 Applied by hand, the world needs a `--prefix`, which is what creates its forge repository, in a tenant holding the env
 shell's forge and credential.
 
