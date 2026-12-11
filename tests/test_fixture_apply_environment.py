@@ -9,7 +9,8 @@ from pathlib import Path
 import httpx2 as httpx
 import pytest
 
-from tests.support.fixture_apply_environment import Daemon, FixtureApplyEnvironment
+from tests.support import fixture_apply_environment
+from tests.support.fixture_apply_environment import Daemon, FixtureApplyEnvironment, lay_hub_store
 
 
 def test_forge_publishes_a_healthy_ephemeral_address_and_stops(tmp_path: Path) -> None:
@@ -32,6 +33,39 @@ def test_forge_publishes_a_healthy_ephemeral_address_and_stops(tmp_path: Path) -
 def test_failed_daemon_start_is_bounded_and_reaped(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="exited during startup"):
         Daemon([sys.executable, "-c", "raise SystemExit(1)"], tmp_path, "failed", "/healthz", timeout=5)
+
+
+def _counting_hub(tmp_path: Path) -> tuple[Path, Path]:
+    log = tmp_path / "inits.log"
+    binary = tmp_path / "hub"
+    binary.write_text(f'#!/bin/sh\necho "$2" >> {log}\nmkdir -p "$2"\necho seed > "$2/hub.db"\n')
+    binary.chmod(0o755)
+    return binary, log
+
+
+def test_hub_store_is_initialized_once_per_process_and_copied_per_environment(tmp_path: Path) -> None:
+    binary, log = _counting_hub(tmp_path)
+    first, second = tmp_path / "a" / "hub", tmp_path / "b" / "hub"
+    lay_hub_store(binary, first)
+    lay_hub_store(binary, second)
+    assert len(log.read_text().splitlines()) == 1
+    (first / "hub.db").write_text("written through the first hub\n")
+    assert (second / "hub.db").read_text() == "seed\n"
+    assert (fixture_apply_environment.hub_template(binary) / "hub.db").read_text() == "seed\n"
+
+
+def test_hub_template_is_removed_when_the_process_ends(tmp_path: Path) -> None:
+    binary, _ = _counting_hub(tmp_path)
+    code = (
+        "import sys; from pathlib import Path\n"
+        "from tests.support.fixture_apply_environment import hub_template\n"
+        "print(hub_template(Path(sys.argv[1])))\n"
+    )
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(binary)], cwd=root, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert out and not Path(out).exists()
 
 
 @pytest.mark.e2e

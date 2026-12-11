@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -107,6 +108,35 @@ def _winter_clean_env() -> dict[str, str]:
     env = _clean_env()
     env.pop("UV_PYTHON", None)
     return env
+
+
+_hub_templates: dict[Path, tempfile.TemporaryDirectory[str]] = {}
+_hub_templates_lock = threading.Lock()
+
+
+def hub_template(hub_binary: Path) -> Path:
+    """A hub directory initialized by ``hub_binary`` once per process, for environments to copy.
+
+    Every environment's ``init`` yields the same store, so only the first one pays for the migration chain. The
+    template lives in a temporary directory removed when the process ends.
+    """
+    with _hub_templates_lock:
+        held = _hub_templates.get(hub_binary)
+        if held is None:
+            held = tempfile.TemporaryDirectory(prefix="hub-template-", dir=os.environ.get("BLIZZARD_TMPDIR"))
+            try:
+                template = Path(held.name) / "hub"
+                subprocess.run([str(hub_binary), "init", str(template)], cwd=held.name, env=_clean_env(), check=True)
+            except BaseException:
+                held.cleanup()
+                raise
+            _hub_templates[hub_binary] = held
+        return Path(held.name) / "hub"
+
+
+def lay_hub_store(hub_binary: Path, hub_dir: Path) -> None:
+    """Give ``hub_dir`` its own copy of the initialized hub store."""
+    shutil.copytree(hub_template(hub_binary), hub_dir, dirs_exist_ok=True)
 
 
 @contextmanager
@@ -212,7 +242,7 @@ class FixtureApplyEnvironment:
             winter.run(self.layout.workspace, ["ws", "init", "work"])
             winter.run(self.layout.workspace, ["provision", "work"])
             hub_dir = self.layout.workspace / "work" / ".winter" / "state" / "hub"
-            subprocess.run([str(self.hub_binary), "init", str(hub_dir)], cwd=self.scratch, env=_clean_env(), check=True)
+            lay_hub_store(self.hub_binary, hub_dir)
             self.stack.callback(self._stop_services)
             self._winter(["service", "up", "work/forge", "work/hub", "--wait", "--timeout", "30"])
             hub_url = (self.scratch / "hub.listening").read_text().strip()
