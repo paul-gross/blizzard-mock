@@ -98,7 +98,9 @@ def written(tmp_path: Path) -> tuple[StoreActivityReader, dict[str, str]]:
     _insert(engine, "projects", project_id="pj", slug="default", **tenant)
     _insert(engine, "urgencies", urgency_id="ug", slug="standard", **tenant)
     _insert(engine, "forges", forge_id="fg", **tenant)
-    _insert(engine, "work_sources", work_source_id="src", slug="gh", forge_id="fg", **tenant)
+    _insert(engine, "secrets", name="x", **tenant)
+    _insert(engine, "credentials", credential_id="cr", forge_id="fg", secret_name="x", **tenant)
+    _insert(engine, "work_sources", work_source_id="src", slug="gh", forge_id="fg", credential_id="cr", **tenant)
     _insert(engine, "runner_registrations", runner_id="rn_box", projects="[]", gates="[]", **tenant)
     store = ReflectedStore(engine, tenant="ten_1").prepare()
     reader = Reader(_world())
@@ -323,7 +325,9 @@ def test_usage_and_events_read_back_as_declared_with_one_event_read_per_table(tm
     for table, column, value in (("projects", "project_id", "pj"), ("urgencies", "urgency_id", "ug")):
         _insert(engine, table, **{column: value, "slug": "default" if table == "projects" else "standard"}, **tenant)
     _insert(engine, "forges", forge_id="fg", **tenant)
-    _insert(engine, "work_sources", work_source_id="src", slug="gh", forge_id="fg", **tenant)
+    _insert(engine, "secrets", name="x", **tenant)
+    _insert(engine, "credentials", credential_id="cr", forge_id="fg", secret_name="x", **tenant)
+    _insert(engine, "work_sources", work_source_id="src", slug="gh", forge_id="fg", credential_id="cr", **tenant)
     store = ReflectedStore(engine, tenant="ten_1").prepare()
     intentions = plan(USAGE_EVENTS, Reader(_world())).intentions
     events = [item.key for item in intentions if item.kind == "event"]
