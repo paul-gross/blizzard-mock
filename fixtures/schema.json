@@ -1290,7 +1290,6 @@
             "forge-budget-low",
             "forge-rate-limited",
             "credential-check",
-            "config-old-field-used",
             "attempt-failed",
             "command-failed",
             "work-item-close-failed",
