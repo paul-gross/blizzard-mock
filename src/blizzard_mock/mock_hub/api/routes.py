@@ -558,6 +558,8 @@ def _resource_refusal(
     if legacy is not None:
         service.levers.consume(legacy)
         return JSONResponse(status_code=status, content=content)
+    if kind == "release-refusal":
+        content = {key: value for key, value in content.items() if key != "chunk_id"}
     return JSONResponse(
         status_code=status,
         media_type="application/problem+json",

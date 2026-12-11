@@ -46,6 +46,7 @@ def test_recovery_is_fenced(changes: dict[str, object], code: int, reason: str |
     assert refused.status_code == code
     if reason is not None:
         assert refused.json()["reason"] == reason
+        assert "chunk_id" not in refused.json()
     assert (
         client.get("/api/fleet/chunk-statuses", headers=headers, params={"chunk_id": chunk}).json()[0]["route_id"]
         == status["route_id"]

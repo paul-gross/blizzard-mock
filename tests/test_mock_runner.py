@@ -376,8 +376,39 @@ def test_claim_refusal_requires_canonical_type() -> None:
     assert classify_claim_refusal(409, body) == "unexpected"
     assert classify_claim_refusal(409, {**body, "type": "urn:blizzard:problem:claim-dependency"}) == "dependency"
     assert classify_claim_refusal(409, {**body, "type": None}) == "unexpected"
-    assert classify_claim_refusal(403, {**body, "type": "urn:blizzard:problem:claim-dependency"}) == "unexpected"
+    assert classify_claim_refusal(403, {**body, "type": "urn:blizzard:problem:claim-dependency"}) == "dependency"
     assert classify_claim_refusal(409, {"type": "urn:blizzard:problem:claim-dependency"}) == "unexpected"
+
+
+@pytest.mark.parametrize(
+    ("transport", "expected"), [(200, "unexpected"), (302, "dependency"), (403, "dependency"), (500, "unexpected")]
+)
+@pytest.mark.parametrize("body_status", [403, 409])
+def test_claim_refusal_dispatches_by_type(transport: int, expected: str, body_status: int) -> None:
+    from blizzard_mock.mock_runner.internal.claim_refusal import classify_claim_refusal
+
+    body = {
+        "type": "urn:blizzard:problem:claim-dependency",
+        "title": "Denied",
+        "detail": "denied",
+        "instance": "/api/fleet/routes",
+        "status": body_status,
+    }
+    assert classify_claim_refusal(transport, body) == expected
+
+
+@pytest.mark.parametrize("status", [None, "invalid", [], {}])
+def test_claim_refusal_rejects_invalid_body_status(status: object) -> None:
+    from blizzard_mock.mock_runner.internal.claim_refusal import classify_claim_refusal
+
+    body = {
+        "type": "urn:blizzard:problem:claim-dependency",
+        "title": "Denied",
+        "detail": "denied",
+        "instance": "/api/fleet/routes",
+    }
+    assert classify_claim_refusal(409, body) == "unexpected"
+    assert classify_claim_refusal(409, {**body, "status": status}) == "unexpected"
 
 
 def test_driver_absorbs_a_claim_incompatible_denial(stack: tuple[TestClient, TestClient]) -> None:

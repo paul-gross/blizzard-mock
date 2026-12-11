@@ -589,6 +589,28 @@ def test_claim_problem_fields_match_hub_schema(kind: str, schema: str, status: i
 
 
 @needs_blizzard
+def test_release_problem_fields_match_hub_schema() -> None:
+    from starlette.requests import Request
+
+    from blizzard_mock.mock_hub.api.routes import (
+        _resource_refusal,  # pyright: ignore[reportPrivateUsage]  # parity seam
+    )
+    from blizzard_mock.mock_hub.app import create_app
+
+    request = Request({"type": "http", "method": "POST", "path": "/release", "headers": [], "query_string": b""})
+    response = _resource_refusal(
+        create_app().state.service,
+        request,
+        "chunk",
+        409,
+        "release-refusal",
+        "Release refused",
+        {"chunk_id": "chunk", "detail": "denied", "reason": "stale"},
+    )
+    assert set(json.loads(bytes(response.body))) == set(_hub_schemas()["ReleaseProblem"]["properties"])
+
+
+@needs_blizzard
 def test_environment_demand_bounds_match_hub_patch_schema() -> None:
     real = _hub_schemas()["ChunkPatchRequest"]["properties"]["environments_wanted"]
     for model in (ChunkSpec, ChunkState):

@@ -528,7 +528,6 @@ def test_a_release_at_a_different_epoch_answers_409_stale(client: TestClient, ep
         "detail": f"chunk {chunk_id}: release refused: stale",
         "instance": path,
         "status": 409,
-        "chunk_id": chunk_id,
         "reason": "stale",
     }
     assert chunk.model_dump() == before
@@ -593,7 +592,6 @@ def test_a_release_of_a_paused_chunk_answers_not_running(client: TestClient) -> 
         "detail": f"chunk {chunk_id}: release refused: not-running",
         "instance": path,
         "status": 409,
-        "chunk_id": chunk_id,
         "reason": "not-running",
     }
     client.post("/_levers/legacy_read_refusals", json={"chunk_id": chunk_id, "remaining": 1})
