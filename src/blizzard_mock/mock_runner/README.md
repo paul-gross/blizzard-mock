@@ -27,7 +27,7 @@ clock at startup; otherwise it reads system time.
 | Hub to drive | `--hub-url` | `BZ_HUB_URL` | `http://127.0.0.1:8421` |
 | Bearer token | `--token` | `BZ_HUB_TOKEN` | none — added at the hub on start |
 | Runner name | `--name` | `BZ_MOCK_RUNNER_NAME` | `runner-mock` |
-| Reported runner version | — | `BZ_MOCK_RUNNER_VERSION` | omitted — set to the candidate runner version when driving a version-gated hub |
+| Reported runner version | — | `BZ_MOCK_RUNNER_VERSION` | `0.4.0` — set to the candidate runner version when driving a version-gated hub |
 
 The token is the driver's only identity: every hub call presents it as
 `Authorization: Bearer`, and no request body names the runner. Started without one, the
