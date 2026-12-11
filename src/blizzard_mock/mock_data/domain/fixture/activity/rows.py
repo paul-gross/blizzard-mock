@@ -32,6 +32,7 @@ from .timeline import (
     claimed_shape,
     delivery_instants,
     history_instants,
+    instant,
     is_dated,
     status_facts,
 )
@@ -92,6 +93,7 @@ def mint_anchor(chunk: Chunk, anchor: datetime, placement: Placement) -> tuple[d
         *history_instants(chunk, anchor),
         *(at for _, at in status_facts(chunk, anchor)),
         *delivery_instants(chunk, anchor),
+        *([] if chunk.minted is None else [instant(chunk.minted, anchor, ("minted",))]),
     ]
     first = min(facts, default=anchor)
     if link > first and (created is None or created <= first):

@@ -126,6 +126,7 @@ def is_dated(chunk: Chunk) -> bool:
         bool(chunk.history)
         or bool(chunk.bounces)
         or any(pull.state == "merged" and pull.at is not None for pull in chunk.pull_requests)
+        or chunk.minted is not None
         or isinstance(chunk, Paused | Stopped | NeedsHuman | WaitingOnHuman)
     )
 
@@ -208,7 +209,8 @@ def build_timeline(chunk: Chunk, structure: GraphStructure, anchor: datetime, mi
 
     A step's ``at`` is when its visit began, left when the next begins. The current node is entered a second after the
     last step, else at its status's earliest fact or ``anchor``, or its earliest landing if sooner. ``minted`` defaults
-    to the chunk's first dated fact."""
+    to the chunk's declared mint, else its first dated fact; the current node of a chunk with no dated fact is entered a
+    second after its declared mint."""
     entries: list[tuple[str, datetime, int | None]] = []
     stamps = history_instants(chunk, anchor)
     for index, step in enumerate(chunk.history):
@@ -216,14 +218,23 @@ def build_timeline(chunk: Chunk, structure: GraphStructure, anchor: datetime, mi
         if index and stamps[index] <= stamps[index - 1]:
             raise TimelineRefusal(("history", index, "at"), "history times must strictly ascend")
     facts = status_facts(chunk, anchor)
+    declared = None if chunk.minted is None else instant(chunk.minted, anchor, ("minted",))
+    first = min([*stamps, *(at for _, at in facts), *delivery_instants(chunk, anchor)], default=None)
+    if declared is not None and first is not None and declared > first:
+        raise TimelineRefusal(("minted",), "a chunk cannot be minted after its first dated fact")
     if chunk.node is not None:
         if stamps:
             entered = stamps[-1] + STEP
         else:
-            entered = min([min(at for _, at in facts) if facts else anchor, *landing_instants(chunk, anchor)])
+            base = min(at for _, at in facts) if facts else anchor if declared is None else declared + STEP
+            entered = min([base, *landing_instants(chunk, anchor)])
         entries.append((chunk.node, entered, None))
-    first = min([*stamps, *(at for _, at in facts), *delivery_instants(chunk, anchor)], default=None)
-    start = minted if minted is not None else first if first is not None else anchor
+    if minted is not None:
+        start = minted
+    elif declared is not None:
+        start = declared
+    else:
+        start = first if first is not None else anchor
     visits: list[Visit] = []
     owned = chunk.runner
     for position, (name, entered, step) in enumerate(entries):

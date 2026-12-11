@@ -213,6 +213,11 @@ source whose locator is the issue's repository. A `done` chunk gets its landing 
 written by an older build is refused until the backlog is applied again. Only the chunk id is minted; every other id
 derives from it, so a retry rebuilds the same rows.
 
+A chunk may declare `minted`, a time in the same grammar as `at`, when it was minted; its promotion, if its status
+implies one, falls at that time. A chunk that declares none is minted as its first dated fact allows, else when the
+apply runs. A chunk with no history and no dated status fact enters its current node a second after `minted`. A `minted`
+later than the chunk's first dated fact is refused at its line.
+
 A chunk is refused at its line before any write when the hub would derive another status or the invariants would fail: a
 `waiting_on_human` chunk whose questions are all answered; a `running` chunk at a hub node; a runner node or
 `needs_human` with no runner, except an unclaimed `paused` or `stopped` chunk at the entry node; a node or choice its

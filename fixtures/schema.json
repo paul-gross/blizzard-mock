@@ -923,6 +923,18 @@
           "title": "Key",
           "type": "string"
         },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
+        },
         "node": {
           "title": "Node",
           "type": "string"
@@ -1071,6 +1083,18 @@
           "pattern": "^[a-z0-9][a-z0-9-]*$",
           "title": "Key",
           "type": "string"
+        },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
         },
         "node": {
           "anyOf": [
@@ -1855,6 +1879,18 @@
           "title": "Key",
           "type": "string"
         },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
+        },
         "node": {
           "title": "Node",
           "type": "string"
@@ -2022,6 +2058,18 @@
           "pattern": "^[a-z0-9][a-z0-9-]*$",
           "title": "Key",
           "type": "string"
+        },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
         },
         "node": {
           "anyOf": [
@@ -2198,6 +2246,18 @@
           "pattern": "^[a-z0-9][a-z0-9-]*$",
           "title": "Key",
           "type": "string"
+        },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
         },
         "node": {
           "anyOf": [
@@ -2680,6 +2740,18 @@
           "pattern": "^[a-z0-9][a-z0-9-]*$",
           "title": "Key",
           "type": "string"
+        },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
         },
         "node": {
           "anyOf": [
@@ -3324,6 +3396,18 @@
           "title": "Key",
           "type": "string"
         },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
+        },
         "node": {
           "title": "Node",
           "type": "string"
@@ -3711,6 +3795,18 @@
           "pattern": "^[a-z0-9][a-z0-9-]*$",
           "title": "Key",
           "type": "string"
+        },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
         },
         "node": {
           "anyOf": [
@@ -4340,6 +4436,18 @@
           "pattern": "^[a-z0-9][a-z0-9-]*$",
           "title": "Key",
           "type": "string"
+        },
+        "minted": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minted"
         },
         "node": {
           "title": "Node",

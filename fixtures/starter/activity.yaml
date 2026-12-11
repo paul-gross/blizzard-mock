@@ -34,6 +34,7 @@ chunks:
       - {kind: judge, node: review, model: claude-opus-5-5, input_tokens: 61000, output_tokens: 3100, cost_usd: 1.18}
 
   - key: search-rate-limit
+    minted: -7h
     work: [search-rate-limit]
     status: running
     node: build
@@ -42,11 +43,13 @@ chunks:
       - {kind: spawn, node: build, model: claude-sonnet-5-5, input_tokens: 90000, output_tokens: 6000, cost_usd: null}
 
   - key: search-client-backoff
+    minted: -6h40m
     work: [search-client-backoff]
     status: ready
     after: [search-rate-limit]     # prerequisite; the board marks this chunk blocked
 
   - key: mobile-images
+    minted: -6h10m
     work: [mobile-images]
     status: delivering
     node: deliver
@@ -180,6 +183,7 @@ chunks:
     stopped: {at: -4d, by: dana}
 
   - key: card-alt-text
+    minted: -4h30m
     work: [card-alt-text]
     status: ready
     urgency: urgent
@@ -191,10 +195,12 @@ chunks:
     urgency: urgent
 
   - key: reset-email-typo
+    minted: -3h50m
     work: [reset-email-typo]
     status: not_ready
 
   - key: overflow-check
+    minted: -2h40m
     work: [overflow-check]
     graph: overflow
     status: running
@@ -204,6 +210,7 @@ chunks:
       - {name: artifact-a-very-long-produced-artifact-name-for-overflow-checksa-very-long-produced-artifact-name-for-overflow-checksa-very-long-produced-artifact-name-for-overflow-checks, kind: asset, node: custom-a-very-long-graph-node-name-for-overflow-checksa-very-long-graph-node-name-for-overflow-checksa-very-long-graph-node-name-for-overflow-checks, content: {generate: {paragraphs: 1}}}
 
   - key: long-title
+    minted: -2h10m
     work: [long-title]
     status: not_ready
     urgency: someday
