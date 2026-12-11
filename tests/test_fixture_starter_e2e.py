@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx2 as httpx
 import pytest
@@ -162,17 +162,22 @@ def test_every_starter_chunk_the_fixture_mints_is_dated_before_the_apply_and_apa
     began = datetime.now(UTC)
     starter(target)
     hub = target.env["BZ_HUB_URL"]
-    chunks = httpx.get(f"{hub}/api/chunks", params={"limit": 200}, trust_env=False, timeout=30).json()["chunks"]
-    own = {c["chunk_id"] for c in chunks if all(ref["source"] != "hub" for ref in c["work_refs"])}
-    feed = httpx.get(f"{hub}/api/activity", params={"limit": 200}, trust_env=False, timeout=30).json()
-    entries = [e for e in next(v for v in feed.values() if isinstance(v, list)) if e["type"] == "chunk-changed"]
-    minted = [e["at"] for e in entries if e["cause"] == "minted" and e["chunk_id"] in own]
+    held = cast(
+        "dict[str, Any]", httpx.get(f"{hub}/api/chunks", params={"limit": 200}, trust_env=False, timeout=30).json()
+    )
+    own = {
+        str(c["chunk_id"])
+        for c in cast("list[dict[str, Any]]", held["chunks"])
+        if all(ref["source"] != "hub" for ref in c["work_refs"])
+    }
+    feed = cast(
+        "dict[str, Any]", httpx.get(f"{hub}/api/activity", params={"limit": 200}, trust_env=False, timeout=30).json()
+    )
+    rows = next(cast("list[dict[str, Any]]", v) for v in feed.values() if isinstance(v, list))
+    entries = [e for e in rows if e["type"] == "chunk-changed" and e["chunk_id"] in own]
+    minted = [str(e["at"]) for e in entries if e["cause"] == "minted"]
     assert minted and len(minted) == len(set(minted))  # the feed holds only the recent days
-    late = [
-        (e["chunk_id"], e["cause"])
-        for e in entries
-        if e["chunk_id"] in own and datetime.fromisoformat(e["at"]) >= began
-    ]
+    late = [(e["chunk_id"], e["cause"]) for e in entries if datetime.fromisoformat(str(e["at"])) >= began]
     assert late == []
 
 
