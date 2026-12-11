@@ -59,6 +59,7 @@ chunks:
          title: Serve responsive product images, body: {generate: {paragraphs: 2}}}
 
   - key: cart-badge
+    minted: -5h30m
     work: [cart-badge, cart-badge-api]   # two work refs on one chunk
     repositories: [toy-web]        # cart-badge-api is a toy-api issue, but the change is toy-web's alone
     status: delivering
@@ -82,6 +83,7 @@ chunks:
       - {repo: toy-web, branch: feat/delivery-estimate, state: open, checks: pending}
 
   - key: order-confirmation
+    minted: -4h10m
     work: [order-confirmation]
     status: waiting_on_human
     node: pre-release
@@ -90,6 +92,7 @@ chunks:
       imposed_by: build-box-1
 
   - key: drop-v1-orders
+    minted: -4h20m
     work: [drop-v1-orders]
     status: waiting_on_human
     graph: review-gated
@@ -98,6 +101,7 @@ chunks:
     decision: {}                   # choices are signoff's own
 
   - key: session-redis
+    minted: -2h50m
     work: [session-redis]
     status: waiting_on_human
     node: build
@@ -117,6 +121,7 @@ chunks:
         - {role: assistant, text: "I need a decision on the session TTL before I wire the Redis client."}
 
   - key: webhook-logging
+    minted: -2h45m
     work: [webhook-logging]
     status: waiting_on_human
     node: build
@@ -129,6 +134,7 @@ chunks:
         at: -5m
 
   - key: python-313
+    minted: -3h10m
     work: [python-313]
     status: needs_human
     node: build
@@ -210,7 +216,7 @@ chunks:
       - {name: artifact-a-very-long-produced-artifact-name-for-overflow-checksa-very-long-produced-artifact-name-for-overflow-checksa-very-long-produced-artifact-name-for-overflow-checks, kind: asset, node: custom-a-very-long-graph-node-name-for-overflow-checksa-very-long-graph-node-name-for-overflow-checksa-very-long-graph-node-name-for-overflow-checks, content: {generate: {paragraphs: 1}}}
 
   - key: long-title
-    minted: -2h10m
+    minted: -3h30m
     work: [long-title]
     status: not_ready
     urgency: someday
