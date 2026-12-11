@@ -396,6 +396,8 @@ class ChunkBase(Model):
     repositories: list[Key] = Field(default_factory=list[Key])
     runner: Key | None = None
     after: list[Key] = Field(default_factory=list[Key])
+    #: When the chunk was minted; unset, the apply mints it as its first dated fact allows.
+    minted: When | None = None
     node: str | None = None
     history: list[Step] = Field(default_factory=list[Step])
     pull_requests: list[PullRequest] = Field(default_factory=list[PullRequest])

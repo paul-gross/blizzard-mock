@@ -32,6 +32,7 @@ from .timeline import (
     claimed_shape,
     delivery_instants,
     history_instants,
+    instant,
     is_dated,
     status_facts,
 )
@@ -84,7 +85,8 @@ def mint_anchor(chunk: Chunk, anchor: datetime, placement: Placement) -> tuple[d
     """The anchor the chunk's times resolve against and the instant it is minted at when that differs.
 
     ``chunk-sources-linked`` judges a chunk minted after its project, so one whose first source is linked later than
-    its first fact is minted at the link when undated, and just before its project was created when dated."""
+    its first fact is minted at the link when undated, and just before its project was created when dated; a chunk
+    that declares its mint keeps it apart from the others by moving it back by the project's age."""
     link, created = placement.source_linked, placement.project_created
     if link is None:
         return anchor, None
@@ -92,11 +94,16 @@ def mint_anchor(chunk: Chunk, anchor: datetime, placement: Placement) -> tuple[d
         *history_instants(chunk, anchor),
         *(at for _, at in status_facts(chunk, anchor)),
         *delivery_instants(chunk, anchor),
+        *([] if chunk.minted is None else [instant(chunk.minted, anchor, ("minted",))]),
     ]
     first = min(facts, default=anchor)
     if link > first and (created is None or created <= first):
         if not is_dated(chunk):
             return link, None
+        if chunk.minted is not None and created is not None:
+            # Moved back by the project's age, a declared mint keeps its spacing from the others it is moved with.
+            declared = instant(chunk.minted, anchor, ("minted",))
+            return anchor, declared - (anchor - created) - timedelta(seconds=1)
         return anchor, (created or first) - timedelta(seconds=1)
     return anchor, None
 

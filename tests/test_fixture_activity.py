@@ -250,6 +250,11 @@ def test_every_refusal_beyond_the_models_names_its_file_and_line() -> None:
             "node: build}]}",
             "has no content",
         ),
+        (
+            "  - {key: c, work: [i1], status: paused, minted: -1h, paused: {at: -2h, by: dana}}",
+            "minted after its first dated fact",
+        ),
+        ("  - {key: c, work: [i1], status: ready, minted: soon}", "invalid time"),
         ("  - {key: c, work: [nope], status: ready}", "unresolved work reference nope"),
         ("  - {key: c, work: [i1], status: ready, after: [nope]}", "unresolved chunk reference nope"),
         ("  - {key: c, work: [i1], status: ready, project: nope}", "unresolved project reference nope"),

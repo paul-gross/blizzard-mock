@@ -4,7 +4,7 @@ name: full
 
 defaults: {graph: review-gated, project: default, urgency: standard}
 chunks:
-  - {key: nr, work: [backlog], status: not_ready}
+  - {key: nr, work: [backlog], status: not_ready, minted: -3h}
   - {key: rd, work: [queued], status: ready, urgency: urgent, after: [rn]}
   - key: rn
     work: [working]

@@ -303,6 +303,8 @@ class ActivityHandler:
                     pass
                 for index, step in enumerate(entry.chunk.history):
                     _check_time(step.at, ("history", index, "at"))
+                if entry.chunk.minted is not None:
+                    _check_time(entry.chunk.minted, ("minted",))
                 delivery_instants(entry.chunk, _NOMINAL)
             except TimelineRefusal as exc:
                 raise entry.refuse(exc.path, str(exc)) from None
