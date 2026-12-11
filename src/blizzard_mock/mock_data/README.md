@@ -51,7 +51,7 @@ seeded as before.
 
 - `reset --env <name>` — **implemented**. Returns a feature env to what a fresh `up` gives it and re-joins its runner,
   running the steps of the fixture spec's Reset
-  (`winter-planning:/projects/fleet/work/advanced-mocking/spec/fixture-format.md`) in `internal/env_reset.py`. It
+  (`winter-planning:/projects/fleet/delivered/advanced-mocking/spec/fixture-format.md`) in `internal/env_reset.py`. It
   resolves every target from `winter env --resolve`, so it takes no `--url` or `--dir`; exit codes are the fixture
   verbs' (0, 2, 3, 4).
 - `reset --store hub|runner --url <sqlite|dsn>` — **implemented**. Reflects the live schema and deletes every row from
