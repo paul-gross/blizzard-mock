@@ -69,6 +69,7 @@ mock-opencode-2 = "blizzard_mock.harness.facades.opencode2:main"
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
+    "pytest-xdist>=3.6.0",
     "ruff>=0.8.0",
     "pyright>=1.1.380",
     "jsonschema>=4.26.0",

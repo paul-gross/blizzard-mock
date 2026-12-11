@@ -125,7 +125,7 @@ jobs:
           version: 2026.9.2
           install: false
       - name: pytest -m needs_blizzard
-        run: mise run test -- -m needs_blizzard
+        run: mise run test -- -m needs_blizzard -n auto --durations=20
         working-directory: blizzard-mock
         env:
           BLIZZARD_SOURCE: ${{ github.workspace }}/blizzard
