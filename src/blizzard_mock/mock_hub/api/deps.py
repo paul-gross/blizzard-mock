@@ -473,9 +473,8 @@ class HostAddBody(MirroredWireBody):
 
 
 class RunnerRetireBody(MirroredWireBody):
-    """Mirrors ``blizzard.wire.runner.RunnerRetireRequest`` field-for-field — who retires, and whether to ``force``."""
+    """Mirrors ``blizzard.wire.runner.RunnerRetireRequest`` field-for-field — whether to ``force``."""
 
-    by: str = "operator"
     force: bool = False
 
 

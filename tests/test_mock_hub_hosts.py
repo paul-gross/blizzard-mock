@@ -109,7 +109,7 @@ def test_a_host_retires_a_runner_under_itself_and_no_other(client: FleetClient) 
         f"/api/fleet/host/runners/{theirs['runner_id']}/retire", json={}, headers=_bearer(added["token"])
     )
     retired = client.post(
-        f"/api/fleet/host/runners/{mine['runner_id']}/retire", json={"by": "box"}, headers=_bearer(added["token"])
+        f"/api/fleet/host/runners/{mine['runner_id']}/retire", json={}, headers=_bearer(added["token"])
     )
 
     assert refused.status_code == 404

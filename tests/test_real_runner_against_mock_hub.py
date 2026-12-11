@@ -69,9 +69,8 @@ def _await_health(port: int, *, timeout: float = 10.0) -> None:
     raise AssertionError(f"mock hub never answered health on port {port}")
 
 
-#: The scaffolded runner's name, and the token variable it reads (``BZ_HUB_TOKEN_<NAME>``).
+#: The scaffolded runner's name.
 _RUNNER_NAME = "runner-local"
-_TOKEN_VARIABLE = "BZ_HUB_TOKEN_RUNNER_LOCAL"
 
 #: The ``[[subscription]]`` the scaffold declares and its runner names.
 _SCAFFOLD_SUBSCRIPTION = '[[subscription]]\nslug = "anthropic"\n'
@@ -136,10 +135,10 @@ def test_a_real_runner_registers_its_capabilities_and_the_mock_hub_reads_them_ba
     assert len(runners) == 1, f"expected exactly one registered runner, got {runners!r}"
     row = runners[0]
     # `runner init` added the runner at this hub — the hub minted its id and token — and the
-    # tick registered it under the scaffold's default name with the token init wrote.
+    # tick registered it under the scaffold's default name with the token init sealed in the store.
     assert row.runner_id.startswith("rn_")
     assert (row.name, row.never_connected()) == (_RUNNER_NAME, False)
-    assert _env_token(runner_dir) is not None
+    assert not _env_runner_token_lines(runner_dir)
     assert _host_runner_id(runner_dir) == row.runner_id
     assert row.gates == ("build", "review")
 
@@ -164,27 +163,24 @@ def test_a_real_runner_registers_its_capabilities_and_the_mock_hub_reads_them_ba
 
 
 def _scrubbed_env() -> dict[str, str]:
-    """The test process's environment minus any ambient runner token — a process-env token
-    outranks ``<dir>/.env``, so one leaking in from a dev shell would decide what init does."""
+    """The test process's environment minus any ambient hub token variable a dev shell carries, so the runner sees
+    only what its directory holds."""
     return {key: value for key, value in os.environ.items() if not key.startswith("BZ_HUB_TOKEN")}
 
 
-def _env_token(runner_dir: Path) -> str | None:
-    """The ``BZ_HUB_TOKEN_<NAME>`` line ``runner init`` wrote into ``<dir>/.env`` for its runner, if any."""
+def _env_runner_token_lines(runner_dir: Path) -> list[str]:
+    """The ``BZ_HUB_TOKEN_<NAME>`` lines of ``<dir>/.env`` — ``runner init`` seals a runner's token in the host store
+    and writes ``.env`` only the host's token, so there are none."""
     env_file = runner_dir / ".env"
     if not env_file.exists():
-        return None
-    for line in env_file.read_text().splitlines():
-        key, _, value = line.partition("=")
-        if key.strip() == _TOKEN_VARIABLE:
-            return value.strip().strip('"')
-    return None
+        return []
+    return [line for line in env_file.read_text().splitlines() if line.strip().startswith("BZ_HUB_TOKEN_")]
 
 
 def test_runner_init_reuses_its_token_and_re_adds_after_a_hub_reset_only_with_allow_readd(tmp_path: Path) -> None:
-    """``runner init`` against the mock hub, as against a real one on ``auth.mode = "none"``: after the hub's
-    data is reset a re-run stops, adding nothing and leaving ``.env`` byte-for-byte as it was, until
-    ``--allow-readd`` adds a fresh runner and replaces the token."""
+    """``runner init`` against the mock hub, as against a real one on ``auth.mode = "none"``: a re-run keeps the
+    runner its sealed token names; after the hub's data is reset a re-run stops, adding nothing and leaving
+    ``.env`` byte-for-byte as it was, until ``--allow-readd`` adds a fresh runner and replaces the sealed token."""
     runner_bin = _require_runner_bin()
     hub_port = _free_port()
     hub_url = f"http://127.0.0.1:{hub_port}"
@@ -206,16 +202,16 @@ def test_runner_init_reuses_its_token_and_re_adds_after_a_hub_reset_only_with_al
 
         first = init()
         assert first.returncode == 0, first.stderr
-        token = _env_token(runner_dir)
         [added] = service.state.list_runners()
-        assert token is not None and service.identity(token).runner_id == added.runner_id
+        assert _host_runner_id(runner_dir) == added.runner_id
+        assert not _env_runner_token_lines(runner_dir)
 
         again = init()
         assert again.returncode == 0, again.stderr
-        assert _env_token(runner_dir) == token
         assert [r.runner_id for r in service.state.list_runners()] == [added.runner_id]
+        assert _host_runner_id(runner_dir) == added.runner_id
 
-        service.reset()  # the hub's data is reset: the token init wrote is unknown here now
+        service.reset()  # the hub's data is reset: the token init sealed is unknown here now
         env_before = (runner_dir / ".env").read_bytes()
 
         refused = init()
@@ -228,10 +224,9 @@ def test_runner_init_reuses_its_token_and_re_adds_after_a_hub_reset_only_with_al
         readded = init("--allow-readd")
         assert readded.returncode == 0, readded.stderr
         [fresh] = service.state.list_runners()
-        fresh_token = _env_token(runner_dir)
-        assert fresh_token is not None and fresh_token != token
-        assert service.identity(fresh_token).runner_id == fresh.runner_id != added.runner_id
+        assert fresh.runner_id != added.runner_id
         assert _host_runner_id(runner_dir) == fresh.runner_id
+        assert not _env_runner_token_lines(runner_dir)
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -267,8 +262,10 @@ class _RealRunner:
         self._bin = _require_runner_bin()
         self._env = {**_scrubbed_env(), "BZ_HUB_URL": hub_url}
 
-    def run(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([str(self._bin), *args], env=self._env, capture_output=True, text=True, timeout=30)
+    def run(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(self._bin), *args], env=self._env, input=stdin, capture_output=True, text=True, timeout=30
+        )
 
     def init(self, *flags: str) -> subprocess.CompletedProcess[str]:
         return self.run("init", str(self.dir), *flags)
@@ -325,7 +322,7 @@ def test_a_real_runner_re_added_after_a_hub_reset_sets_its_old_store_aside_befor
         old_runner_id = _added_runner_id(service)
         assert _stored_runner_id(runner.store) == old_runner_id
 
-        service.reset()  # the hub's data is reset: the token in .env names no runner here now
+        service.reset()  # the hub's data is reset: the sealed token names no runner here now
         siblings_before = runner.siblings()
 
         readded = runner.init("--allow-readd")
@@ -358,19 +355,19 @@ def test_a_real_runner_restarted_over_a_token_its_hub_knows_keeps_its_store(tmp_
         _disable_external_usage_network_call(runner.dir)
         runner.tick()
         runner_id = _added_runner_id(service)
-        token = _env_token(runner.dir)
 
         restarted = runner.init()
         assert restarted.returncode == 0, restarted.stderr
-        assert _env_token(runner.dir) == token
         assert _added_runner_id(service) == runner_id
+        assert _host_runner_id(runner.dir) == runner_id
         assert runner.set_aside() == []
         assert _stored_runner_id(runner.store) == runner_id
 
 
 def test_runner_store_reset_moves_a_real_runners_store_aside_and_leaves_a_fresh_one_at_head(tmp_path: Path) -> None:
     """``blizzard runner store reset <dir>`` moves the store aside, deleting nothing, and migrates a fresh
-    store in its place: one the runner's next tick opens and registers into as the same runner."""
+    store in its place: one the runner's next tick, once its token is set again, opens and registers into as the
+    same runner."""
     with _serving_mock_hub() as (hub_url, service):
         runner = _RealRunner(tmp_path / "runner", hub_url)
         first = runner.init()
@@ -392,6 +389,11 @@ def test_runner_store_reset_moves_a_real_runners_store_aside_and_leaves_a_fresh_
         assert _stored_runner_id(runner.store) is None
         assert _tables(runner.store) == _tables(aside), "the fresh store is not migrated to the set-aside one's head"
 
+        # The runner's sealed token went aside with the store: mint it a new one and seal it in the fresh store.
+        sealed = runner.run(
+            "token", "set", "--runner", _RUNNER_NAME, str(runner.dir), stdin=service.enroll(runner_id).token
+        )
+        assert sealed.returncode == 0, sealed.stderr
         runner.tick()  # a store behind head is refused at startup, so this tick proves the fresh one current
         assert _stored_runner_id(runner.store) == runner_id
-        assert _env_token(runner.dir) is not None
+        assert _host_runner_id(runner.dir) == runner_id
