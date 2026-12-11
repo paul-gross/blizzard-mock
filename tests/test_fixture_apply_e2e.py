@@ -313,7 +313,7 @@ def test_prefixes_create_distinct_repositories_in_first_tenant(target: FixtureAp
     assert export(target, second) == second_before
 
 
-def test_adopts_existing_v2_shell_without_duplicate_slugs(target: FixtureApplyEnvironment) -> None:
+def test_adopts_an_existing_shell_without_duplicate_slugs(target: FixtureApplyEnvironment) -> None:
     document = shell(target)
     tenant = get(target, "/api/me")["tenants"][0]["tenant_id"]
     headers = {"X-Blizzard-Tenant": tenant}
@@ -325,8 +325,9 @@ def test_adopts_existing_v2_shell_without_duplicate_slugs(target: FixtureApplyEn
     )
     assert secret.status_code == 201, secret.text
     legacy = {
-        "version": 2,
+        "version": 3,
         "forges": [{"slug": "mock", "kind": "github", "api_base": target.env["BZ_FORGE_URL"]}],
+        "credentials": [{"slug": "mock-forge", "forge": "mock", "binding": "github.token", "secret": "mock-forge"}],
         "work_sources": [
             {
                 "slug": name,
@@ -334,7 +335,7 @@ def test_adopts_existing_v2_shell_without_duplicate_slugs(target: FixtureApplyEn
                 "provider": "github",
                 "locator": f"blizzard/{name}",
                 "forge": "mock",
-                "secret": "mock-forge",
+                "credential": "mock-forge",
             }
             for name in ("toy-api", "toy-web")
         ],
@@ -346,7 +347,7 @@ def test_adopts_existing_v2_shell_without_duplicate_slugs(target: FixtureApplyEn
                 "owner": "blizzard",
                 "repo": name,
                 "base_branch": "main",
-                "secret_name": "mock-forge",
+                "credential": "mock-forge",
             }
             for name in ("toy-api", "toy-web")
         ],
