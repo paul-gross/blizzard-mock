@@ -533,18 +533,19 @@ def holds(target: FixtureApplyEnvironment) -> None:
     assert (held.returncode, held.stdout.strip()) == (0, "invariants hold"), held.stdout + held.stderr
 
 
-def land_polls(target: FixtureApplyEnvironment) -> int:
-    """How many wait polls the hub has recorded at hub command nodes, across every chunk."""
+def hub_node_polls(target: FixtureApplyEnvironment) -> int:
+    """How many wait polls the hub has recorded at hub command nodes, across every chunk. The delivery world's only
+    hub command node that waits is the land node, so its polls are what move this count."""
     with sqlite3.connect(Path(target.env["BZ_HUB_RUNTIME"]) / "data/hub.db") as db:
         return db.execute("SELECT COUNT(*) FROM hub_node_poll").fetchone()[0]
 
 
-def land_polled(target: FixtureApplyEnvironment, before: int, wanted: int) -> None:
-    """Run the hub's passes until its land node has been polled ``wanted`` times since ``before``."""
+def hub_node_polled(target: FixtureApplyEnvironment, before: int, wanted: int) -> None:
+    """Run the hub's passes until its hub command nodes have been polled ``wanted`` times since ``before``."""
     deadline = time.monotonic() + 60
-    while land_polls(target) - before < wanted:
+    while hub_node_polls(target) - before < wanted:
         assert time.monotonic() < deadline, (
-            f"the land node was polled {land_polls(target) - before} times, not {wanted}"
+            f"the land node was polled {hub_node_polls(target) - before} times, not {wanted}"
         )
         for name in ("cadence", "event_derivation", "forge_status", "close_drain"):
             request_pass(target, name)
@@ -564,7 +565,7 @@ def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second
     assert applied["created"]["chunk"] == 4 and applied["unreconciled"] == [], applied
     tenant = next(row["tenant_id"] for row in get(target, "/api/admin/tenants") if row["name"] == DELIVERY_TENANT)
     holds(target)
-    polled_before = land_polls(target)
+    polled_before = hub_node_polls(target)
     pulls = {
         repo: {pull["head"]["ref"]: pull for pull in forge(target, f"/repos/blizzard/{repo}/pulls?state=all")}
         for repo in ("toy-api", "toy-web", "ledger")
@@ -603,7 +604,7 @@ def test_delivery_reads_back_lands_on_the_origin_survives_hub_polls_and_a_second
         6,
     )
     # The land node answers at least twice, and the hub's passes run, before the chunks are read again.
-    land_polled(target, polled_before, 2)
+    hub_node_polled(target, polled_before, 2)
     holds(target)
     after = delivered(target, tenant)
     assert {label: (row["status"], row["current_node_name"]) for label, row in after.items()} == {
