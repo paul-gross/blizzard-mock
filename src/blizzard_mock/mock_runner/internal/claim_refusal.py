@@ -8,29 +8,30 @@ ClaimRefusal = Literal["terminal", "dependency", "incompatible", "conflict", "pa
 
 
 class _Claim(BaseModel):
-    chunk_id: str
-    detail: str = ""
+    title: str
+    detail: str
+    instance: str
+    status: int
 
 
 class _Terminal(_Claim):
-    status: str
+    chunk_status: str
 
 
 class _Dependency(_Claim):
-    prerequisite_chunk_id: str
+    pass
 
 
 class _Incompatible(_Claim):
-    incompatible_runner_id: str
-    reason: str = "capability"
+    reason: str
 
 
 class _Conflict(_Claim):
-    held_by_runner_id: str
+    pass
 
 
 class _Paused(_Claim):
-    runner_id: str
+    pass
 
 
 _MODELS: dict[str, type[_Claim]] = {
@@ -40,36 +41,27 @@ _MODELS: dict[str, type[_Claim]] = {
     "conflict": _Conflict,
     "paused": _Paused,
 }
-_TYPES: dict[tuple[int, str], ClaimRefusal] = {
-    (409, "urn:blizzard:problem:claim-terminal"): "terminal",
-    (409, "urn:blizzard:problem:claim-not-ready"): "terminal",
-    (409, "urn:blizzard:problem:claim-dependency"): "dependency",
-    (409, "urn:blizzard:problem:claim-incompatible"): "incompatible",
-    (409, "urn:blizzard:problem:claim-conflict"): "conflict",
-    (403, "urn:blizzard:problem:claim-paused"): "paused",
-    (403, "urn:blizzard:problem:claim-runner-retired"): "paused",
-    (403, "urn:blizzard:problem:claim-runner-unregistered"): "paused",
-    (403, "urn:blizzard:problem:claim-runner-version-refused"): "paused",
+_TYPES: dict[str, ClaimRefusal] = {
+    "urn:blizzard:problem:claim-terminal": "terminal",
+    "urn:blizzard:problem:claim-not-ready": "terminal",
+    "urn:blizzard:problem:claim-dependency": "dependency",
+    "urn:blizzard:problem:claim-incompatible": "incompatible",
+    "urn:blizzard:problem:claim-conflict": "conflict",
+    "urn:blizzard:problem:claim-paused": "paused",
+    "urn:blizzard:problem:claim-runner-retired": "paused",
+    "urn:blizzard:problem:claim-runner-unregistered": "paused",
+    "urn:blizzard:problem:claim-runner-version-refused": "paused",
 }
 
 
 def classify_claim_refusal(status: int, body: dict[str, Any]) -> ClaimRefusal:
-    """Classify only a recognized status/type pair; legacy fallback requires no type."""
-    if status not in (403, 409):
-        return "unexpected"
-    if "type" in body:
-        kind = body["type"]
-        refusal = _TYPES.get((status, kind), "unexpected") if isinstance(kind, str) else "unexpected"
-    elif status == 403:
-        refusal = "paused"
-    elif "status" in body:
-        refusal = "terminal"
-    elif "prerequisite_chunk_id" in body:
-        refusal = "dependency"
-    elif "incompatible_runner_id" in body:
-        refusal = "incompatible"
-    else:
-        refusal = "conflict"
+    """Classify a canonical problem on a non-success, non-server-error response."""
+    kind = body.get("type")
+    refusal = (
+        _TYPES.get(kind, "unexpected")
+        if isinstance(kind, str) and not 200 <= status < 300 and status < 500
+        else "unexpected"
+    )
     if refusal != "unexpected":
         try:
             _MODELS[refusal].model_validate(body)

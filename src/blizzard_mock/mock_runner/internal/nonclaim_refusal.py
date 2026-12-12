@@ -21,7 +21,7 @@ class _Version(BaseModel):
 
 
 def classify_nonclaim_refusal(status: int, body: dict[str, Any]) -> _Kind:
-    """Recognize known status/type pairs; only an absent type permits legacy parsing."""
+    """Recognize known status/type pairs."""
     candidates: dict[int, tuple[str, _Kind, type[BaseModel]]] = {
         401: ("urn:blizzard:problem:runner-identity", "identity", _Identity),
         409: ("urn:blizzard:problem:runner-version", "version", _Version),
@@ -30,7 +30,7 @@ def classify_nonclaim_refusal(status: int, body: dict[str, Any]) -> _Kind:
     if candidate is None:
         return "unexpected"
     kind, name, model = candidate
-    if "type" in body and body["type"] != kind:
+    if body.get("type") != kind:
         return "unexpected"
     try:
         model.model_validate(body)

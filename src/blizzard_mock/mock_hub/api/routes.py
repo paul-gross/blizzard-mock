@@ -246,9 +246,26 @@ def _claim_refusal(
     if legacy is not None:
         service.levers.consume(legacy)
         return JSONResponse(status_code=status, content=content)
-    problem = {"type": f"urn:blizzard:problem:{kind}", "title": title, "instance": "/api/fleet/routes", **content}
-    if status in (403, 404):
-        problem["status"] = status
+    problem = {
+        "type": f"urn:blizzard:problem:{kind}",
+        "title": title,
+        "detail": content["detail"],
+        "instance": "/api/fleet/routes",
+        "status": status,
+    }
+    if kind in ("claim-terminal", "claim-not-ready"):
+        problem["chunk_status"] = content["status"]
+    if kind == "claim-incompatible":
+        problem["reason"] = content["reason"]
+        if content["reason"] == "targets":
+            problem["detail"] = "runner prepared its environments at repository targets that are not the chunk's"
+        elif content["reason"] == "environment":
+            problem["detail"] = "runner cannot satisfy the chunk's environment demand"
+        elif content["reason"] == "project":
+            detail = str(content["detail"])
+            problem["detail"] = "runner does not serve the chunk's project " + detail.removeprefix(
+                "runner does not serve project "
+            ).strip("'")
     return JSONResponse(status_code=status, content=problem, media_type="application/problem+json")
 
 
@@ -541,6 +558,8 @@ def _resource_refusal(
     if legacy is not None:
         service.levers.consume(legacy)
         return JSONResponse(status_code=status, content=content)
+    if kind == "release-refusal":
+        content = {key: value for key, value in content.items() if key != "chunk_id"}
     return JSONResponse(
         status_code=status,
         media_type="application/problem+json",

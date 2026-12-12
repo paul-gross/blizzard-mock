@@ -290,7 +290,8 @@ def test_driver_absorbs_a_dependency_unmet_claim_denial(stack: tuple[TestClient,
 
     assert claim["claimed"] is False
     assert claim["status"] == 409
-    assert claim["response"]["prerequisite_chunk_id"] == "ch_prereq"
+    assert claim["refusal"] == "dependency"
+    assert "prerequisite_chunk_id" not in claim["response"]
 
 
 @pytest.mark.parametrize(
@@ -300,7 +301,7 @@ def test_driver_absorbs_a_dependency_unmet_claim_denial(stack: tuple[TestClient,
         (
             {
                 "type": "urn:blizzard:problem:claim-dependency",
-                "title": "Blocked",
+                "title": 42,
                 "detail": "blocked",
                 "instance": "/api/fleet/routes",
                 "prerequisite_chunk_id": "ch_1",
@@ -331,10 +332,10 @@ def test_driver_reports_refusals_without_reinterpreting_them(body: dict[str, obj
 @pytest.mark.parametrize(
     ("status", "kind", "fields", "expected"),
     [
-        (409, "claim-terminal", {"status": "done"}, "terminal"),
-        (409, "claim-not-ready", {"status": "paused"}, "terminal"),
+        (409, "claim-terminal", {"chunk_status": "done"}, "terminal"),
+        (409, "claim-not-ready", {"chunk_status": "paused"}, "terminal"),
         (409, "claim-dependency", {"prerequisite_chunk_id": "ch_p"}, "dependency"),
-        (409, "claim-incompatible", {"incompatible_runner_id": "rn_1"}, "incompatible"),
+        (409, "claim-incompatible", {"reason": "capability"}, "incompatible"),
         (409, "claim-conflict", {"held_by_runner_id": "rn_1"}, "conflict"),
         (403, "claim-paused", {"runner_id": "rn_1"}, "paused"),
         (403, "claim-runner-retired", {"runner_id": "rn_1"}, "paused"),
@@ -346,7 +347,7 @@ def test_driver_reports_refusals_without_reinterpreting_them(body: dict[str, obj
 def test_claim_refusal_classification(
     status: int, kind: str, fields: dict[str, object], expected: str, typed: bool
 ) -> None:
-    body = {"chunk_id": "ch_1", "detail": "refused", **fields}
+    body = {"title": "Denied", "detail": "refused", "instance": "/api/fleet/routes", "status": status, **fields}
     if typed:
         body["type"] = f"urn:blizzard:problem:{kind}"
     gateway = HttpxHubGateway(
@@ -357,19 +358,57 @@ def test_claim_refusal_classification(
     )
     runner = TestClient(create_runner_app(gateway=gateway, clock=FixedClock(datetime(2026, 7, 13, tzinfo=UTC))))
     result = runner.post("/_drive/claim", json={"chunk_id": "ch_1"}).json()
-    assert result["refusal"] == expected
+    assert result["refusal"] == (expected if typed else "unexpected")
     assert result["response"] == body
 
 
-def test_claim_refusal_type_takes_precedence_and_legacy_uses_status_first() -> None:
+def test_claim_refusal_requires_canonical_type() -> None:
     from blizzard_mock.mock_runner.internal.claim_refusal import classify_claim_refusal
 
-    body = {"chunk_id": "ch_1", "status": "done", "prerequisite_chunk_id": "ch_p"}
-    assert classify_claim_refusal(409, body) == "terminal"
+    body = {
+        "title": "Denied",
+        "detail": "denied",
+        "instance": "/api/fleet/routes",
+        "status": 409,
+        "chunk_status": "done",
+        "prerequisite_chunk_id": "ch_p",
+    }
+    assert classify_claim_refusal(409, body) == "unexpected"
     assert classify_claim_refusal(409, {**body, "type": "urn:blizzard:problem:claim-dependency"}) == "dependency"
     assert classify_claim_refusal(409, {**body, "type": None}) == "unexpected"
-    assert classify_claim_refusal(403, {**body, "type": "urn:blizzard:problem:claim-dependency"}) == "unexpected"
+    assert classify_claim_refusal(403, {**body, "type": "urn:blizzard:problem:claim-dependency"}) == "dependency"
     assert classify_claim_refusal(409, {"type": "urn:blizzard:problem:claim-dependency"}) == "unexpected"
+
+
+@pytest.mark.parametrize(
+    ("transport", "expected"), [(200, "unexpected"), (302, "dependency"), (403, "dependency"), (500, "unexpected")]
+)
+@pytest.mark.parametrize("body_status", [403, 409])
+def test_claim_refusal_dispatches_by_type(transport: int, expected: str, body_status: int) -> None:
+    from blizzard_mock.mock_runner.internal.claim_refusal import classify_claim_refusal
+
+    body = {
+        "type": "urn:blizzard:problem:claim-dependency",
+        "title": "Denied",
+        "detail": "denied",
+        "instance": "/api/fleet/routes",
+        "status": body_status,
+    }
+    assert classify_claim_refusal(transport, body) == expected
+
+
+@pytest.mark.parametrize("status", [None, "invalid", [], {}])
+def test_claim_refusal_rejects_invalid_body_status(status: object) -> None:
+    from blizzard_mock.mock_runner.internal.claim_refusal import classify_claim_refusal
+
+    body = {
+        "type": "urn:blizzard:problem:claim-dependency",
+        "title": "Denied",
+        "detail": "denied",
+        "instance": "/api/fleet/routes",
+    }
+    assert classify_claim_refusal(409, body) == "unexpected"
+    assert classify_claim_refusal(409, {**body, "status": status}) == "unexpected"
 
 
 def test_driver_absorbs_a_claim_incompatible_denial(stack: tuple[TestClient, TestClient]) -> None:
@@ -384,7 +423,8 @@ def test_driver_absorbs_a_claim_incompatible_denial(stack: tuple[TestClient, Tes
 
     assert claim["claimed"] is False
     assert claim["status"] == 409
-    assert claim["response"]["incompatible_runner_id"] == "runner-mock"
+    assert claim["refusal"] == "incompatible"
+    assert "incompatible_runner_id" not in claim["response"]
 
 
 def test_drive_claim_next_reaches_past_a_marked_head_by_default(stack: tuple[TestClient, TestClient]) -> None:

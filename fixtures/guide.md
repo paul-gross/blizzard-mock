@@ -385,8 +385,8 @@ On the reference machine, `amd-9950x-fedora`, with a sqlite hub store that held 
 `copies` no longer stops on the hub's urgencies read: it passes copy 597 and reaches copy 890, 89,000 chunks over 890
 projects, with the last apply taking 6.8 seconds. It then stops on the mock forge, whose seed request outlasts the
 fixture client's five-second timeout as the forge's state grows: the apply exits `4` with `forge request failed`.
-Rerunning reapplies every earlier copy, each as a no-op at about 6 seconds, and can stop the same way. Use `single` for a
-world of 100,000 chunks.
+Rerunning reapplies every earlier copy, each as a no-op at about 6 seconds, and can stop the same way. Use `single` for
+a world of 100,000 chunks.
 
 Applied by hand, the world needs a `--prefix`, which is what creates its forge repository, in a tenant holding the env
 shell's forge and credential.
