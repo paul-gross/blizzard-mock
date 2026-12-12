@@ -38,7 +38,7 @@ from . import delivery
 from .compare import Declared, differences
 from .delivery import DeliveryRefusal, PlannedPull
 from .held import HeldChunk, derive_status
-from .rows import records_runner
+from .rows import environments_of, records_runner
 from .self_runner import (
     SELF,
     HeldMirror,
@@ -217,6 +217,17 @@ class _World:
             return HeldRunner(frozenset(served), frozenset(declared.gates))
         return self.snapshot.runners.get(key)
 
+    def workspace(self, key: str, project: str) -> str:
+        """The workspace runner ``key`` binds to ``project``, else its key, which a runner registers as its own."""
+        declared = self.declared("runner", key)
+        bound: Mapping[str, str]
+        if isinstance(declared, Runner):
+            bound = {item.project: item.workspace for item in declared.bindings}
+        else:
+            held = self.snapshot.runners.get(key)
+            bound = {} if held is None else held.workspaces
+        return bound.get(project, key)
+
     def username(self, key: str) -> str | None:
         declared = self.declared("person", key)
         return declared.username if isinstance(declared, Person) else self.snapshot.people.get(key)
@@ -249,6 +260,16 @@ def _validate_chunk(entry: _Entry) -> None:
         for position, question in enumerate(chunk.questions):
             if question.answer is None:
                 raise entry.refuse(("questions", position), "an open question makes the hub derive waiting_on_human")
+    environments = environments_of(chunk)
+    for index, name in enumerate(environments):
+        if name in environments[:index]:
+            raise entry.refuse(("environments", index), f"environments names {name} more than once")
+    if environments and chunk.runner is None:
+        raise entry.refuse(("environments",), "a chunk with no runner holds no route for its environments")
+    if environments and chunk.runner == SELF:
+        raise entry.refuse(
+            ("environments",), "runner self binds one environment per chunk, so its route holds no others"
+        )
     visited = set(visited_nodes(chunk))
     for index, artifact in enumerate(chunk.artifacts):
         if artifact.node not in visited:
@@ -330,6 +351,7 @@ class ActivityHandler:
         world = _World(self._reader.snapshot(graphs, references), declarations)
         snapshot = world.snapshot
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
+        _check_environments(resolved)
         self._check_work(resolved, world)
         resolved = self._check_pulls(resolved, world)
         # A held chunk no apply recorded reads back by its id, so it is renamed to the key declaring it.
@@ -508,6 +530,10 @@ class ActivityHandler:
             if world.repository(name) is None:
                 raise entry.refuse(("repositories", index), f"unresolved repository reference {name}")
         work = self._work(entry, world, sources)
+        if environments_of(chunk) and any(ref.kind == "hub_item" for ref in work):
+            raise entry.refuse(
+                ("environments",), "the hub already minted this hub item's chunk, so its environments cannot be set"
+            )
         for index, name in enumerate(chunk.after):
             if world.declared("chunk", name) is None and name not in snapshot.chunks:
                 raise entry.refuse(("after", index), f"unresolved chunk reference {name}")
@@ -581,6 +607,7 @@ class ActivityHandler:
             mirror,
             self_runner,
             tuple(usage),
+            world.workspace(chunk.runner, project) if environments_of(chunk) and chunk.runner is not None else None,
         )
 
     def _timeline(
@@ -857,6 +884,8 @@ class ActivityHandler:
             "send": tuple(pull for pull in item.pulls if pull.held is None),
             "usage": item.usage,
         }
+        if item.workspace is not None:
+            context["workspace"] = item.workspace
         if hub_item is not None:
             context["hub_item"] = hub_item
         if item.self_runner is not None:
@@ -952,11 +981,26 @@ class _Resolved:
     mirror: MirrorPlan | None = None
     self_runner: SelfRunner | None = None
     usage: tuple[PlannedUsage, ...] = ()
+    #: The workspace a chunk declaring environments records its route in.
+    workspace: str | None = None
 
 
 def _unwritten(chunk: Chunk) -> Intention:
     """A chunk to be written that is not, since what the forge holds of it differs from its declaration."""
     return Intention("chunk", chunk.key, "unreconciled", context={"record": chunk, "unwritten": True})
+
+
+def _check_environments(resolved: Sequence[_Resolved]) -> None:
+    """Refuse an environment another declared chunk's live route already holds in the same workspace."""
+    holders: dict[tuple[str, str], str] = {}
+    for item in resolved:
+        chunk = item.entry.chunk
+        for index, name in enumerate(environments_of(chunk)):
+            other = holders.setdefault((str(item.workspace), name), chunk.key)
+            if other != chunk.key:
+                raise item.entry.refuse(
+                    ("environments", index), f"environment {name} is already held by chunk {other} in {item.workspace}"
+                )
 
 
 def _hold_dependents(resolved: Sequence[_Resolved], intentions: list[Intention], found: list[Difference]) -> None:

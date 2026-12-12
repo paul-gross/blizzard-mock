@@ -11,6 +11,7 @@ chunks:
     status: running
     node: build
     runner: hosted
+    environments: [full-env-1, full-env-2]
     questions:
       - {text: 'Retry or skip?', at: -40m, answer: {text: Retry., by: dana, at: -30m, delivered: true}}
     usage:
@@ -30,6 +31,7 @@ chunks:
     status: delivering
     node: deliver
     runner: hosted
+    environments: [full-env-3]
     history:
       - {node: build, at: -5h, choice: built, reason: Tests pass.}
       - {node: signoff, at: -4h, choice: approve}
@@ -55,7 +57,8 @@ chunks:
     runner: hosted
     history: [{node: build, at: -2d}, {node: signoff, at: -2d+40m}, {node: deliver, at: -2d+1h}]
     pull_requests: [{repo: toy-api, branch: full/done, state: merged, at: -2d+1h10m, body: Merged.}]
-  - {key: pa, work: [held], status: paused, node: build, paused: {at: -1d, by: lee}}
+  - {key: pa, work: [held], status: paused, node: build, runner: hosted, environments: [full-env-4],
+     paused: {at: -1d, by: lee}}
   - key: wq
     work: [asked]
     status: waiting_on_human
@@ -72,12 +75,14 @@ chunks:
     status: waiting_on_human
     node: build
     runner: hosted
+    environments: [full-env-5]
     decision: {imposed_by: hosted}
   - key: nh
     work: [stuck]
     status: needs_human
     node: build
     runner: self
+    environments: []               # runner self binds one environment of its own
     escalation: {cause: retries-exhausted, at: -1h, detail: Three attempts failed.}
     takeover: {by: dana, at: -50m}
     transcript: {generate: {turns: 2}, finalized: true}

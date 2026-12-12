@@ -176,7 +176,7 @@ class ActivityRecords:
             contents=cast(Mapping[int, str], context["contents"]),
             workspace=cast(SelfRunner, context["self"]).workspaces[project]
             if chunk.runner == SELF
-            else chunk.runner or "workspace",
+            else str(context.get("workspace") or chunk.runner or "workspace"),
         )
 
 

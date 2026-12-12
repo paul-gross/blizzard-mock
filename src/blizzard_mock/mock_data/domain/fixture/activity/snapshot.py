@@ -59,10 +59,12 @@ def hub_item_chunks(ledger: Iterable[LedgerEntry], tenant: str) -> dict[str, str
 
 @dataclass(frozen=True)
 class HeldRunner:
-    """A runner the env holds: the project slugs it serves and the node names it imposes a gate at."""
+    """A runner the env holds: the project slugs it serves, the node names it imposes a gate at, and the workspace a
+    hosted runner binds each project to."""
 
     projects: frozenset[str]
     gates: frozenset[str]
+    workspaces: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 @dataclass(frozen=True)

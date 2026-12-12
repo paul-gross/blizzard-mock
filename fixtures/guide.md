@@ -13,11 +13,11 @@ running:
 uv run blizzard-mock-data starter --env my-env
 ```
 
-It runs `reset --env my-env`, then applies [`starter/`](starter/): chunks in every status (one resumed after its answer was delivered), a fleet of runners, a forge
-backlog with issues not yet ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a
-takeover, and transcripts. What the env's hub, mock forge, and fixture workspace held before is gone, apart from what a
-reset keeps: tenants with their `default` project and urgency, people, memberships, and hub-wide settings. Nothing runs
-it on `winter provision`.
+It runs `reset --env my-env`, then applies [`starter/`](starter/): chunks in every status (one resumed after its answer
+was delivered, one whose route holds two environments), a fleet of runners, a forge backlog with issues not yet
+ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a takeover, and transcripts. What
+the env's hub, mock forge, and fixture workspace held before is gone, apart from what a reset keeps: tenants with their
+`default` project and urgency, people, memberships, and hub-wide settings. Nothing runs it on `winter provision`.
 
 It exits `2` before any write when the hub, forge, or runner is down, naming that service. A reset that does not finish
 ends it with the reset's code; otherwise the code is the apply's (below), or `3` when only the env shell was left
@@ -83,13 +83,13 @@ missing graph reference then fails with exit 4, leaving the tenant and ledger re
 definition colliding with a packaged graph can instead be reported unreconciled.
 
 `--prefix` rewrites declared keys and their references, and an activity pull request's and `git_commit` artifact's
-`branch`, allowing separate prefixed copies against the env's shared repositories. `--seed` accepts an integer (default
-`1`) and affects generated filler, including proposal bodies; it does not determine invitation tokens.
-`--report text|json` selects output, defaulting to text. `check` plans without writing, including without creating a
-ledger. `apply` creates missing records and adopts existing ones; it does not delete omitted records or overwrite
-ordinary differences. Declared differences are reported as unreconciled, while omitted fields are not compared. On first
-adoption only, declared changes to the tenant's `default` project and `standard` urgency are allowed; later applies
-compare them normally.
+`branch` and a chunk's `environments`, allowing separate prefixed copies against the env's shared repositories. `--seed`
+accepts an integer (default `1`) and affects generated filler, including proposal bodies; it does not determine
+invitation tokens. `--report text|json` selects output, defaulting to text. `check` plans without writing, including
+without creating a ledger. `apply` creates missing records and adopts existing ones; it does not delete omitted records
+or overwrite ordinary differences. Declared differences are reported as unreconciled, while omitted fields are not
+compared. On first adoption only, declared changes to the tenant's `default` project and `standard` urgency are allowed;
+later applies compare them normally.
 
 Existing active secrets are adopted by name. Secret values are write-only, so an adopted secret's plaintext cannot be
 compared with the fixture; a successful report does not establish equality of those values.
@@ -223,18 +223,26 @@ answer's `delivered: true` records that the agent resumed with it, a second afte
 question on a `waiting_on_human` chunk, when the agent resumed and asked again. Every question on a `running` chunk must
 be answered, since an open one derives `waiting_on_human`. Declared questions date a chunk on either status.
 
+`environments` are accepted on the claimed statuses, `running`, `delivering`, `paused`, `waiting_on_human` and
+`needs_human`: the ids the chunk's live route holds, in order, its `environments_wanted` set to their count. The route
+is recorded in the workspace the chunk's runner binds its project to, else under the runner's key. A chunk declaring
+none holds a route with no environments and the hub's default of one wanted.
+
 A chunk is refused at its line before any write when the hub would derive another status or the invariants would fail: a
-`waiting_on_human` chunk whose questions are all answered; a `running` chunk with an open question or at a hub node; a runner node or
-`needs_human` with no runner, except an unclaimed `paused` or `stopped` chunk at the entry node; a node or choice its
-graph lacks; history times that do not strictly ascend; an artifact at a node the chunk never visits, or an asset with
-no `content`; a runner that does not serve the project; a decision at a node no human judges and its runner does not
-gate; a `done` or `stopped` chunk whose issue the forge holds open; an issue with no linked work source or two live
-chunks on one issue; a runner the chunk would not record, holding no route and no visit at a runner node; `work` or
-`after` naming a thing twice; and an `after` cycle or unresolved reference.
+`waiting_on_human` chunk whose questions are all answered; a `running` chunk with an open question or at a hub node; a
+runner node or `needs_human` with no runner, except an unclaimed `paused` or `stopped` chunk at the entry node; a node
+or choice its graph lacks; history times that do not strictly ascend; an artifact at a node the chunk never visits, or
+an asset with no `content`; a runner that does not serve the project; a decision at a node no human judges and its
+runner does not gate; a `done` or `stopped` chunk whose issue the forge holds open; an issue with no linked work source
+or two live chunks on one issue; a runner the chunk would not record, holding no route and no visit at a runner node;
+`work`, `after` or `environments` naming a thing twice; an environment another chunk of the apply holds in the same
+workspace; `environments` on a chunk with no runner, run by `self`, or naming a hub item; and an `after` cycle or
+unresolved reference.
 
 A held chunk is compared on every declared field except `repositories` and relative times, with its status derived from
-facts; a difference is unreconciled under its field path and nothing is written for it. A chunk naming a hub item adopts
-the chunk the hub minted for it and writes its declared state onto it only while the chunk is as the hub minted it.
+facts; a difference is unreconciled under its field path and nothing is written for it. A claimed chunk's live route is
+compared on `environments` in order, an undeclared one as none. A chunk naming a hub item adopts the chunk the hub
+minted for it and writes its declared state onto it only while the chunk is as the hub minted it.
 
 ### Delivery
 
@@ -430,9 +438,9 @@ uses `BZ_FORGE_PORT` and `BZ_BASE_BRANCH`: supply both when parsing files that r
 performed.
 
 The prefix transform takes a prefix and the complete set of supplied documents. It rewrites declared identities and
-references to those declarations, and prefixes the `branch` of each activity pull request and `git_commit` artifact;
-references to undeclared records remain unchanged. It does not rewrite arbitrary text, forge identities, repository
-owners, or the reserved `self` reference. The source documents remain reusable.
+references to those declarations, and prefixes the `branch` of each activity pull request and `git_commit` artifact and
+each chunk's `environments`; references to undeclared records remain unchanged. It does not rewrite arbitrary text,
+forge identities, repository owners, or the reserved `self` reference. The source documents remain reusable.
 
 Time values include `now`, absolute timestamps, and relative offsets such as `-3h`, `-2d4h`, `-2d+40m`, and `+40m`.
 `check` and `apply` resolve `now` and offsets against the instant they run. Filler declarations can generate text,

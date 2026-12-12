@@ -10,7 +10,7 @@ from datetime import datetime
 
 from ...hub.artifact_seed import GIT_COMMIT
 from ..application import Difference
-from ..models import Chunk, Done, NeedsHuman, Paused, Question, Running, Stopped, WaitingOnHuman
+from ..models import Chunk, Claimed, Done, NeedsHuman, Paused, Question, Running, Stopped, WaitingOnHuman
 from ..time import is_relative, resolve_fixture_instant
 from .held import HeldArtifact, HeldChunk, HeldQuestion, derive_status
 from .usage_events.usage import PlannedUsage, usage_differences
@@ -242,6 +242,8 @@ def differences(declared: Declared, held: HeldChunk) -> list[Difference]:
     _work(found, declared, held)
     if "after" in chunk.model_fields_set:
         found.check("after", sorted(held.after), sorted(chunk.after))
+    if isinstance(chunk, Claimed):
+        found.check("environments", list(held.environments), chunk.environments)
     _artifacts(found, declared, held)
     _bounces(found, chunk, held)
     found.differences.extend(usage_differences(chunk, declared.usage, held.usage))

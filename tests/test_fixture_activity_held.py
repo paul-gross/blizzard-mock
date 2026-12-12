@@ -106,3 +106,18 @@ def test_the_transitions_read_back_as_the_nodes_visited_and_the_choices_out_of_t
     rows = {"transitions": [move("n1", "n2", 0, "built"), move("n2", "done", 1, "landed")]}
     held = held_chunk(CHUNK, rows, NAMES)
     assert (held.path, held.choices, held.done_from) == (("build", "deliver"), ("built", "landed"), "deliver")
+
+
+def test_the_live_routes_environments_read_back_in_the_order_recorded() -> None:
+    routes = [
+        {"route_id": "rt_old", "runner_id": "rn_1", "seq": 1},
+        {"route_id": "rt_live", "runner_id": "rn_1", "seq": 3},
+    ]
+    environments = [
+        {"id": 3, "route_id": "rt_live", "environment_id": "e1"},
+        {"id": 1, "route_id": "rt_old", "environment_id": "e0"},
+        {"id": 2, "route_id": "rt_live", "environment_id": "e2"},
+    ]
+    rows = {"route_created": routes, "route_released": [{"seq": 2}], "route_environments": environments}
+    assert held_chunk(CHUNK, rows, NAMES).environments == ("e2", "e1")
+    assert held_chunk(CHUNK, {**rows, "route_released": [{"seq": 4}]}, NAMES).environments == ()

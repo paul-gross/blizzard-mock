@@ -66,6 +66,7 @@ chunks:
     status: running
     node: build
     runner: box
+    environments: [proof-env-1, proof-env-2]
     questions: [{text: 'Resume?', at: -20m, answer: {text: Yes., by: dana, at: -15m, delivered: true}}]
   - {key: ps, work: [w4], status: paused, paused: {at: -1h, by: dana}}
   - key: wq
@@ -173,6 +174,9 @@ def test_activity_reads_back_in_each_status_and_a_second_apply_writes_nothing(
     assert found["toy-api#3"]["runner_name"] == "box"
     resumed = get(target, f"/api/chunks/{found['toy-api#3']['chunk_id']}", tenant)
     assert [(q["answered"], q["delivered"]) for q in resumed["questions"]] == [(True, True)]
+    assert resumed["route"]["environment_ids"] == ["proof-env-1", "proof-env-2"]
+    routed = found["toy-api#3"]
+    assert (routed["environment_count"], routed["environments_wanted"]) == (2, 2)
     assert found["toy-api#8"]["terminal"] is True
     assert found["toy-api#2"]["blocked"] is not None
     held = invariants(target)

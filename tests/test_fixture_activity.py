@@ -213,6 +213,18 @@ def test_every_refusal_beyond_the_models_names_its_file_and_line() -> None:
             "[{text: Q, at: -1m, answer: {text: A, by: dana, at: -2m, delivered: true}}]}",
             "an answer cannot precede its question",
         ),
+        (
+            "  - {key: c, work: [i1], status: running, node: build, runner: box, environments: [e1, e1]}",
+            "environments names e1 more than once",
+        ),
+        (
+            "  - {key: c, work: [i1], status: paused, environments: [e1], paused: {at: -1h, by: dana}}",
+            "no runner holds no route",
+        ),
+        (
+            "  - {key: c, work: [i1], status: running, node: build, runner: self, environments: [e1]}",
+            "runner self binds one environment per chunk",
+        ),
         ("  - {key: c, work: [i1], status: running, node: deliver, runner: box}", "derives delivering"),
         ("  - {key: c, work: [i1], status: running, node: build, runner: ghost}", "unresolved runner reference ghost"),
         ("  - {key: c, work: [i1], status: running, node: build, runner: away}", "does not serve project default"),
@@ -300,6 +312,25 @@ def test_every_refusal_beyond_the_models_names_its_file_and_line() -> None:
             plan(text)
 
 
+def test_an_environment_two_live_chunks_hold_in_one_workspace_is_refused_at_the_second() -> None:
+    chunks = (
+        "  - {key: a, work: [i1], status: running, node: build, runner: box, environments: [e1]}\n"
+        "  - {key: b, work: [i2], status: running, node: build, runner: box, environments: [e2, e1]}\n"
+    )
+    text = fixture(chunks)
+    with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:{line_of(text, 'key: b')}: .*held by chunk a in box"):
+        plan(text)
+    elsewhere = HeldRunner(frozenset({"default"}), frozenset(), {"default": "ws-2"})
+    runners = {"box": HeldRunner(frozenset({"default"}), frozenset()), "other": elsewhere}
+    assert (
+        plan(
+            fixture(chunks.replace("runner: box, environments: [e2", "runner: other, environments: [e2")),
+            runners=runners,
+        ).differences
+        == ()
+    )
+
+
 def test_an_after_cycle_and_duplicate_keys_are_refused_without_a_read() -> None:
     reader = Reader(world())
     cycle = fixture(
@@ -385,6 +416,9 @@ def test_a_hub_item_is_refused_beside_other_work_and_adopted_alone_on_the_hubs_g
     ]
     [item] = plan_with_backlog(sole, handlers).intentions
     assert (item.action, item.context["hub_item"]) == ("adopt-write", "hi")
+    routed = "  - {key: c, work: [hi], status: running, node: build, runner: box, environments: [e1]}\n"
+    with pytest.raises(ApplicationRefusal, match="its environments cannot be set"):
+        plan_with_backlog([documents[0], document(fixture(routed, "defaults: {graph: default-delivery}\n"))], handlers)
     elsewhere = [documents[0], document(fixture("  - {key: c, work: [hi], status: not_ready}\n"))]
     with pytest.raises(
         ApplicationRefusal, match="mints a hub item's chunk on graph default-delivery, not review-gated"
@@ -728,6 +762,17 @@ def test_a_held_running_chunks_answer_differing_on_delivery_is_unreconciled_unde
     undelivered = replace(delivered, answer=HeldAnswer("a", "dana", NOW))
     [difference] = comparing(chunk, replace(state, questions=(undelivered,))).differences
     assert (difference.field, difference.env, difference.fixture) == ("questions.0.answer.delivered", False, True)
+
+
+def test_a_held_chunks_environments_are_compared_in_order_and_undeclared_as_none() -> None:
+    chunk = "  - {key: c, work: [i1], status: running, node: build, runner: box, environments: [e1, e2]}\n"
+    state = held(live_route=True, runner="box", environments=("e1", "e2"))
+    assert comparing(chunk, state).differences == ()
+    [difference] = comparing(chunk, replace(state, environments=("e2", "e1"))).differences
+    assert (difference.field, difference.env, difference.fixture) == ("environments", ["e2", "e1"], ["e1", "e2"])
+    undeclared = "  - {key: c, work: [i1], status: running, node: build, runner: box}\n"
+    [difference] = comparing(undeclared, state).differences
+    assert (difference.field, difference.fixture) == ("environments", [])
 
 
 @pytest.mark.parametrize(

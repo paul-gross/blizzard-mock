@@ -59,6 +59,7 @@ chunks:
     status: delivering
     node: deliver
     runner: build-box-1
+    environments: [rack-a-env-1, rack-a-env-2]   # a route holding two environments
     pull_requests:
       - {repo: toy-web, branch: perf/responsive-images, state: open, checks: pending,
          title: Serve responsive product images, body: {generate: {paragraphs: 2}}}

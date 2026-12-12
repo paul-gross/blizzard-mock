@@ -144,6 +144,8 @@ class HeldChunk:
     bounces: tuple[tuple[str, datetime], ...] = ()
     #: Its usage rows in the order they were written.
     usage: tuple[HeldUsage, ...] = ()
+    #: The environments the live route holds, in the order they were recorded.
+    environments: tuple[str, ...] = ()
 
 
 def derive_status(held: HeldChunk) -> str:
@@ -389,7 +391,15 @@ def held_chunk(chunk: Mapping[str, object], rows: Rows, names: Names) -> HeldChu
         usage=tuple(
             _usage(row, names) for row in sorted(rows.get("usage_facts", ()), key=lambda row: int(str(row["id"])))
         ),
+        environments=_environments(rows, route),
     )
+
+
+def _environments(rows: Rows, route: Mapping[str, object] | None) -> tuple[str, ...]:
+    if route is None:
+        return ()
+    held = [row for row in rows.get("route_environments", ()) if row["route_id"] == route["route_id"]]
+    return tuple(str(row["environment_id"]) for row in sorted(held, key=lambda row: int(str(row["id"]))))
 
 
 def _cost(value: object) -> float | None:

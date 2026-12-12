@@ -13,6 +13,7 @@ from blizzard_mock.mock_data.domain.fixture.models import (
     GardeningFixture,
     GraphsFixture,
     RunnersFixture,
+    Running,
     ShellFixture,
 )
 from blizzard_mock.mock_data.domain.fixture.prefix import generated_event_key, prefix_fixtures
@@ -385,3 +386,20 @@ def test_two_prefixed_copies_declare_different_branches() -> None:
         ("b-feat/x", "b-feat/x", None, "b-person"),
     ]
     assert activity.chunks[0].pull_requests[0].branch == "feat/x"
+
+
+def test_a_prefix_prefixes_each_environment_a_chunk_declares() -> None:
+    activity = ActivityFixture.model_validate(
+        {
+            "fixture": 1,
+            "kind": "activity",
+            "name": "log",
+            "chunks": [
+                {"key": "c", "status": "running", "node": "build", "runner": "r", "work": ["i"], "environments": ["e1"]}
+            ],
+        }
+    )
+    [result] = prefix_fixtures([activity], "a-")
+    assert isinstance(result, ActivityFixture)
+    [chunk] = result.chunks
+    assert isinstance(chunk, Running) and chunk.environments == ["a-e1"]

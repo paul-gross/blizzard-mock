@@ -20,7 +20,7 @@ from ...hub.lease_seed import HUB_RUNNER_ID, compose_lease_rows
 from ...hub.question_seed import compose_question
 from ...ids import ARTIFACT_PREFIX, DEPENDENCY_PREFIX, TRANSITION_PREFIX
 from ..graph_structure import GraphStructure
-from ..models import Chunk, Done, NeedsHuman, Paused, Running, Stopped, WaitingOnHuman
+from ..models import Chunk, Claimed, Done, NeedsHuman, Paused, Running, Stopped, WaitingOnHuman
 from .delivery import PullFacts, commit_artifact, covering, delivery_rows, place_bounces
 from .snapshot import HUB_SOURCE
 from .timeline import (
@@ -107,6 +107,11 @@ def mint_anchor(chunk: Chunk, anchor: datetime, placement: Placement) -> tuple[d
             return anchor, declared - (anchor - created) - timedelta(seconds=1)
         return anchor, (created or first) - timedelta(seconds=1)
     return anchor, None
+
+
+def environments_of(chunk: Chunk) -> list[str]:
+    """The environments a chunk declares its live route holds."""
+    return chunk.environments if isinstance(chunk, Claimed) else []
 
 
 def records_runner(chunk: Chunk, timeline: Timeline) -> bool:
@@ -197,7 +202,7 @@ def _route_rows(placement: Placement, chunk: Chunk, timeline: Timeline, workspac
         return []
     live = chunk.status in CLAIMED or (isinstance(chunk, Done) and current is not None and current.owner != HUB)
     if live and current is not None:
-        return _route(placement, runner_id, workspace, current.entered, None, None)
+        return _route(placement, runner_id, workspace, current.entered, None, None, environments_of(chunk))
     if isinstance(chunk, Done) and current is not None and timeline.ended is not None:
         return _route(placement, runner_id, workspace, current.entered, timeline.ended, "hub-step")
     if isinstance(chunk, Stopped) and current is not None:
@@ -212,13 +217,15 @@ def _route(
     created: datetime,
     released: datetime | None,
     cause: str | None,
+    environments: Sequence[str] = (),
 ) -> list[FactRow]:
     chunk_id = placement.chunk_id
+    route_id = derived_id(_ROUTE_PREFIX, chunk_id, f"route/{created.isoformat()}", created)
     rows = [
         FactRow(
             "route_created",
             {
-                "route_id": derived_id(_ROUTE_PREFIX, chunk_id, f"route/{created.isoformat()}", created),
+                "route_id": route_id,
                 "chunk_id": chunk_id,
                 "runner_id": runner_id,
                 "workspace_id": workspace,
@@ -226,6 +233,7 @@ def _route(
                 "seq": 1,
             },
         ),
+        *(FactRow("route_environments", {"route_id": route_id, "environment_id": name}) for name in environments),
         FactRow(
             "route_token_minted",
             {"chunk_id": chunk_id, "token_hash": placement.token_hash, "seq": 2, "minted_at": created},
@@ -267,6 +275,7 @@ def compose_chunk_rows(
                     "minted_at": at,
                     "project_id": placement.project_id,
                     "urgency_id": placement.urgency_id,
+                    **({"environments_wanted": len(wanted)} if (wanted := environments_of(chunk)) else {}),
                 },
             )
         )

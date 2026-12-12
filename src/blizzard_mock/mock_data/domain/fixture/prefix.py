@@ -8,6 +8,7 @@ from typing import overload
 from .models import (
     ActivityFixture,
     BacklogFixture,
+    Claimed,
     CodebaseFixture,
     Fixture,
     GardeningFixture,
@@ -205,6 +206,8 @@ def prefix_fixtures(fixtures: Sequence[Fixture], prefix: str) -> list[Fixture]:
                     item.repo = ref(item.repo, "repository")
                     if item.branch is not None:
                         item.branch = prefix + item.branch
+                if isinstance(x, Claimed):
+                    x.environments = [prefix + name for name in x.environments]
                 for field in ("paused", "stopped", "takeover"):
                     item = getattr(x, field, None)
                     if item:

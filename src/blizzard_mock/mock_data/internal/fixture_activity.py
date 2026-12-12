@@ -57,7 +57,7 @@ _FACTS: dict[str, tuple[str, set[str]]] = {
             "answer_deliveries": {"question_id"},
             "decisions": {"decision_id", "submitted_at", "imposed_by_runner_id"},
             "chunk_pause_facts": {"paused", "set_at", "set_by"},
-            "route_created": {"runner_id", "seq"},
+            "route_created": {"route_id", "runner_id", "seq"},
             "route_released": {"seq"},
             "artifacts": {"name", "node_id", "node_name", "kind", "data", "seq"},
             "chunk_bounces": {"cause", "recorded_at"},
@@ -167,11 +167,14 @@ class StoreActivityReader:
         runners: dict[str, HeldRunner] = {}
         if runner_ids:
             for row in store.query_keyed(
-                "runner_registrations", "runner_id", set(runner_ids), {"runner_id", "projects", "gates"}
+                "runner_registrations", "runner_id", set(runner_ids), {"runner_id", "projects", "gates", "bindings"}
             ):
                 served = {str(cast(dict[str, object], item).get("entry")) for item in _json(row["projects"])}
+                bindings = [cast(dict[str, object], item) for item in _json(row["bindings"])]
                 runners[runner_ids[str(row["runner_id"])]] = HeldRunner(
-                    frozenset(served), frozenset(str(name) for name in _json(row["gates"]))
+                    frozenset(served),
+                    frozenset(str(name) for name in _json(row["gates"])),
+                    {str(item.get("project")): str(item.get("workspace_id")) for item in bindings},
                 )
         self_facts = self._self_facts(store, references.transcripts) if SELF in references.runners else None
         mirrors = {
@@ -260,6 +263,7 @@ class StoreActivityReader:
                 rows[str(row[column])].setdefault(table, []).append(row)
         self._attach(store, rows, "questions", "question_id", "question_answers", _ANSWER)
         self._attach(store, rows, "decisions", "decision_id", "decision_resolutions", {"decision_id"})
+        self._attach(store, rows, "route_created", "route_id", "route_environments", {"id", "environment_id"})
         names = self._names(store, tenant, chunks, rows, self_id)
         return {key: held_chunk(chunks[key], rows[key], names) for key in chunks}
 

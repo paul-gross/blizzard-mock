@@ -904,6 +904,14 @@
           "title": "Bounces",
           "type": "array"
         },
+        "environments": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Environments",
+          "type": "array"
+        },
         "graph": {
           "anyOf": [
             {
@@ -1858,6 +1866,14 @@
           "title": "Bounces",
           "type": "array"
         },
+        "environments": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Environments",
+          "type": "array"
+        },
         "escalation": {
           "$ref": "#/$defs/Escalation"
         },
@@ -2227,6 +2243,14 @@
             "$ref": "#/$defs/Bounce"
           },
           "title": "Bounces",
+          "type": "array"
+        },
+        "environments": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Environments",
           "type": "array"
         },
         "graph": {
@@ -3378,6 +3402,14 @@
           "title": "Bounces",
           "type": "array"
         },
+        "environments": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Environments",
+          "type": "array"
+        },
         "graph": {
           "anyOf": [
             {
@@ -4425,6 +4457,14 @@
             }
           ],
           "default": null
+        },
+        "environments": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Environments",
+          "type": "array"
         },
         "graph": {
           "anyOf": [

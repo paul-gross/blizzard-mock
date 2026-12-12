@@ -417,7 +417,14 @@ class Ready(ChunkBase):
     status: Literal["ready"]
 
 
-class Running(ChunkBase):
+class Claimed(ChunkBase):
+    """A status whose claimed chunk holds a live route."""
+
+    #: The environments the live route holds, in order; none keeps the hub's default of one wanted.
+    environments: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list[str])
+
+
+class Running(Claimed):
     status: Literal["running"]
     # Pydantic requires these fields in this discriminator branch.
     node: str  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
@@ -425,19 +432,19 @@ class Running(ChunkBase):
     questions: list[Question] = Field(default_factory=list[Question])
 
 
-class Delivering(ChunkBase):
+class Delivering(Claimed):
     status: Literal["delivering"]
     # Pydantic requires these fields in this discriminator branch.
     node: str  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
     runner: Key  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
 
 
-class Paused(ChunkBase):
+class Paused(Claimed):
     status: Literal["paused"]
     paused: Stop
 
 
-class WaitingOnHuman(ChunkBase):
+class WaitingOnHuman(Claimed):
     status: Literal["waiting_on_human"]
     # Pydantic requires these fields in this discriminator branch.
     node: str  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
@@ -452,7 +459,7 @@ class WaitingOnHuman(ChunkBase):
         return self
 
 
-class NeedsHuman(ChunkBase):
+class NeedsHuman(Claimed):
     status: Literal["needs_human"]
     # Pydantic requires this field in this discriminator branch.
     node: str  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
