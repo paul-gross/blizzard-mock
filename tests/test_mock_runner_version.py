@@ -30,7 +30,7 @@ def test_reported_version_is_read_from_the_environment(monkeypatch: pytest.Monke
     assert MockRunnerConfig.from_env().runner_version == "0.5.0"
 
 
-@pytest.mark.parametrize(("configured", "expected"), [(None, "0.4.0"), ("0.6.0", "0.6.0")])
+@pytest.mark.parametrize(("configured", "expected"), [(None, "0.5.0"), ("0.6.0", "0.6.0")])
 def test_drive_registration_uses_environment_version(
     monkeypatch: pytest.MonkeyPatch, configured: str | None, expected: str
 ) -> None:
