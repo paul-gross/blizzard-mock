@@ -15,9 +15,10 @@ uv run blizzard-mock-data starter --env my-env
 
 It runs `reset --env my-env`, then applies [`starter/`](starter/): chunks in every status (one resumed after its answer
 was delivered, one whose route holds two environments), a fleet of runners, a forge backlog with issues not yet
-ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a takeover, and transcripts, one fanning out to a subagent. What
-the env's hub, mock forge, and fixture workspace held before is gone, apart from what a reset keeps: tenants with their
-`default` project and urgency, people, memberships, and hub-wide settings. Nothing runs it on `winter provision`.
+ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a takeover, and transcripts, one
+fanning out to a subagent. What the env's hub, mock forge, and fixture workspace held before is gone, apart from what a
+reset keeps: tenants with their `default` project and urgency, people, memberships, and hub-wide settings. Nothing runs
+it on `winter provision`.
 
 It exits `2` before any write when the hub, forge, or runner is down, naming that service. A reset that does not finish
 ends it with the reset's code; otherwise the code is the apply's (below), or `3` when only the env shell was left
@@ -241,8 +242,10 @@ unresolved reference.
 
 A held chunk is compared on every declared field except `repositories` and relative times, with its status derived from
 facts; a difference is unreconciled under its field path and nothing is written for it. A claimed chunk's live route is
-compared on `environments` in order, an undeclared one as none. A chunk naming a hub item adopts the chunk the hub
-minted for it and writes its declared state onto it only while the chunk is as the hub minted it.
+compared on `environments` in order, an undeclared one as none. A `running` or `waiting_on_human` chunk declaring no
+`decision` is compared on its `questions` even when it declares none, an omitted `delivered` as `false`. A chunk naming
+a hub item adopts the chunk the hub minted for it and writes its declared state onto it only while the chunk is as the
+hub minted it.
 
 ### Delivery
 
@@ -367,7 +370,8 @@ makes that many assistant turns, from the first, each spawn a subagent through a
 `<session_id>/subagents/`, linked by the call's result, which the panel nests under that call. A held mirror that
 differs is unreconciled under `transcript.finalized`, `transcript` (the session file or a sidecar), `takeover` or
 `takeover.at`, and nothing is written for that chunk; a `transcript` or `takeover` declared `null` differs from a held
-one. A mirror, session file or sidecar the env has lost is written again while the chunk's hub side matches. The ledger holds each mirror as a `runner` row naming its lease.
+one. A mirror, session file or sidecar the env has lost is written again while the chunk's hub side matches. The ledger
+holds each mirror as a `runner` row naming its lease.
 
 ## Stress scale
 
