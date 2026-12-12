@@ -18,6 +18,15 @@ def session_path(root: Path, session_id: str) -> Path:
     return root / PROJECT_DIR_NAME / f"{session_id}.jsonl"
 
 
+def subagents_dir(root: Path, session_id: str) -> Path:
+    """Where a session's subagent sidecar files live, each ``agent-<agentId>.jsonl``."""
+    return root / PROJECT_DIR_NAME / session_id / "subagents"
+
+
+def sidecar_path(root: Path, session_id: str, agent_id: str) -> Path:
+    return subagents_dir(root, session_id) / f"agent-{agent_id}.jsonl"
+
+
 def record_line(
     record_type: str,
     message: Mapping[str, object],

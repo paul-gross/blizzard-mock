@@ -68,7 +68,7 @@ chunks:
       - {text: 'Which way?', options: [left, right], at: -20m, answer: {text: Left., by: lee, at: -10m}}
       - {text: 'And the second?', at: -5m}
     transcript:
-      generate: {turns: 4, tool_use: 0.5}
+      generate: {turns: 4, tool_use: 0.5, subagents: 1}
       then: [{role: user, text: Either is fine.}, {role: assistant, text: Waiting on the answer.}]
   - key: wd
     work: [gated]

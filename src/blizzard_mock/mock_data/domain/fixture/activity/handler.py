@@ -53,7 +53,9 @@ from .self_runner import (
     resolve_self,
     sample_rows,
     self_only_fields,
+    session_content,
     session_id_of,
+    session_lost,
 )
 from .snapshot import (
     DEFAULT_GRAPH,
@@ -959,7 +961,9 @@ class ActivityHandler:
             return plan, []
         anchor = datetime.fromisoformat(entry.created_at)
         found = mirror_differences(plan, held, chunk_id=state.chunk_id, anchor=anchor)
-        if plan.transcript is not None and held.session is None:
+        if plan.transcript is not None and session_lost(
+            held.session, session_content(plan.transcript, chunk_id=state.chunk_id, at=anchor)
+        ):
             return replace(plan, write="session"), found
         return (replace(plan, write="ledger") if entry.state == "pending" else None), found
 

@@ -4100,6 +4100,12 @@
     "TranscriptSpec": {
       "additionalProperties": false,
       "properties": {
+        "subagents": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Subagents",
+          "type": "integer"
+        },
         "tool_use": {
           "default": 0.3,
           "maximum": 1,

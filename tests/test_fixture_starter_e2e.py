@@ -57,6 +57,7 @@ def world(target: FixtureApplyEnvironment) -> World:
 
 _MASKS = (
     (re.compile(r"toolu_\w+"), "<tool-use>"),
+    (re.compile(r'"agent_id": "\w+"'), '"agent_id": "<agent>"'),
     (re.compile(r"\b[a-z]+_[0-9A-HJKMNP-TV-Z]{26}\b"), "<id>"),
     (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<uuid>"),
     (re.compile(r"\b[0-9a-f]{40}\b"), "<sha>"),

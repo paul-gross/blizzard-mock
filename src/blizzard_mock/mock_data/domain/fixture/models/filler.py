@@ -61,6 +61,14 @@ class Turn(Model):
 class TranscriptSpec(Model):
     turns: int = Field(ge=0)
     tool_use: float = Field(default=0.3, ge=0, le=1)
+    #: How many generated assistant turns each spawn one subagent, from the first.
+    subagents: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def subagents_fit(self) -> Self:
+        if self.subagents > self.turns // 2:
+            raise ValueError(f"subagents {self.subagents} exceeds the {self.turns // 2} generated assistant turns")
+        return self
 
 
 class Transcript(Model):

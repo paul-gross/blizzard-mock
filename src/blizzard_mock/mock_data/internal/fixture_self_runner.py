@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from blizzard_mock.claude_session import session_path
+from blizzard_mock.claude_session import session_path, sidecar_path, subagents_dir
 
 from ..domain.facts import FactRow
 from ..domain.fixture.activity.self_runner import (
@@ -19,6 +19,7 @@ from ..domain.fixture.activity.self_runner import (
     SelfRunnerReader,
     SelfRunnerUnavailable,
     SelfRunnerWriter,
+    SessionFiles,
 )
 from .fixture_environment import EnvironmentRefusal, FixtureEnvironment
 from .reflected_store import ReflectedStore, create_seed_engine
@@ -152,11 +153,22 @@ class EnvSelfRunner:
             for lease in present
         }
 
-    def _session(self, session_id: str) -> str | None:
+    def _session(self, session_id: str) -> SessionFiles | None:
         try:
-            return session_path(self._root(), session_id).read_text(encoding="utf-8")
+            root = self._root()
+            main = session_path(root, session_id).read_text(encoding="utf-8")
         except (EnvironmentRefusal, FileNotFoundError):
             return None
+        directory = subagents_dir(root, session_id)
+        sidecars = (
+            {
+                path.stem.removeprefix("agent-"): path.read_text(encoding="utf-8")
+                for path in sorted(directory.glob("agent-*.jsonl"))
+            }
+            if directory.is_dir()
+            else {}
+        )
+        return SessionFiles(main, sidecars)
 
     def validate_rows(self, rows: Sequence[FactRow]) -> None:
         self._opened().validate_runner_rows(rows)
@@ -164,9 +176,14 @@ class EnvSelfRunner:
     def write(self, rows: Sequence[FactRow]) -> None:
         self._opened().write(rows)
 
-    def write_session(self, session_id: str, content: str) -> None:
+    def write_session(self, session_id: str, files: SessionFiles) -> None:
         root = self._root()
-        path = session_path(root, session_id)
+        for agent_id, content in files.sidecars.items():
+            self._write_file(root, sidecar_path(root, session_id, agent_id), content)
+        self._write_file(root, session_path(root, session_id), files.main)
+
+    @staticmethod
+    def _write_file(root: Path, path: Path, content: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.parent.resolve().is_relative_to(root):
             raise EnvironmentRefusal(f"session directory {path.parent} is not inside {root}")

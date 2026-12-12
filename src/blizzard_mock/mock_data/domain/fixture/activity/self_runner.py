@@ -33,7 +33,7 @@ from ...runner.pause_park_seed import compose_pause_park
 from ...runner.takeover_seed import compose_takeover
 from ...runner.transcript_segment_seed import compose_final_marker, compose_transcript_segment
 from ..application import Difference, Intention
-from ..fillers.transcript import ExpandedTranscript
+from ..fillers.transcript import ExpandedTranscript, Subagent
 from ..graph_structure import GraphNode, GraphStructure
 from ..models import (
     Chunk,
@@ -134,6 +134,14 @@ def resolve_self(facts: SelfFacts) -> SelfRunner:
 
 
 @dataclass(frozen=True)
+class SessionFiles:
+    """A session's main file and its subagent sidecar files, keyed by agent id."""
+
+    main: str
+    sidecars: Mapping[str, str] = field(default_factory=dict[str, str])
+
+
+@dataclass(frozen=True)
 class HeldMirror:
     """What the runner store and the session files hold of one mirrored lease."""
 
@@ -141,8 +149,8 @@ class HeldMirror:
     #: Whether the lease has a transcript segment, and whether that segment is finalized.
     segment: bool = False
     finalized: bool = False
-    #: The session file's content, ``None`` when there is none.
-    session: str | None = None
+    #: The session's files, ``None`` when its main file is missing.
+    session: SessionFiles | None = None
 
 
 class SelfRunnerReader(Protocol):
@@ -171,8 +179,9 @@ class SelfRunnerReader(Protocol):
 class SelfRunnerWriter(Protocol):
     def write(self, rows: Sequence[FactRow]) -> None: ...
 
-    def write_session(self, session_id: str, content: str) -> None:
-        """Write the session's file whole, replacing any, so a reader never sees part of it."""
+    def write_session(self, session_id: str, files: SessionFiles) -> None:
+        """Write each of the session's files whole, replacing any, so a reader never sees part of one; the
+        sidecars before the main file that links them."""
         ...
 
 
@@ -221,8 +230,8 @@ class Mirror:
     lease_id: str
     session_id: str
     rows: Sequence[FactRow]
-    #: The session file's content, for a chunk that declares a transcript.
-    session: str | None
+    #: The session's files, for a chunk that declares a transcript.
+    session: SessionFiles | None
 
 
 def _with(row: FactRow, **columns: object) -> FactRow:
@@ -291,32 +300,69 @@ def _workdir(chunk_id: str) -> str:
     return f"/mock/workdir/{chunk_id}"
 
 
-def session_content(transcript: ExpandedTranscript, *, chunk_id: str, at: datetime) -> str:
-    """The session file of a transcript whose last record is dated ``at``, a second between records."""
+def _agent_id(chunk_id: str, index: int) -> str:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"{chunk_id}/{index}/agent").hex[:17]
+
+
+def _sidecar(subagent: Subagent, *, agent_id: str, session_id: str, cwd: str, spawned: datetime) -> str:
+    """A subagent's sidecar file, its records a millisecond apart after the spawning call."""
+    marks = {"isSidechain": True, "agentId": agent_id}
+    return "".join(
+        record_line(
+            turn.role,
+            user_message(turn.text)
+            if turn.role == "user"
+            else assistant_message([text_block(turn.text)], model=_MODEL),
+            session_id=session_id,
+            cwd=cwd,
+            at=spawned + timedelta(milliseconds=position + 1),
+            extra=marks,
+        )
+        for position, turn in enumerate(subagent.turns)
+    )
+
+
+def session_content(transcript: ExpandedTranscript, *, chunk_id: str, at: datetime) -> SessionFiles:
+    """The session files of a transcript whose last record is dated ``at``, a second between records; a turn's
+    subagent is a sidecar linked by its call's ``toolUseResult.agentId``."""
     session_id, cwd = session_id_of(chunk_id), _workdir(chunk_id)
-    records: list[tuple[str, dict[str, object]]] = []
+    records: list[tuple[str, dict[str, object], dict[str, object] | None]] = []
+    spawns: list[tuple[int, str, Subagent]] = []
     for index, turn in enumerate(transcript.turns):
         if turn.role == "user":
-            records.append(("user", user_message(turn.text)))
+            records.append(("user", user_message(turn.text), None))
             continue
-        records.append(("assistant", assistant_message([text_block(turn.text)], model=_MODEL)))
+        records.append(("assistant", assistant_message([text_block(turn.text)], model=_MODEL), None))
         if turn.tool_call is None:
             continue
         tool_id = f"toolu_{uuid.uuid5(uuid.NAMESPACE_URL, f'{chunk_id}/{index}').hex}"
         call = tool_use_block(tool_id, turn.tool_call.name, turn.tool_call.arguments)
-        records.append(("assistant", assistant_message([call], model=_MODEL)))
+        records.append(("assistant", assistant_message([call], model=_MODEL), None))
+        linked: dict[str, object] | None = None
+        if turn.subagent is not None:
+            agent_id = _agent_id(chunk_id, index)
+            spawns.append((len(records) - 1, agent_id, turn.subagent))
+            linked = {"toolUseResult": {"agentId": agent_id}}
         if turn.tool_result is not None:
-            records.append(("user", user_message([tool_result_block(tool_id, turn.tool_result.content)])))
-    return "".join(
-        record_line(
-            kind,
-            message,
-            session_id=session_id,
-            cwd=cwd,
-            at=at.astimezone(UTC) - timedelta(seconds=len(records) - 1 - position),
-        )
-        for position, (kind, message) in enumerate(records)
+            records.append(("user", user_message([tool_result_block(tool_id, turn.tool_result.content)]), linked))
+
+    def dated(position: int) -> datetime:
+        return at.astimezone(UTC) - timedelta(seconds=len(records) - 1 - position)
+
+    main = "".join(
+        record_line(kind, message, session_id=session_id, cwd=cwd, at=dated(position), extra=extra)
+        for position, (kind, message, extra) in enumerate(records)
     )
+    sidecars = {
+        agent_id: _sidecar(subagent, agent_id=agent_id, session_id=session_id, cwd=cwd, spawned=dated(position))
+        for position, agent_id, subagent in spawns
+    }
+    return SessionFiles(main, sidecars)
+
+
+def session_lost(held: SessionFiles | None, expected: SessionFiles) -> bool:
+    """Whether a session's main file or any of its declared sidecars is missing, to be written again."""
+    return held is None or not expected.sidecars.keys() <= held.sidecars.keys()
 
 
 def compose_mirror(source: MirrorSource) -> Mirror | None:
@@ -455,8 +501,12 @@ def mirror_differences(plan: MirrorPlan, held: HeldMirror, *, chunk_id: str, anc
         else:
             differ("transcript.finalized", held.finalized, transcript.finalized)
             expected = session_content(transcript, chunk_id=chunk_id, at=anchor)
-            if held.session is not None and held.session != expected:
-                found.append(Difference("chunk", chunk.key, "transcript", _records(held.session), _records(expected)))
+            held_files = held.session
+            if held_files is not None and (
+                held_files.main != expected.main
+                or any(expected.sidecars.get(agent) != content for agent, content in held_files.sidecars.items())
+            ):
+                found.append(Difference("chunk", chunk.key, "transcript", _records(held_files), _records(expected)))
     if isinstance(chunk, NeedsHuman) and (chunk.takeover is not None or "takeover" in chunk.model_fields_set):
         differ("takeover", held.takeover_at is not None, chunk.takeover is not None)
         opened, declared = held.takeover_at, chunk.takeover
@@ -470,8 +520,9 @@ def mirror_differences(plan: MirrorPlan, held: HeldMirror, *, chunk_id: str, anc
     return found
 
 
-def _records(content: str) -> str:
-    return f"{len(content.splitlines())} records"
+def _records(files: SessionFiles) -> str:
+    subagents = f", {len(files.sidecars)} subagents" if files.sidecars else ""
+    return f"{len(files.main.splitlines())} records{subagents}"
 
 
 @dataclass(frozen=True)
@@ -480,7 +531,7 @@ class MirrorBatch:
 
     rows: Sequence[FactRow]
     entries: Sequence[LedgerEntry]
-    sessions: Mapping[str, str]
+    sessions: Mapping[str, SessionFiles]
 
 
 @dataclass(frozen=True)
@@ -522,7 +573,7 @@ def compose_mirrors(intentions: Sequence[Intention], inputs: MirrorInputs) -> Mi
     """Every mirror the plan owes, as one batch."""
     rows: list[FactRow] = []
     entries: list[LedgerEntry] = []
-    sessions: dict[str, str] = {}
+    sessions: dict[str, SessionFiles] = {}
     recorded = {entry.key: entry for entry in inputs.hub_entries if entry.kind == "chunk"}
     for item in intentions:
         plan = _mirror_of(item)

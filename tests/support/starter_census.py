@@ -225,6 +225,11 @@ def _transcript(*, final: bool) -> Callable[[World], bool]:
     return lambda world: any(t["final"] is final and t["turns"] for t in world.transcripts)
 
 
+def _linked_subagent(world: World) -> bool:
+    turns: list[Row] = [turn for t in world.transcripts for turn in t["turns"]]
+    return any(turn["sidechain"] and turn["sidechain"]["link"] == "agent-id" for turn in turns)
+
+
 def _role(role: str) -> Callable[[World], bool]:
     return lambda world: any(member["role"] == role for member in world.members)
 
@@ -336,6 +341,7 @@ CENSUS: dict[str, Callable[[World], bool]] = {
     "runner panel: an escalated lease under an open takeover": _taken_over,
     "runner panel: a finalized transcript": _transcript(final=True),
     "runner panel: an open transcript": _transcript(final=False),
+    "runner panel: a subagent linked to its spawning turn": _linked_subagent,
     "people: an admin": _role("admin"),
     "people: a contributor": _role("contributor"),
     "people: a guest": _role("guest"),

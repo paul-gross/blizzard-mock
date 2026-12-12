@@ -15,7 +15,7 @@ uv run blizzard-mock-data starter --env my-env
 
 It runs `reset --env my-env`, then applies [`starter/`](starter/): chunks in every status (one resumed after its answer
 was delivered, one whose route holds two environments), a fleet of runners, a forge backlog with issues not yet
-ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a takeover, and transcripts. What
+ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a takeover, and transcripts, one fanning out to a subagent. What
 the env's hub, mock forge, and fixture workspace held before is gone, apart from what a reset keeps: tenants with their
 `default` project and urgency, people, memberships, and hub-wide settings. Nothing runs it on `winter provision`.
 
@@ -362,10 +362,12 @@ its newest such visit, with a session id and an env binding on an environment no
 | `stopped`, `ready`, `not_ready` | closed `released`     |                                   | released    |
 
 A `transcript` is one session file under `transcripts_root`, which the runner panel reads, named by a
-`transcript_segments` row; a `finalized` one is closed. A held mirror that differs is unreconciled under
-`transcript.finalized`, `transcript`, `takeover` or `takeover.at`, and nothing is written for that chunk; a `transcript`
-or `takeover` declared `null` differs from a held one. A mirror or session file the env has lost is written again while
-the chunk's hub side matches. The ledger holds each mirror as a `runner` row naming its lease.
+`transcript_segments` row; a `finalized` one is closed. `generate.subagents`, at most the generated assistant turns,
+makes that many assistant turns, from the first, each spawn a subagent through an `Agent` call: a sidecar file under
+`<session_id>/subagents/`, linked by the call's result, which the panel nests under that call. A held mirror that
+differs is unreconciled under `transcript.finalized`, `transcript` (the session file or a sidecar), `takeover` or
+`takeover.at`, and nothing is written for that chunk; a `transcript` or `takeover` declared `null` differs from a held
+one. A mirror, session file or sidecar the env has lost is written again while the chunk's hub side matches. The ledger holds each mirror as a `runner` row naming its lease.
 
 ## Stress scale
 

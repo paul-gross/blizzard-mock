@@ -29,6 +29,7 @@ from blizzard_mock.mock_data.domain.fixture.activity.self_runner import (
     SelfRunner,
     SelfRunnerUnavailable,
     SelfRunnerWriter,
+    SessionFiles,
     brake_rows,
     compose_mirrors,
     needs_brake,
@@ -326,12 +327,33 @@ def test_an_escalation_closes_with_its_cause_under_the_declared_takeover_and_a_f
     assert segment["finalized_at"] == NOW and marker["acked_at"] == NOW
     [(session, content)] = batch.sessions.items()
     assert session == segment["session_id"]
-    records = [json.loads(line) for line in content.splitlines()]
+    records = [json.loads(line) for line in content.main.splitlines()]
     assert {record["type"] for record in records} == {"user", "assistant"}
     contents = [cast(object, record["message"]["content"]) for record in records]
     kinds = [block["type"] for part in contents if isinstance(part, list) for block in cast(list[dict[str, str]], part)]
     assert "tool_use" in kinds and "tool_result" in kinds
     assert records[-1]["message"]["content"] == [{"type": "text", "text": "The end."}]
+
+
+SUBAGENT = "transcript: {generate: {turns: 4, tool_use: 0, subagents: 1}}"
+
+
+def test_a_spawned_subagent_is_a_sidecar_the_spawning_calls_result_links_by_agent_id() -> None:
+    [files] = mirrors(plan(chunks(f"{ESCALATED}, {SUBAGENT}"))).sessions.values()
+    [(agent_id, sidecar)] = files.sidecars.items()
+    main = [json.loads(line) for line in files.main.splitlines()]
+    [call] = [r for r in main if r["type"] == "assistant" and r["message"]["content"][0]["type"] == "tool_use"]
+    [result] = [r for r in main if "toolUseResult" in r]
+    assert call["message"]["content"][0]["name"] == "Agent"
+    assert result["toolUseResult"] == {"agentId": agent_id}
+    assert result["message"]["content"][0]["tool_use_id"] == call["message"]["content"][0]["id"]
+    records = [json.loads(line) for line in sidecar.splitlines()]
+    assert [(r["type"], r["isSidechain"], r["agentId"]) for r in records] == [
+        ("user", True, agent_id),
+        ("assistant", True, agent_id),
+    ]
+    assert records[0]["message"]["content"] == call["message"]["content"][0]["input"]["prompt"]
+    assert call["timestamp"] < records[0]["timestamp"] < records[1]["timestamp"] < result["timestamp"]
 
 
 def test_composing_a_mirror_again_gives_the_same_rows_and_bytes() -> None:
@@ -440,8 +462,8 @@ def written(planned: ApplicationPlan) -> tuple[str, str | None]:
     return intention.action, owed.write if isinstance(owed, MirrorPlan) else None
 
 
-def matching(**changes: Any) -> HeldMirror:
-    expected = plan(chunks(f"{ESCALATED}, {TRANSCRIPT}")).intentions[0].context["mirror"]
+def matching(transcript: str = TRANSCRIPT, **changes: Any) -> HeldMirror:
+    expected = plan(chunks(f"{ESCALATED}, {transcript}")).intentions[0].context["mirror"]
     assert isinstance(expected, MirrorPlan) and expected.transcript is not None
     content = session_content(expected.transcript, chunk_id="ch_c1", at=NOW)
     return replace(HeldMirror(segment=True, finalized=False, session=content), **changes)
@@ -458,11 +480,23 @@ def test_a_lost_mirror_a_lost_session_file_and_an_unacknowledged_mirror_are_each
     assert written(rerun(body, matching(), entry=ledger("runner", "lease_1", "pending"))) == ("unchanged", "ledger")
 
 
+def test_a_lost_subagent_sidecar_is_written_again_and_a_differing_one_is_unreconciled() -> None:
+    body, held = f"{ESCALATED}, {SUBAGENT}", matching(SUBAGENT)
+    assert held.session is not None
+    [agent_id] = held.session.sidecars
+    assert written(rerun(body, held)) == ("unchanged", None)
+    assert written(rerun(body, replace(held, session=SessionFiles(held.session.main)))) == ("mirror", "session")
+    differing = replace(held, session=SessionFiles(held.session.main, {agent_id: "{}\n"}))
+    planned = rerun(body, differing)
+    assert [difference.field for difference in planned.differences] == ["transcript"]
+    assert written(planned) == ("unreconciled", None)
+
+
 @pytest.mark.parametrize(
     ("body", "held", "field"),
     [
         (f"{ESCALATED}, {TRANSCRIPT}", matching(finalized=True), "transcript.finalized"),
-        (f"{ESCALATED}, {TRANSCRIPT}", matching(session="{}\n"), "transcript"),
+        (f"{ESCALATED}, {TRANSCRIPT}", matching(session=SessionFiles("{}\n")), "transcript"),
         (f"{ESCALATED}, {TRANSCRIPT}", HeldMirror(), "transcript"),
         (f"{ESCALATED}, takeover: {{by: dana, at: -1m}}", HeldMirror(), "takeover"),
         (
@@ -549,7 +583,7 @@ def test_a_transcripts_root_outside_the_envs_scratch_directory_is_refused(tmp_pa
 
 def declared_chunks(count: int) -> str:
     kinds = (
-        f"{ESCALATED}, takeover: {{by: dana, at: -1m}}, transcript: {{generate: {{turns: 2}}, finalized: true}}",
+        f"{ESCALATED}, takeover: {{by: dana, at: -1m}}, transcript: {{generate: {{turns: 2, subagents: 1}}, finalized: true}}",
         f"{ASKING}, transcript: {{generate: {{turns: 2}}}}",
         f"{RUNNING}, transcript: {{generate: {{turns: 2}}}}",
         "status: stopped, node: build, runner: self, stopped: {at: -1h, by: dana}, transcript: {then: []}",
@@ -575,9 +609,9 @@ class RecordingRunner:
         self.effects.append("runner store: " + ",".join(sorted({row.table for row in rows})))
         self.writer.write(rows)
 
-    def write_session(self, session_id: str, content: str) -> None:
+    def write_session(self, session_id: str, files: SessionFiles) -> None:
         self.effects.append("session file")
-        self.writer.write_session(session_id, content)
+        self.writer.write_session(session_id, files)
 
 
 def test_an_apply_brakes_before_any_other_effect_and_writes_every_mirror_in_one_batch(
@@ -692,7 +726,7 @@ def test_an_apply_brakes_before_any_other_effect_and_writes_every_mirror_in_one_
     held = runner.mirrors({str(e.minted_id): session_id_of(str(chunk_ids[e.key])) for e in entries})
     escalated = held[str(next(e for e in entries if e.key == "c4").minted_id)]
     assert (escalated.segment, escalated.finalized, escalated.takeover_at) == (True, True, NOW - timedelta(minutes=1))
-    assert escalated.session is not None and runner.paused()
+    assert escalated.session is not None and len(escalated.session.sidecars) == 1 and runner.paused()
     assert not list((tmp_path / "scratch").rglob("*.partial"))
     runner.close()
 

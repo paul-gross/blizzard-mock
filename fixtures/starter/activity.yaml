@@ -122,7 +122,7 @@ chunks:
         options: [Single instance, Match production]
         at: -30m
     transcript:
-      generate: {turns: 36, tool_use: 0.35}
+      generate: {turns: 36, tool_use: 0.35, subagents: 1}
       then:
         - {role: assistant, text: "I need a decision on the session TTL before I wire the Redis client."}
 

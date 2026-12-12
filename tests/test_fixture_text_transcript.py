@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TypedDict
 
 import pytest
+from pydantic import ValidationError
 
 from blizzard_mock.mock_data.domain.fixture.fillers.text import generate_text
 from blizzard_mock.mock_data.domain.fixture.fillers.thread import generate_thread
@@ -90,3 +91,25 @@ def test_transcript_without_generated_turns() -> None:
     result = generate_transcript(Transcript(then=[Turn(role="user", text="Hello")]), **_INPUT)
     assert len(result.turns) == 1
     assert result.turns[0].text == "Hello"
+
+
+def test_the_first_assistant_turns_each_spawn_a_subagent_through_an_agent_call() -> None:
+    spec = Transcript(generate=TranscriptSpec(turns=6, tool_use=0, subagents=2))
+    result = generate_transcript(spec, **_INPUT)
+    assert result == generate_transcript(spec, **_INPUT)
+    spawning = [turn for turn in result.turns if turn.subagent is not None]
+    assert spawning == result.turns[1:4:2]
+    for turn in spawning:
+        assert turn.tool_call is not None and turn.tool_result is not None and turn.subagent is not None
+        assert turn.tool_call.name == "Agent"
+        assert set(turn.tool_call.arguments) == {"subagent_type", "description", "prompt"}
+        assert turn.tool_call.arguments["subagent_type"] == turn.subagent.agent_type
+        assert [sub.role for sub in turn.subagent.turns] == ["user", "assistant"]
+        assert turn.subagent.turns[0].text == turn.tool_call.arguments["prompt"]
+    assert result.turns[5].tool_call is None
+
+
+def test_more_subagents_than_generated_assistant_turns_is_refused() -> None:
+    assert TranscriptSpec(turns=3, subagents=1).subagents == 1
+    with pytest.raises(ValidationError, match="subagents 2 exceeds the 1 generated assistant turns"):
+        TranscriptSpec(turns=3, subagents=2)

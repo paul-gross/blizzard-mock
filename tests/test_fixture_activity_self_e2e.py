@@ -58,7 +58,7 @@ chunks:
     runner: self
     escalation: {{cause: retries-exhausted, at: -1h}}
     takeover: {{by: dana, at: -5m}}
-    transcript: {{generate: {{turns: 6}}, finalized: true}}
+    transcript: {{generate: {{turns: 6, subagents: 1}}, finalized: true}}
   - {{key: rn, work: [w4], status: running, node: build, runner: self}}
   - {{key: gate, work: [w5], status: waiting_on_human, node: signoff, runner: self, decision: {{}}}}
   - key: dn
@@ -149,7 +149,7 @@ def chunk_ids(target: FixtureApplyEnvironment) -> dict[str, str]:
 
 def session_files(target: FixtureApplyEnvironment) -> dict[str, tuple[int, bytes]]:
     root = Path(target.env["BZ_TRANSCRIPTS_ROOT"])
-    return {path.name: (path.stat().st_mtime_ns, path.read_bytes()) for path in root.glob("*/*.jsonl")}
+    return {str(path.relative_to(root)): (path.stat().st_mtime_ns, path.read_bytes()) for path in root.rglob("*.jsonl")}
 
 
 def transcript(runner_url: str, chunk_id: str) -> dict[str, Any]:
@@ -200,11 +200,17 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
     assert {turn["kind"] for turn in turns} == {"env", "asst", "tool"}, turns
     assert any(turn["kind"] == "tool" and turn["tool"]["output"] for turn in turns), turns
     assert (turns[-1]["kind"], turns[-1]["text"]) == ("asst", LAST_TURN), turns[-1]
-    assert transcript(runner_url, ids["toy-api#3"])["final"] is True
+    escalated = transcript(runner_url, ids["toy-api#3"])
+    assert escalated["final"] is True
+    [spawned] = [turn for turn in escalated["turns"] if turn.get("sidechain")]
+    sidechain = spawned["sidechain"]
+    assert spawned["kind"] == "tool" and spawned["tool"]["name"] == "Agent", spawned
+    assert (sidechain["link"], sidechain["agent_type"]) == ("agent-id", spawned["tool"]["input"]["subagent_type"])
+    assert [turn["kind"] for turn in sidechain["turns"]] == ["env", "asst"], sidechain
     invariants(target, host_url)
 
     files = session_files(target)
-    assert len(files) == 2
+    assert len(files) == 3
     writes = target.scratch / "observed-writes.log"
     writes.write_text("")
     again = report(observed_apply(target, directory, writes))
@@ -212,13 +218,15 @@ def test_self_chunks_survive_the_runners_ticks_and_a_second_apply_writes_nothing
     assert writes.read_text() == ""
     assert session_files(target) == files
 
-    lost = Path(target.env["BZ_TRANSCRIPTS_ROOT"]) / "mock-claude-code" / sorted(files)[0]
-    content = lost.read_bytes()
-    lost.unlink()
-    assert report(command(target, "apply", directory))["unreconciled"] == []
-    assert lost.read_bytes() == content
+    root = Path(target.env["BZ_TRANSCRIPTS_ROOT"])
+    [sidecar] = [name for name in files if "/subagents/" in name]
+    for name in (min(name for name in files if name != sidecar), sidecar):
+        lost = root / name
+        lost.unlink()
+        assert report(command(target, "apply", directory))["unreconciled"] == []
+        assert lost.read_bytes() == files[name][1]
 
-    changed = ACTIVITY.replace("{turns: 6}, finalized: true", "{turns: 6}, finalized: false")
+    changed = ACTIVITY.replace("subagents: 1}, finalized: true", "subagents: 1}, finalized: false")
     (directory / "activity.yaml").write_text(changed)
     writes.write_text("")
     differing = report(observed_apply(target, directory, writes), 3)
