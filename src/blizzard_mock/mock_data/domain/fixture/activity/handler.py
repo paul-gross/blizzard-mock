@@ -72,6 +72,7 @@ from .timeline import (
     claimed_shape,
     delivery_instants,
     instant,
+    questions_of,
     status_facts,
     visited_nodes,
 )
@@ -244,6 +245,10 @@ def _validate_chunk(entry: _Entry) -> None:
                 raise entry.refuse((field, index), f"{field} names {name} more than once")
     if isinstance(chunk, WaitingOnHuman) and chunk.questions and all(item.answer for item in chunk.questions):
         raise entry.refuse(("questions",), "every question is answered, so the hub derives no waiting_on_human")
+    if isinstance(chunk, Running):
+        for position, question in enumerate(chunk.questions):
+            if question.answer is None:
+                raise entry.refuse(("questions", position), "an open question makes the hub derive waiting_on_human")
     visited = set(visited_nodes(chunk))
     for index, artifact in enumerate(chunk.artifacts):
         if artifact.node not in visited:
@@ -608,12 +613,11 @@ class ActivityHandler:
         for path, at in facts:
             if current is not None and at < current.entered:
                 raise entry.refuse(path, "a status fact cannot be dated before the visit it belongs to")
-        if isinstance(chunk, WaitingOnHuman):
-            for position, question in enumerate(chunk.questions):
-                if question.answer is not None and (
-                    instant(question.answer.at, anchor, ()) < instant(question.at, anchor, ())
-                ):
-                    raise entry.refuse(("questions", position, "answer", "at"), "an answer cannot precede its question")
+        for position, question in enumerate(questions_of(chunk)):
+            if question.answer is not None and (
+                instant(question.answer.at, anchor, ()) < instant(question.at, anchor, ())
+            ):
+                raise entry.refuse(("questions", position, "answer", "at"), "an answer cannot precede its question")
         if isinstance(chunk, Running | Ready) and current is not None and current.owner == HUB:
             raise entry.refuse(
                 ("node",),
@@ -654,12 +658,11 @@ class ActivityHandler:
             wanted.append((("stopped", "by"), chunk.stopped.by))
         if isinstance(chunk, NeedsHuman) and chunk.takeover is not None:
             wanted.append((("takeover", "by"), chunk.takeover.by))
-        if isinstance(chunk, WaitingOnHuman):
-            wanted += [
-                (("questions", position, "answer", "by"), question.answer.by)
-                for position, question in enumerate(chunk.questions)
-                if question.answer is not None
-            ]
+        wanted += [
+            (("questions", position, "answer", "by"), question.answer.by)
+            for position, question in enumerate(questions_of(chunk))
+            if question.answer is not None
+        ]
         usernames: dict[str, str] = {}
         for path, key in wanted:
             username = world.username(key)
@@ -1020,10 +1023,9 @@ def _references(entries: Sequence[_Entry], documents: Sequence[Document], events
         people.update(commit.author for pull in chunk.pull_requests for commit in pull.commits)
         if chunk.runner is not None:
             runners.add(chunk.runner)
-        if isinstance(chunk, WaitingOnHuman):
-            if chunk.decision is not None and chunk.decision.imposed_by is not None:
-                runners.add(chunk.decision.imposed_by)
-            people.update(question.answer.by for question in chunk.questions if question.answer is not None)
+        if isinstance(chunk, WaitingOnHuman) and chunk.decision is not None and chunk.decision.imposed_by is not None:
+            runners.add(chunk.decision.imposed_by)
+        people.update(question.answer.by for question in questions_of(chunk) if question.answer is not None)
         if isinstance(chunk, Paused):
             people.add(chunk.paused.by)
         if isinstance(chunk, Stopped):

@@ -116,6 +116,11 @@
           "title": "By",
           "type": "string"
         },
+        "delivered": {
+          "default": false,
+          "title": "Delivered",
+          "type": "boolean"
+        },
         "text": {
           "title": "Text",
           "type": "string"
@@ -3431,6 +3436,13 @@
             "$ref": "#/$defs/PullRequest"
           },
           "title": "Pull Requests",
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "title": "Questions",
           "type": "array"
         },
         "repositories": {

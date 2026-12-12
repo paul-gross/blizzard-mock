@@ -11,6 +11,8 @@ chunks:
     status: running
     node: build
     runner: hosted
+    questions:
+      - {text: 'Retry or skip?', at: -40m, answer: {text: Retry., by: dana, at: -30m, delivered: true}}
     usage:
       - {kind: spawn, node: build, model: claude-sonnet-5-5, input_tokens: 90000, output_tokens: 6000,
          cache_read_tokens: 1200, cache_create_tokens: 300, cost_usd: null, estimated_cost_usd: 0.42}

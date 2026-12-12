@@ -70,6 +70,21 @@ def test_delivered_lands_an_answer_deliveries_row_too() -> None:
     assert delivery_row.values["chunk_id"] == "ch_1"
 
 
+def test_a_given_delivery_time_dates_the_delivery() -> None:
+    at = datetime(2026, 1, 1, 0, 5, tzinfo=UTC)
+    seed = compose_question(
+        chunk_id="ch_1",
+        clock=FixedClock(_NOW),
+        rng=random.Random(1),
+        question="q?",
+        answer="left",
+        answered_by="operator-1",
+        delivered=True,
+        delivered_at=at,
+    )
+    assert seed.rows[2].values["delivered_at"] == at
+
+
 def test_two_calls_mint_independent_non_colliding_question_ids() -> None:
     a = compose_question(chunk_id="ch_1", clock=FixedClock(_NOW), rng=random.Random(1), question="q1")
     b = compose_question(chunk_id="ch_1", clock=FixedClock(_NOW), rng=random.Random(2), question="q2")

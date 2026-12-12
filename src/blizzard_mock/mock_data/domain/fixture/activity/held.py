@@ -30,6 +30,7 @@ FACT_TABLES = (
     "epoch_owners",
     "requeues",
     "questions",
+    "answer_deliveries",
     "decisions",
     "chunk_pause_facts",
     "route_created",
@@ -61,6 +62,7 @@ class HeldAnswer:
     text: str
     by: str
     at: datetime
+    delivered: bool = False
 
 
 @dataclass(frozen=True)
@@ -286,6 +288,7 @@ def _newest(rows: Rows, table: str, column: str) -> Mapping[str, object] | None:
 
 def _questions(rows: Rows) -> tuple[HeldQuestion, ...]:
     answers = {str(row["question_id"]): row for row in rows.get("question_answers", ())}
+    delivered = {str(row["question_id"]) for row in rows.get("answer_deliveries", ())}
     found: list[HeldQuestion] = []
     for row in rows.get("questions", ()):
         answer = answers.get(str(row["question_id"]))
@@ -296,7 +299,12 @@ def _questions(rows: Rows) -> tuple[HeldQuestion, ...]:
                 _at(row, "asked_at"),
                 None
                 if answer is None
-                else HeldAnswer(str(answer["answer"]), str(answer["answered_by"]), _at(answer, "answered_at")),
+                else HeldAnswer(
+                    str(answer["answer"]),
+                    str(answer["answered_by"]),
+                    _at(answer, "answered_at"),
+                    str(row["question_id"]) in delivered,
+                ),
                 str(row["question_id"]),
             )
         )

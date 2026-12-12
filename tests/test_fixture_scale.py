@@ -42,6 +42,7 @@ STORE_BATCH = 50
 
 #: The hub store as far as this world reads and writes it: each table's columns beside ``tenant_id``.
 SCHEMA = {
+    "answer_deliveries": "chunk_id question_id",
     "artifacts": "chunk_id name node_id node_name kind data seq",
     "chunk_bounces": "chunk_id cause recorded_at",
     "chunk_completed": "chunk_id completed_at",

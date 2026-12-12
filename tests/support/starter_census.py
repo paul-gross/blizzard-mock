@@ -287,6 +287,9 @@ CENSUS: dict[str, Callable[[World], bool]] = {
     "waiting: an answered question not yet delivered": lambda w: any(
         q["answered"] and not q["delivered"] for c in w.chunks for q in c["questions"]
     ),
+    "running: a delivered answer": lambda w: any(
+        c["status"] == "running" and q["delivered"] for c in w.chunks for q in c["questions"]
+    ),
     "waiting: a graph-declared human gate": lambda w: _decision(w, imposed=False),
     "waiting: a runner-imposed gate": lambda w: _decision(w, imposed=True),
     **{

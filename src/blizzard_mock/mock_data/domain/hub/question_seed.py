@@ -45,13 +45,15 @@ def compose_question(
     answered_by: str | None = None,
     delivered: bool = False,
     answered_at: datetime | None = None,
+    delivered_at: datetime | None = None,
     project_id: str | None = None,
 ) -> QuestionSeed:
     """Compose one question, optionally already answered and/or delivered.
 
-    ``answer``/``answered_by`` must both be given or both omitted;
-    ``delivered=True`` requires an answer already given. ``answered_at`` dates the answer (a second after the
-    question by default); ``project_id`` is written only when given, for a store whose composer names the project.
+    ``answer``/``answered_by`` must both be given or both omitted; ``delivered=True`` requires an answer already
+    given. ``answered_at`` dates the answer (a second after the question by default) and ``delivered_at`` the delivery
+    (two seconds after it by default); ``project_id`` is written only when given, for a store whose composer names the
+    project.
     """
     if (answer is None) != (answered_by is None):
         raise QuestionCompositionError("--answer and --answered-by must be supplied together, or neither")
@@ -96,7 +98,7 @@ def compose_question(
                 values={
                     "question_id": minted_question_id,
                     "chunk_id": chunk_id,
-                    "delivered_at": now + timedelta(seconds=2),
+                    "delivered_at": delivered_at if delivered_at is not None else now + timedelta(seconds=2),
                 },
             )
         )

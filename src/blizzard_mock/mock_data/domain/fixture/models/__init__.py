@@ -364,6 +364,8 @@ class Answer(Model):
     text: str
     by: Key
     at: When
+    #: Whether the agent has resumed with the answer.
+    delivered: bool = False
 
 
 class Question(Model):
@@ -420,6 +422,7 @@ class Running(ChunkBase):
     # Pydantic requires these fields in this discriminator branch.
     node: str  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
     runner: Key  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
+    questions: list[Question] = Field(default_factory=list[Question])
 
 
 class Delivering(ChunkBase):

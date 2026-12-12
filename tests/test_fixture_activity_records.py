@@ -192,6 +192,22 @@ def test_questions_and_a_gate_are_written_for_the_waiting_chunk_with_the_chunks_
     assert "approve" in str(gate["choices"])
 
 
+def test_a_running_chunks_delivered_answer_is_delivered_a_second_after_it_is_given() -> None:
+    rows = compose(
+        "  - {key: a, work: [i1], status: running, node: build, runner: box, questions: "
+        "[{text: 'One?', at: -10m, answer: {text: 'Yes', by: dana, at: -5m, delivered: true}}, "
+        "{text: 'Two?', at: -4m, answer: {text: 'No', by: dana, at: -3m}}]}\n"
+    )
+    asked = table(rows, "questions")
+    assert [(q["question"], q["epoch"], q["runner_id"]) for q in asked] == [
+        ("One?", 1, "rn_box"),
+        ("Two?", 1, "rn_box"),
+    ]
+    [delivery] = table(rows, "answer_deliveries")
+    assert delivery["question_id"] == asked[0]["question_id"]
+    assert delivery["delivered_at"] == NOW - timedelta(minutes=5) + timedelta(seconds=1)
+
+
 def test_a_decision_after_history_is_stamped_at_the_arriving_transitions_epoch() -> None:
     rows = compose(
         "  - {key: a, work: [i1], status: waiting_on_human, node: signoff, runner: box, "

@@ -20,11 +20,12 @@ from ...hub.lease_seed import HUB_RUNNER_ID, compose_lease_rows
 from ...hub.question_seed import compose_question
 from ...ids import ARTIFACT_PREFIX, DEPENDENCY_PREFIX, TRANSITION_PREFIX
 from ..graph_structure import GraphStructure
-from ..models import Chunk, Done, NeedsHuman, Paused, Stopped, WaitingOnHuman
+from ..models import Chunk, Done, NeedsHuman, Paused, Running, Stopped, WaitingOnHuman
 from .delivery import PullFacts, commit_artifact, covering, delivery_rows, place_bounces
 from .snapshot import HUB_SOURCE
 from .timeline import (
     HUB,
+    STEP,
     TERMINAL,
     Timeline,
     Visit,
@@ -372,7 +373,10 @@ def _status_rows(chunk: Chunk, placement: Placement, timeline: Timeline, usernam
         )
         rows.append(row)
     elif isinstance(chunk, WaitingOnHuman) and current is not None:
-        rows += _waiting_rows(chunk, placement, current, usernames, timeline)
+        rows += _question_rows(chunk, placement, current, usernames, timeline)
+        rows += _decision_rows(chunk, placement, current, timeline)
+    elif isinstance(chunk, Running) and current is not None:
+        rows += _question_rows(chunk, placement, current, usernames, timeline)
     elif isinstance(chunk, Done) and timeline.ended is not None:
         rows.append(FactRow("delivery_landed", {"chunk_id": chunk_id, "landed_at": timeline.ended}))
         rows += [_close(chunk_id, source, ref, timeline.ended) for source, ref in placement.refs]
@@ -393,9 +397,14 @@ def _close(chunk_id: str, source: str, ref: str, at: datetime) -> FactRow:
     )
 
 
-def _waiting_rows(
-    chunk: WaitingOnHuman, placement: Placement, current: Visit, usernames: Mapping[str, str], timeline: Timeline
+def _question_rows(
+    chunk: WaitingOnHuman | Running,
+    placement: Placement,
+    current: Visit,
+    usernames: Mapping[str, str],
+    timeline: Timeline,
 ) -> list[FactRow]:
+    """Each question at the current visit; a delivered answer is delivered a second after it is given."""
     rows: list[FactRow] = []
     runner_id = placement.runner_id
     assert runner_id is not None
@@ -414,22 +423,28 @@ def _waiting_rows(
             answer=None if answer is None else answer.text,
             answered_by=None if answer is None else usernames[answer.by],
             answered_at=None if answer is None else timeline.resolve(answer.at),
+            delivered=answer is not None and answer.delivered,
+            delivered_at=None if answer is None else timeline.resolve(answer.at) + STEP,
             project_id=placement.project_id,
         )
         rows += seed.rows
-    if chunk.decision is not None:
-        imposed = chunk.decision.imposed_by
-        arrived = timeline.visits[-2].epoch if len(timeline.visits) > 1 else current.epoch
-        epoch = current.epoch if imposed is not None else arrived
-        rows += compose_decision(
-            chunk_id=placement.chunk_id,
-            node_id=current.node.node_id,
-            node_name=current.node.name,
-            clock=FixedClock(current.entered),
-            rng=_rng(placement.chunk_id, "decision"),
-            choices=[DecisionChoice(name) for name, _ in current.node.choices],
-            epoch=epoch,
-            imposed_by_runner_id=placement.imposer_id if imposed is not None else None,
-            project_id=placement.project_id,
-        ).rows
     return rows
+
+
+def _decision_rows(chunk: WaitingOnHuman, placement: Placement, current: Visit, timeline: Timeline) -> list[FactRow]:
+    if chunk.decision is None:
+        return []
+    imposed = chunk.decision.imposed_by
+    arrived = timeline.visits[-2].epoch if len(timeline.visits) > 1 else current.epoch
+    epoch = current.epoch if imposed is not None else arrived
+    return compose_decision(
+        chunk_id=placement.chunk_id,
+        node_id=current.node.node_id,
+        node_name=current.node.name,
+        clock=FixedClock(current.entered),
+        rng=_rng(placement.chunk_id, "decision"),
+        choices=[DecisionChoice(name) for name, _ in current.node.choices],
+        epoch=epoch,
+        imposed_by_runner_id=placement.imposer_id if imposed is not None else None,
+        project_id=placement.project_id,
+    ).rows

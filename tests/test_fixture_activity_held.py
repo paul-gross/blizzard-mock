@@ -52,6 +52,16 @@ def test_the_hubs_precedence_orders_completed_over_stopped_over_done_over_escala
     assert read({**stopped, "chunk_completed": [{"completed_at": T0}]}) == "done"
 
 
+def test_an_answer_with_a_delivery_row_reads_back_delivered() -> None:
+    asked = {"question_id": "q1", "question": "Q", "options": "[]", "asked_at": T0}
+    answer = {"question_id": "q1", "answer": "A", "answered_by": "dana", "answered_at": T0}
+    rows = {"questions": [asked], "question_answers": [answer]}
+    [held] = held_chunk(CHUNK, rows, NAMES).questions
+    assert held.answer is not None and not held.answer.delivered
+    [held] = held_chunk(CHUNK, {**rows, "answer_deliveries": [{"question_id": "q1"}]}, NAMES).questions
+    assert held.answer is not None and held.answer.delivered
+
+
 def test_a_later_lease_supersedes_an_escalation_and_a_later_pause_fact_lifts_a_pause() -> None:
     rows: dict[str, list[dict[str, Any]]] = {
         "chunk_promoted": [{"promoted_at": T0}],

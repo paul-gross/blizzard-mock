@@ -13,7 +13,7 @@ running:
 uv run blizzard-mock-data starter --env my-env
 ```
 
-It runs `reset --env my-env`, then applies [`starter/`](starter/): chunks in every status, a fleet of runners, a forge
+It runs `reset --env my-env`, then applies [`starter/`](starter/): chunks in every status (one resumed after its answer was delivered), a fleet of runners, a forge
 backlog with issues not yet ingested, gardening records, an event log, and, on the env's own runner, a parked ask, a
 takeover, and transcripts. What the env's hub, mock forge, and fixture workspace held before is gone, apart from what a
 reset keeps: tenants with their `default` project and urgency, people, memberships, and hub-wide settings. Nothing runs
@@ -218,8 +218,13 @@ implies one, falls at that time. A chunk that declares none is minted as its fir
 apply runs. A chunk with no history and no dated status fact enters its current node a second after `minted`. A `minted`
 later than the chunk's first dated fact is refused at its line.
 
+`questions` are accepted on `running` and `waiting_on_human` chunks, asked at the current visit by its runner. An
+answer's `delivered: true` records that the agent resumed with it, a second after the answer; it may sit beside an open
+question on a `waiting_on_human` chunk, when the agent resumed and asked again. Every question on a `running` chunk must
+be answered, since an open one derives `waiting_on_human`. Declared questions date a chunk on either status.
+
 A chunk is refused at its line before any write when the hub would derive another status or the invariants would fail: a
-`waiting_on_human` chunk whose questions are all answered; a `running` chunk at a hub node; a runner node or
+`waiting_on_human` chunk whose questions are all answered; a `running` chunk with an open question or at a hub node; a runner node or
 `needs_human` with no runner, except an unclaimed `paused` or `stopped` chunk at the entry node; a node or choice its
 graph lacks; history times that do not strictly ascend; an artifact at a node the chunk never visits, or an asset with
 no `content`; a runner that does not serve the project; a decision at a node no human judges and its runner does not

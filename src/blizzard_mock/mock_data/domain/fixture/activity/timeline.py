@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ..graph_structure import GraphNode, GraphStructure
-from ..models import Chunk, Done, NeedsHuman, Paused, Question, Stopped, WaitingOnHuman
+from ..models import Chunk, Done, NeedsHuman, Paused, Question, Running, Stopped, WaitingOnHuman
 from ..time import resolve_fixture_instant
 
 #: The owner of a visit at a node the hub executes itself.
@@ -91,13 +91,12 @@ def status_facts(chunk: Chunk, anchor: datetime) -> list[tuple[tuple[str | int, 
         facts.append((("escalation", "at"), instant(chunk.escalation.at, anchor, ("escalation", "at"))))
         if chunk.takeover is not None:
             facts.append((("takeover", "at"), instant(chunk.takeover.at, anchor, ("takeover", "at"))))
-    elif isinstance(chunk, WaitingOnHuman):
-        for position, question in enumerate(chunk.questions):
-            path = ("questions", position, "at")
-            facts.append((path, instant(question.at, anchor, path)))
-            if question.answer is not None:
-                path = ("questions", position, "answer", "at")
-                facts.append((path, instant(question.answer.at, anchor, path)))
+    for position, question in enumerate(questions_of(chunk)):
+        path = ("questions", position, "at")
+        facts.append((path, instant(question.at, anchor, path)))
+        if question.answer is not None:
+            path = ("questions", position, "answer", "at")
+            facts.append((path, instant(question.answer.at, anchor, path)))
     return facts
 
 
@@ -128,7 +127,13 @@ def is_dated(chunk: Chunk) -> bool:
         or any(pull.state == "merged" and pull.at is not None for pull in chunk.pull_requests)
         or chunk.minted is not None
         or isinstance(chunk, Paused | Stopped | NeedsHuman | WaitingOnHuman)
+        or bool(questions_of(chunk))
     )
+
+
+def questions_of(chunk: Chunk) -> Sequence[Question]:
+    """The questions the chunk declares, on a status that carries them."""
+    return chunk.questions if isinstance(chunk, WaitingOnHuman | Running) else ()
 
 
 def question_instants(question: Question, anchor: datetime) -> tuple[datetime, datetime | None]:

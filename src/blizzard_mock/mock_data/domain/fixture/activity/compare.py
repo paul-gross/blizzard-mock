@@ -10,7 +10,7 @@ from datetime import datetime
 
 from ...hub.artifact_seed import GIT_COMMIT
 from ..application import Difference
-from ..models import Chunk, Done, NeedsHuman, Paused, Question, Stopped, WaitingOnHuman
+from ..models import Chunk, Done, NeedsHuman, Paused, Question, Running, Stopped, WaitingOnHuman
 from ..time import is_relative, resolve_fixture_instant
 from .held import HeldArtifact, HeldChunk, HeldQuestion, derive_status
 from .usage_events.usage import PlannedUsage, usage_differences
@@ -162,10 +162,11 @@ def _question(
     found.check(f"{path}.answer.text", other.answer.text, answer.text)
     found.check(f"{path}.answer.by", other.answer.by, usernames[answer.by])
     found.time(f"{path}.answer.at", other.answer.at, answer.at)
+    found.check(f"{path}.answer.delivered", other.answer.delivered, answer.delivered)
     return found.differences
 
 
-def _questions(found: _Found, chunk: WaitingOnHuman, declared: Declared, held: HeldChunk) -> None:
+def _questions(found: _Found, chunk: WaitingOnHuman | Running, declared: Declared, held: HeldChunk) -> None:
     """Pair each declared question with a held one of its text, so questions sharing a text match in any order."""
     if len(held.questions) != len(chunk.questions):
         found.check("questions", len(held.questions), len(chunk.questions))
@@ -212,6 +213,8 @@ def _status_facts(found: _Found, declared: Declared, held: HeldChunk) -> None:
         if chunk.escalation.detail is not None:
             found.check("escalation.detail", detail, chunk.escalation.detail)
         found.time("escalation.at", at, chunk.escalation.at)
+    elif isinstance(chunk, Running):
+        _questions(found, chunk, declared, held)
     elif isinstance(chunk, WaitingOnHuman):
         if chunk.decision is None:
             _questions(found, chunk, declared, held)

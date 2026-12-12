@@ -204,6 +204,15 @@ def test_every_refusal_beyond_the_models_names_its_file_and_line() -> None:
             "[{text: Q, answer: {text: A, by: dana, at: -1m}}]}",
             "every question is answered",
         ),
+        (
+            "  - {key: c, work: [i1], status: running, node: build, runner: box, questions: [{text: Q}]}",
+            "an open question makes the hub derive waiting_on_human",
+        ),
+        (
+            "  - {key: c, work: [i1], status: running, node: build, runner: box, questions: "
+            "[{text: Q, at: -1m, answer: {text: A, by: dana, at: -2m, delivered: true}}]}",
+            "an answer cannot precede its question",
+        ),
         ("  - {key: c, work: [i1], status: running, node: deliver, runner: box}", "derives delivering"),
         ("  - {key: c, work: [i1], status: running, node: build, runner: ghost}", "unresolved runner reference ghost"),
         ("  - {key: c, work: [i1], status: running, node: build, runner: away}", "does not serve project default"),
@@ -706,6 +715,19 @@ def test_questions_sharing_a_text_are_each_matched_with_their_own_held_one() -> 
     changed = replace(state, questions=(*questions[:1], HeldQuestion("Q", ("z",), NOW, None, "qn_b"), answered))
     [difference] = comparing(chunk, changed).differences
     assert (difference.field, difference.env, difference.fixture) == ("questions.1.options", ["z"], ["b"])
+
+
+def test_a_held_running_chunks_answer_differing_on_delivery_is_unreconciled_under_its_path() -> None:
+    chunk = (
+        "  - {key: c, work: [i1], status: running, node: build, runner: box, questions: "
+        "[{text: Q, answer: {text: a, by: dana, at: -1m, delivered: true}}]}\n"
+    )
+    delivered = HeldQuestion("Q", (), NOW, HeldAnswer("a", "dana", NOW, delivered=True), "qn_a")
+    state = held(live_route=True, runner="box", questions=(delivered,))
+    assert comparing(chunk, state).differences == ()
+    undelivered = replace(delivered, answer=HeldAnswer("a", "dana", NOW))
+    [difference] = comparing(chunk, replace(state, questions=(undelivered,))).differences
+    assert (difference.field, difference.env, difference.fixture) == ("questions.0.answer.delivered", False, True)
 
 
 @pytest.mark.parametrize(

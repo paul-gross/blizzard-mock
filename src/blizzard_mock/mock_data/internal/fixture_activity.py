@@ -54,6 +54,7 @@ _FACTS: dict[str, tuple[str, set[str]]] = {
             "lease_facts": {"epoch", "runner_id", "minted_at"},
             "requeues": {"requeued_at"},
             "questions": {"question_id", "question", "options", "asked_at"},
+            "answer_deliveries": {"question_id"},
             "decisions": {"decision_id", "submitted_at", "imposed_by_runner_id"},
             "chunk_pause_facts": {"paused", "set_at", "set_by"},
             "route_created": {"runner_id", "seq"},
