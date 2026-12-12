@@ -63,7 +63,7 @@ def effective_harnesses(node: NodeSpec, chunk: ChunkState) -> list[str]:
     return list(node.session_harnesses) if node.session_harnesses else list(chunk.default_harnesses)
 
 
-def _effective_model(node: NodeSpec, chunk: ChunkState) -> list[str]:
+def effective_model(node: NodeSpec, chunk: ChunkState) -> list[str]:
     """The ``effective_harnesses`` counterpart for the strict tier check's model
     preference."""
     return list(node.session_model) if node.session_model else list(chunk.default_model)
@@ -90,8 +90,8 @@ def _lineage_satisfied(chunk: ChunkState, node_id: str, capabilities: Sequence[R
     harnesses = effective_harnesses(node, chunk)
     if not harnesses:
         return any(capability.default for capability in available)
-    model = _effective_model(node, chunk)
-    strict = len(harnesses) > 1 and bool(model)
+    model = effective_model(node, chunk)
+    strict = bool(model) and (len(harnesses) > 1 or any(entry.startswith("blizzard:") for entry in model))
     for harness_id in harnesses:
         capability = next((c for c in available if c.harness_id == harness_id), None)
         if capability is None:

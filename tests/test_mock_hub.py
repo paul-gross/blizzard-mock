@@ -1123,6 +1123,38 @@ def test_matched_peek_pass_over_skips_an_ineligible_head_and_returns_the_first_w
     assert [e["chunk_id"] for e in unfiltered["entries"]] == [ineligible, workable]
 
 
+@pytest.mark.parametrize(
+    ("model", "tiers", "expected"),
+    [
+        (["blizzard:frontier"], [], False),
+        (["blizzard:frontier"], ["blizzard:frontier"], True),
+        (["native-model"], [], True),
+    ],
+    ids=["missing-tier", "matching-tier", "native-singleton-fallback"],
+)
+def test_matched_peek_single_harness_model_policy(
+    client: TestClient, model: list[str], tiers: list[str], expected: bool
+) -> None:
+    seed = client.post(
+        "/_seed/chunk",
+        json={
+            "entry": "build",
+            "default_harnesses": ["h1"],
+            "default_model": model,
+            "nodes": {"build": {"executor": "runner"}},
+        },
+    )
+    assert seed.status_code == 201, seed.text
+    _register(client)
+    response = client.post(
+        "/api/fleet/queue/peek",
+        params={"runner_id": "r1"},
+        json={"capabilities": [{"harness_id": "h1", "tiers": tiers}]},
+    )
+    assert response.status_code == 200, response.text
+    assert bool(response.json()["entries"]) is expected
+
+
 def test_matched_peek_hold_yields_nothing_when_the_head_is_unusable(client: TestClient) -> None:
     _seed_harness_chunk(client, "special_harness")
     _seed(client)
@@ -3786,6 +3818,36 @@ def test_effective_harnesses_ride_each_envelope(
     assert chunk.nodes["build"].session_harnesses == build
     assert chunk.nodes["review"].session_harnesses == review
     assert chunk.default_harnesses == defaults
+
+
+@pytest.mark.parametrize(
+    ("explicit", "expected"),
+    [([], ["blizzard:frontier"]), (["native-model"], ["native-model"])],
+    ids=["chunk-default", "node-precedence"],
+)
+def test_effective_model_rides_envelope_with_inherited_harnesses(
+    client: TestClient, explicit: list[str], expected: list[str]
+) -> None:
+    seed = client.post(
+        "/_seed/chunk",
+        json={
+            "entry": "build",
+            "default_harnesses": ["h1", "h2"],
+            "default_model": ["blizzard:frontier"],
+            "nodes": {"build": {"executor": "runner", "session_model": explicit}},
+        },
+    )
+    assert seed.status_code == 201, seed.text
+    chunk_id = seed.json()["chunk_id"]
+    _register_with_capabilities(
+        client, [{"harness_id": "h2", "tiers": ["blizzard:frontier"], "supported_models": ["native-model"]}]
+    )
+    claim = _claim(client, {"chunk_id": chunk_id, "runner_id": "r1"})
+    assert claim.status_code == 201, claim.text
+    node = claim.json()["envelope"]["node"]
+    assert node["session_harnesses"] == ["h1", "h2"]
+    assert node["session_model"] == expected
+    assert client.get(f"/api/fleet/chunks/{chunk_id}/envelope").json()["node"]["session_model"] == expected
 
 
 def test_a_node_declaring_no_session_carries_the_pre_144_shape(client: TestClient) -> None:

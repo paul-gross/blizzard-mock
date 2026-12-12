@@ -2690,7 +2690,7 @@ class MockHubService:
                 session=node.session,
                 session_source=node.session_source,
                 session_name=node.session_name,
-                session_model=list(node.session_model),
+                session_model=matching.effective_model(node, chunk),
                 session_effort=node.session_effort,
                 session_harnesses=matching.effective_harnesses(node, chunk),
                 session_compaction_window=node.session_compaction_window,
