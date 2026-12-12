@@ -207,6 +207,8 @@ class QueuePeekBody(MirroredWireBody):
     projects: list[str] | None = None
     # The runner prepares environments at the repository targets the peek names.
     repository_targets: bool = False
+    shell_checks: bool = False
+    shell_only: bool = False
 
 
 class ClaimedRepositoryTargetBody(MirroredWireBody):
@@ -217,7 +219,8 @@ class ClaimedRepositoryTargetBody(MirroredWireBody):
     history: str | None = None
 
 
-class RouteClaimBody(BaseModel):
+class RouteClaimBody(MirroredWireBody):
+    shell_checks: bool = False
     chunk_id: str
     workspace_id: str = "workspace-mock"
     environment_ids: list[str] = Field(default_factory=list[str])
@@ -229,7 +232,17 @@ class ArtifactCheckBody(MirroredWireBody):
     content: str
 
 
-class CompletionBody(BaseModel):
+class PlanRequest(MirroredWireBody):
+    route_token: str = Field(repr=False, min_length=1)
+    lease_id: str = Field(min_length=1)
+    epoch: int
+    from_node_id: str
+
+
+class CompletionBody(MirroredWireBody):
+    route_token: str | None = None
+    lease_id: str | None = None
+    decision_id: str | None = None
     choice: str
     reason: str | None = Field(default=None, max_length=2000)
     reason_truncated: bool = False
@@ -299,6 +312,7 @@ class RunnerRegistrationBody(MirroredWireBody):
     blank or absent value leaves as the hub holds it."""
 
     name: str | None = None
+    shell_checks: bool = False
     workspace_id: str = "workspace-mock"
     # The runner's configured environment-pool size — None when it reports none.
     env_capacity: int | None = None

@@ -47,7 +47,7 @@ def _reachable_runner_node_ids(chunk: ChunkState, start: str) -> list[str]:
         node = chunk.node(node_id)
         if node is None:
             continue
-        if node.executor is Executor.RUNNER:
+        if node.executor is Executor.RUNNER and node.mode != "shell":
             runner_ids.append(node_id)
         for choice in node.choices:
             if choice.to != TERMINAL:
@@ -102,11 +102,15 @@ def _lineage_satisfied(chunk: ChunkState, node_id: str, capabilities: Sequence[R
     return False
 
 
-def capability_ineligible(chunk: ChunkState, node_id: str, capabilities: Sequence[RunnerCapability]) -> bool:
+def capability_ineligible(
+    chunk: ChunkState, node_id: str, capabilities: Sequence[RunnerCapability], *, shell_checks: bool = False
+) -> bool:
     """Whether ``capabilities`` cannot work ``chunk`` from ``node_id`` — the mock's own
     mirror of ``blizzard.hub.domain.operations.queue._capability_ineligible``. Asserting no
-    capabilities at all is eligible for nothing, as on the real hub."""
-    if not capabilities:
+    capabilities is valid only for opted-in shell work without reachable agents."""
+    if not shell_checks and chunk.has_shell:
+        return True
+    if not capabilities and not chunk.has_shell:
         return True
     return not all(
         _lineage_satisfied(chunk, node_id, capabilities) for node_id in _reachable_runner_node_ids(chunk, node_id)

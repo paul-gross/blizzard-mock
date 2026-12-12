@@ -4,7 +4,7 @@ The mock runner is a *driver*: it performs the runner's outbound protocol agains
 These tests wire it to an **in-process mock hub** (over ``httpx.ASGITransport`` — no
 network) and drive it through the driver's own control API (a ``TestClient`` over the mock
 runner app), asserting the happy path and **each of the eight runner-side levers** — the
-misbehaviours a hub-under-test must reject or absorb. The mock hub does not itself
+misbehaviours a hub-under-test must reject or absorb. For legacy agent nodes the mock hub does not itself
 validate the route capability token (``stale_route_token``/``omit_route_token``)
 — that check belongs to the real hub, exercised in ``blizzard``'s own
 ``tests/service/`` tier — so those two levers are asserted here at the driver level
@@ -14,6 +14,7 @@ a hub reacts to it.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -89,6 +90,197 @@ def _held(runner: TestClient, chunk_id: str) -> Held | None:
 
 
 # --- happy path -------------------------------------------------------------
+
+
+def test_shell_only_peek_still_matches_reachable_agents(stack: tuple[TestClient, TestClient]) -> None:
+    hub, runner = stack
+    agent = _seed(hub)
+    graph = {
+        "entry": "verify",
+        "nodes": {
+            "verify": {"mode": "shell", "checks": [], "choices": [{"name": "pass", "to": "review"}]},
+            "review": {"executor": "runner", "prompt": "Review"},
+        },
+    }
+    mixed = hub.post("/_seed/chunk", json=graph).json()["chunk_id"]
+    snapshot = {"shell_checks": True, "capabilities": _DEFAULT_CAPABILITY}
+    runner.post("/_drive/register", json=snapshot).raise_for_status()
+    path = "/_drive/peek-matched"
+    assert runner.post(path, json=snapshot).json()["response"]["entries"][0]["chunk_id"] == agent
+    filtered = {**snapshot, "shell_only": True}
+    (entry,) = runner.post(path, json=filtered).json()["response"]["entries"]
+    assert entry["chunk_id"] == mixed and entry["shell_node"] and entry["position"] == 1
+    assert not runner.post(path, json={**filtered, "capabilities": []}).json()["response"]["entries"]
+
+
+def test_shell_revisit_rotates_the_lease_and_fences_report_delivery(stack: tuple[TestClient, TestClient]) -> None:
+    hub, runner = stack
+    node = {
+        "mode": "shell",
+        "checks": [],
+        "choices": [{"name": "pass", "to": "done"}, {"name": "fail", "to": "verify"}],
+    }
+    chunk = hub.post("/_seed/chunk", json={"entry": "verify", "nodes": {"verify": node}}).json()["chunk_id"]
+    runner.post("/_drive/register", json={"shell_checks": True, "capabilities": []})
+    claim = runner.post("/_drive/claim", json={"chunk_id": chunk, "shell_checks": True}).json()
+    assert claim["claimed"]
+    hub.post("/_levers/pinned_graph_missing", json={"chunk_id": chunk, "remaining": 1}).raise_for_status()
+    broken = runner.post("/_drive/check-plan", json={"chunk_id": chunk}).json()
+    assert broken["status"] == 500
+    assert broken["response"]["type"] == "urn:blizzard:problem:unreadable-check-config"
+    plan = runner.post("/_drive/check-plan", json={"chunk_id": chunk}).json()
+    assert plan["response"]["candidates"] == [] and plan["response"]["timeout_seconds"] == 1800
+    gate = runner.post("/_drive/decide", json={"chunk_id": chunk, "choice": "pass"}).json()
+    assert gate["response"]["outcome"] == "failure"
+    assert runner.post("/_drive/check-plan", json={"chunk_id": chunk}).json()["status"] == 200
+
+    result = {
+        "repository_id": None,
+        "repository_name": None,
+        "repository_slug": None,
+        "slug": "test",
+        "timed_out": True,
+        "exit_code": None,
+        "passed": False,
+        "stdout": {"text": "", "truncated": False},
+        "stderr": {"text": "timeout", "truncated": False},
+    }
+    content = json.dumps({"version": 1, "summary": "0/1 checks passed", "outcome": "fail", "results": [result]})
+    body = {
+        "chunk_id": chunk,
+        "choice": "fail",
+        "artifacts": [{"name": "check-report", "kind": "asset", "content": content}],
+    }
+    runner.post("/_drive/register", json={"shell_checks": False, "capabilities": []}).raise_for_status()
+    for endpoint, payload in (("check-plan", {"chunk_id": chunk}), ("complete", body)):
+        refused = runner.post(f"/_drive/{endpoint}", json=payload).json()
+        assert refused["status"] == 409 and refused["response"]["type"] == "urn:blizzard:problem:claim-incompatible"
+    runner.post("/_drive/register", json={"shell_checks": True, "capabilities": []}).raise_for_status()
+    assert runner.post("/_drive/check-plan", json={"chunk_id": chunk}).json()["status"] == 200
+    for lever in ("omit_route_token", "stale_route_token", "stale_epoch"):
+        runner.post(f"/_levers/{lever}", json={"chunk_id": chunk, "remaining": 1}).raise_for_status()
+        assert runner.post("/_drive/complete", json=body).json()["response"]["outcome"] == "failure"
+    runner.post("/_levers/replay", json={"chunk_id": chunk}).raise_for_status()
+    applied = runner.post("/_drive/complete", json=body).json()
+    assert applied["response"]["outcome"] == applied["replayed"]["response"]["outcome"] == "next"
+    service = cast("MockHubService", cast(FastAPI, hub.app).state.service)
+    state = service.state.get_chunk(chunk)
+    assert state and len(state.history) == 1
+    assert [(row.node_id, row.epoch, row.content) for row in state.shell_reports] == [("verify", 1, content)]
+    assert state.latest_epoch == 2 and state.shell_lease_id != claim["lease_id"]
+    stale = runner.post("/_drive/check-plan", json={"chunk_id": chunk, "lease_id": claim["lease_id"]}).json()
+    assert stale["status"] == 409 and stale["response"]["type"] == "urn:blizzard:problem:stale-check-attempt"
+    assert runner.post("/_drive/check-plan", json={"chunk_id": chunk}).json()["status"] == 200
+
+
+def _shell_report(exit_code: int) -> str:
+    passed = exit_code == 0
+    result = {
+        "repository_id": None,
+        "repository_name": None,
+        "repository_slug": None,
+        "slug": "test",
+        "timed_out": False,
+        "exit_code": exit_code,
+        "passed": passed,
+        "stdout": {"text": "untrusted output", "truncated": False},
+        "stderr": {"text": "", "truncated": False},
+    }
+    return json.dumps(
+        {
+            "version": 1,
+            "summary": f"{int(passed)}/1 checks passed",
+            "outcome": "pass" if passed else "fail",
+            "results": [result],
+        }
+    )
+
+
+def test_shell_evidence_stream_bound() -> None:
+    from blizzard_mock.mock_hub.domain.shell import validated_report
+
+    for text in ("a" * 8192, "é" * 4096, "\ufffd" * 8192):
+        content = _shell_report(0).replace("untrusted output", text)
+        artifact: dict[str, object] = {"name": "check-report", "kind": "asset", "content": content}
+        assert validated_report([artifact], "pass") == content
+        artifact["content"] = content.replace(text, text + "x")
+        assert validated_report([artifact], "pass") is None
+
+
+def test_delayed_shell_replay_keeps_original_arrival_and_evidence(stack: tuple[TestClient, TestClient]) -> None:
+    hub, runner = stack
+    graph = {
+        "entry": "verify",
+        "nodes": {
+            "verify": {
+                "mode": "shell",
+                "checks": ["test"],
+                "choices": [{"name": choice, "to": "review"} for choice in ("pass", "fail")],
+            },
+            "review": {
+                "prompt": "Review",
+                "choices": [{"name": "again", "to": "verify"}, {"name": "finish", "to": "done"}],
+            },
+        },
+    }
+    chunk = hub.post("/_seed/chunk", json=graph).json()["chunk_id"]
+    path = f"/api/fleet/chunks/{chunk}"
+    runner.post("/_drive/register", json={"shell_checks": True})
+    assert runner.post("/_drive/claim", json={"chunk_id": chunk, "shell_checks": True}).json()["claimed"]
+    reports = [_shell_report(1), _shell_report(0)]
+    deliveries: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for epoch, content, choice, next_choice in [(1, reports[0], "fail", "again"), (3, reports[1], "pass", "finish")]:
+        body = {
+            "chunk_id": chunk,
+            "choice": choice,
+            "artifacts": [{"name": "check-report", "kind": "asset", "content": content}],
+        }
+        accepted = runner.post("/_drive/complete", json=body).json()["response"]
+        held = _held(runner, chunk)
+        assert held is not None
+        deliveries.append((held.last_submission, accepted))
+        arrival = accepted["next_envelope"]
+        assert arrival["node"]["node_id"] == "review" and arrival["epoch"] == epoch
+        for envelope in (arrival, hub.get(f"{path}/envelope").json()):
+            (artifact,) = envelope["artifacts"]
+            assert artifact["node_name"] == "verify" and artifact["name"] == "check-report"
+            assert artifact["epoch"] == epoch and artifact["content"] == content
+            assert envelope["prompt"].startswith(f"Review\n\nRead the check-report from verify at epoch {epoch}:")
+            assert f"artifact get check-report --node verify --epoch {epoch} --content" in envelope["prompt"]
+            assert "untrusted output" not in envelope["prompt"]
+        moved = runner.post("/_drive/complete", json={"chunk_id": chunk, "choice": next_choice}).json()["response"]
+        if next_choice == "again":
+            assert moved["next_envelope"]["prompt"] is None
+        else:
+            assert moved["outcome"] == "done"
+        for submission, original in deliveries:
+            assert hub.post(f"{path}/completions", json=submission).json() == original
+    detail = hub.get(path).json()
+    assert detail["terminal"] and len(detail["history"]) == 4
+    assert [(a["key"], a["content"]) for a in detail["artifacts"]] == [
+        ("verify.check-report.1", reports[0]),
+        ("verify.check-report.3", reports[1]),
+    ]
+
+
+@pytest.mark.parametrize("field", ["version", "exit_code", "truncated"])
+def test_duplicate_report_keys_are_refused_at_every_level(stack: tuple[TestClient, TestClient], field: str) -> None:
+    hub, runner = stack
+    node = {"mode": "shell", "checks": ["test"], "choices": [{"name": "pass", "to": "done"}]}
+    chunk = hub.post("/_seed/chunk", json={"entry": "verify", "nodes": {"verify": node}}).json()["chunk_id"]
+    runner.post("/_drive/register", json={"shell_checks": True})
+    assert runner.post("/_drive/claim", json={"chunk_id": chunk, "shell_checks": True}).json()["claimed"]
+    key = f'"{field}":'
+    # Last-value-wins decoding would recover a valid report.
+    duplicate = _shell_report(0).replace(key, f"{key} null, {key}", 1)
+    body = {
+        "chunk_id": chunk,
+        "choice": "pass",
+        "artifacts": [{"name": "check-report", "kind": "asset", "content": duplicate}],
+    }
+    assert runner.post("/_drive/complete", json=body).json()["response"]["outcome"] == "failure"
+    detail = hub.get(f"/api/fleet/chunks/{chunk}").json()
+    assert detail["current_node_id"] == "verify" and not detail["artifacts"]
 
 
 def test_driver_claims_and_completes_over_the_wire(stack: tuple[TestClient, TestClient]) -> None:

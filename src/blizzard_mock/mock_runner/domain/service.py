@@ -103,6 +103,7 @@ class MockRunnerService:
         capabilities: list[dict[str, Any]] | None = None,
         subscriptions: list[dict[str, Any]] | None = None,
         declining: list[dict[str, Any]] | None = None,
+        shell_checks: bool | None = None,
     ) -> dict[str, Any]:
         """Register with the hub. ``capabilities`` is the raw
         ``{harness_id, version?, tiers?, supported_models?, default?}`` snapshot a test wants the hub to see —
@@ -116,6 +117,7 @@ class MockRunnerService:
             capabilities=DEFAULT_CAPABILITIES if capabilities is None else capabilities,
             subscriptions=subscriptions,
             declining=declining,
+            shell_checks=shell_checks,
         )
         registered_id = body.get("runner_id")
         if status in (200, 201) and isinstance(registered_id, str):
@@ -128,19 +130,31 @@ class MockRunnerService:
         return self._observed(status, body)
 
     def peek_matched(
-        self, *, capabilities: list[dict[str, Any]] | None = None, policy: str = "pass-over", enrolled: bool = True
+        self,
+        *,
+        capabilities: list[dict[str, Any]] | None = None,
+        policy: str = "pass-over",
+        enrolled: bool = True,
+        shell_checks: bool | None = None,
+        shell_only: bool | None = None,
     ) -> dict[str, Any]:
         """The matched fleet peek — ``POST /queue/peek`` under this driver's bearer token.
         ``enrolled=False`` drives the tokenless case, which the hub refuses ``401``."""
         self._apply_delay(None)
-        status, body = self._gw.peek_matched(enrolled=enrolled, capabilities=capabilities or [], policy=policy)
+        status, body = self._gw.peek_matched(
+            enrolled=enrolled,
+            capabilities=capabilities or [],
+            policy=policy,
+            shell_checks=shell_checks,
+            shell_only=shell_only,
+        )
         if status == 200:
             for entry in body.get("entries", []):
                 if entry.get("repository_targets") is not None:
                     self._peeked_targets[entry["chunk_id"]] = entry["repository_targets"]
         return self._observed(status, body)
 
-    def claim(self, chunk_id: str, environment_ids: list[str]) -> dict[str, Any]:
+    def claim(self, chunk_id: str, environment_ids: list[str], *, shell_checks: bool | None = None) -> dict[str, Any]:
         """Claim a chunk and record the held lease; report ``lease.minted`` (D-044)."""
         self._apply_delay(chunk_id)
         claim_body: dict[str, Any] = {
@@ -148,6 +162,8 @@ class MockRunnerService:
             "workspace_id": self._workspace_id,
             "environment_ids": environment_ids,
         }
+        if shell_checks is not None:
+            claim_body["shell_checks"] = shell_checks
         targets = self._peeked_targets.get(chunk_id)
         if targets is not None:
             claim_body["repository_targets"] = [
@@ -173,8 +189,21 @@ class MockRunnerService:
         route_token = body.get("route_token")
         held = Held(chunk_id=chunk_id, epoch=held_epoch, from_node_id=node_id, route_token=route_token)
         self._held[chunk_id] = held
-        self._report_lease(held)
-        return {"claimed": True, "status": status, "from_node_id": node_id, "epoch": held_epoch, "response": body}
+        self._report_lease(held, shell=envelope.get("node", {}).get("mode") == "shell")
+        result = {"claimed": True, "status": status, "from_node_id": node_id, "epoch": held_epoch, "response": body}
+        if held.lease_id:
+            result["lease_id"] = held.lease_id
+        return result
+
+    def check_plan(self, chunk_id: str, overrides: dict[str, Any]) -> dict[str, Any]:
+        held = self._held.get(chunk_id)
+        request: dict[str, Any] = {}
+        if held is not None:
+            request.update(
+                route_token=held.route_token, lease_id=held.lease_id, epoch=held.epoch, from_node_id=held.from_node_id
+            )
+        status, response = self._gw.check_plan(chunk_id, {**request, **overrides})
+        return self._observed(status, response)
 
     def claim_next(self, environment_ids: list[str], *, strict: bool = False) -> dict[str, Any]:
         """Peek, select, and claim in one call — the mock's structural
@@ -268,6 +297,8 @@ class MockRunnerService:
         }
         if route_token is not None:
             submission["route_token"] = route_token
+        if held.lease_id is not None:
+            submission["lease_id"] = held.lease_id
         held.last_submission = submission
         status, body = self._gw.submit_completion(chunk_id, submission)
         headers = self._gw.last_response_headers()
@@ -607,14 +638,19 @@ class MockRunnerService:
             nxt = body["next_envelope"]
             held.from_node_id = nxt.get("node", {}).get("node_id", held.from_node_id)
             held.epoch = int(nxt.get("epoch", 0)) + 1
-            self._report_lease(held)
+            self._report_lease(held, shell=nxt.get("node", {}).get("mode") == "shell")
+        elif held.lease_id and body.get("outcome") in ("failure", "parked_at_gate"):
+            return
         else:
             self._held.pop(chunk_id, None)  # hub-node / done / failure — the tenure is over
 
-    def _report_lease(self, held: Held) -> None:
+    def _report_lease(self, held: Held, *, shell: bool) -> None:
         """Advance the hub's fence for the held chunk with a ``lease.minted`` fact via
         ``/events``. Never lever-distorted (pinned by tests/test_pin_mock.py)."""
         payload: dict[str, Any] = {"chunk_id": held.chunk_id, "epoch": held.epoch}
+        held.lease_id = uuid.uuid4().hex if shell else None
+        if held.lease_id:
+            payload["lease_id"] = held.lease_id
         self._push_fact(LEASE_MINTED, self._stamped(held, payload))
 
     @staticmethod

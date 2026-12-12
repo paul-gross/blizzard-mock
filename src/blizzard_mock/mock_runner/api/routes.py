@@ -15,6 +15,7 @@ from blizzard_mock.levers import Lever, LeverParams
 from blizzard_mock.mock_runner.domain.levers import CATALOG, RunnerLever
 from blizzard_mock.mock_runner.domain.models import (
     AskBody,
+    CheckPlanBody,
     ChunkQueryBody,
     ChunkStatusesQueryBody,
     ClaimBody,
@@ -82,7 +83,12 @@ _NO_CAPABILITIES = RegisterBody()
 def drive_register(
     service: Annotated[MockRunnerService, Depends(get_service)], body: RegisterBody = _NO_CAPABILITIES
 ) -> dict[str, Any]:
-    return service.register(capabilities=body.capabilities, subscriptions=body.subscriptions, declining=body.declining)
+    return service.register(
+        capabilities=body.capabilities,
+        subscriptions=body.subscriptions,
+        declining=body.declining,
+        shell_checks=body.shell_checks,
+    )
 
 
 @drive_router.post("/peek")
@@ -94,12 +100,18 @@ def drive_peek(service: Annotated[MockRunnerService, Depends(get_service)]) -> d
 def drive_peek_matched(
     body: PeekMatchedBody, service: Annotated[MockRunnerService, Depends(get_service)]
 ) -> dict[str, Any]:
-    return service.peek_matched(capabilities=body.capabilities, policy=body.policy, enrolled=body.enrolled)
+    return service.peek_matched(
+        capabilities=body.capabilities,
+        policy=body.policy,
+        enrolled=body.enrolled,
+        shell_checks=body.shell_checks,
+        shell_only=body.shell_only,
+    )
 
 
 @drive_router.post("/claim")
 def drive_claim(body: ClaimBody, service: Annotated[MockRunnerService, Depends(get_service)]) -> dict[str, Any]:
-    return service.claim(body.chunk_id, body.environment_ids)
+    return service.claim(body.chunk_id, body.environment_ids, shell_checks=body.shell_checks)
 
 
 @drive_router.post("/claim-next")
@@ -129,6 +141,13 @@ def drive_rekey_for_recovery(
     body: RecoveryRekeyBody, service: Annotated[MockRunnerService, Depends(get_service)]
 ) -> dict[str, Any]:
     return service.rekey_for_recovery(chunk_id=body.chunk_id, route_id=body.route_id)
+
+
+@drive_router.post("/check-plan")
+def drive_check_plan(
+    body: CheckPlanBody, service: Annotated[MockRunnerService, Depends(get_service)]
+) -> dict[str, Any]:
+    return service.check_plan(body.chunk_id, body.model_dump(exclude={"chunk_id"}, exclude_unset=True))
 
 
 @drive_router.post("/complete")
