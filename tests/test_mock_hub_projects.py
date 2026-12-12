@@ -361,6 +361,25 @@ def test_a_claim_echoing_targets_the_chunk_lacks_is_refused_with_the_targets_rea
     assert client.get(f"/api/fleet/chunks/{chunk_id}").json()["route"] is None
 
 
+def test_a_claim_with_null_history_reaches_the_target_check(client: FleetClient) -> None:
+    chunk_id = seed_chunk(client)
+    register_runner(client.service, "r1")
+
+    denied = client.post(
+        "/api/fleet/routes",
+        json={
+            "chunk_id": chunk_id,
+            "runner_id": "r1",
+            "environment_ids": ["e1"],
+            "repository_targets": [{"repository_id": "rp_stale", "base_branch": "main", "history": None}],
+        },
+    )
+
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["reason"] == "targets"
+    assert client.get(f"/api/fleet/chunks/{chunk_id}").json()["route"] is None
+
+
 def test_a_claim_echoing_the_chunk_targets_mints_the_route(client: FleetClient) -> None:
     chunk_id = seed_chunk(client)
     register_runner(client.service, "r1")

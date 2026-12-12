@@ -259,6 +259,7 @@ class RepositoryTarget(BaseModel):
     owner: str
     repo: str
     base_branch: str
+    history: str = "any"
     inherited: bool
 
 
