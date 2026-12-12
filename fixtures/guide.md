@@ -380,11 +380,13 @@ On the reference machine, `amd-9950x-fedora`, with a sqlite hub store that held 
 | ------------------------ | ------------------------------------- | ------------ |
 | `single --chunks 100000` | 5 min 36 s                            | under 10 min |
 | The same `single`, rerun | 3 min 36 s                            | under 1 min  |
-| `copies --count 1000`    | stopped at copy 597, after 32 minutes | under 15 min |
+| `copies --count 1000`    | stopped at copy 891, after 55 minutes | under 15 min |
 
-`copies` does not reach 1,000: each apply reads the hub's urgencies, a read that slows as the tenant's open chunks grow
-and at about 60,000 chunks outlasts the CLI's five-second request timeout, so the apply exits `4`. Until that read is
-fixed, use `single` for a world of that size.
+`copies` no longer stops on the hub's urgencies read: it passes copy 597 and reaches copy 890, 89,000 chunks over 890
+projects, with the last apply taking 6.8 seconds. It then stops on the mock forge, whose seed request outlasts the
+fixture client's five-second timeout as the forge's state grows: the apply exits `4` with `forge request failed`.
+Rerunning reapplies every earlier copy, each as a no-op at about 6 seconds, and can stop the same way. Use `single` for a
+world of 100,000 chunks.
 
 Applied by hand, the world needs a `--prefix`, which is what creates its forge repository, in a tenant holding the env
 shell's forge and credential.
