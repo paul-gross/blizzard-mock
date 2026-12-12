@@ -22,8 +22,8 @@ own: `runner`, `graph`, `chunk`, `artifact`, `usage`, `lease`, `escalation`, `bo
 
 ## State of this component
 
-**Fourteen `create` verbs, `starter`, and the `fixture` verbs are live.** The
-service tier seeds and cleans the real hub/runner stores.
+**Fourteen `create` verbs, `starter`, and the `fixture` verbs are live.** The service tier seeds and cleans the real
+hub/runner stores.
 
 Every `create` verb also takes `--store hub|runner` (required — omitting it is a `UsageError`; which store(s) serve a
 concept is `domain/store_targets.py`'s own table, the single home of the refusal a store a concept doesn't live in
@@ -210,14 +210,15 @@ seeded as before.
 - `starter --env <name>` — **implemented**. Runs `reset --env <name>`, then `fixture apply` of the checkout's
   `fixtures/starter/`. The [fixture guide](../../../fixtures/guide.md#the-starter-world) owns its use and exit codes.
 - `fixture schema` — **implemented**, prints the fixture JSON Schema without a target. `fixture check` and
-  `fixture apply` operate on shell, runners, codebase, backlog, graph, gardening, and activity fixture files. People are adopted by username; conflicting declared fields are reported, and an email held by another username
-  is refused. Missing tenant memberships use the declared role. Invitations have unissued tokens. Store batches use
-  pending ledger identities to recover safely after a failure; check writes nothing, and an unchanged apply is a store
-  and ledger no-op. Backlog fixtures write labels, issues, and threads to the forge in batches, and hub items one
-  request each, with pending-row recovery after an interruption. Activity fixtures write a chunk's pull requests to the
-  forge in batches, and its landings and bounces to the hub store with the chunk. An activity fixture's `runner: self`
-  also writes the env runner's store and session files. See the checkout's [fixture guide](../../../fixtures/guide.md)
-  for usage.
+  `fixture apply` operate on shell, runners, codebase, backlog, graph, gardening, and activity fixture files. People are
+  adopted by username; conflicting declared fields are reported, and an email held by another username is refused.
+  Missing tenant memberships use the declared role. Invitations have unissued tokens. Store batches use pending ledger
+  identities to recover safely after a failure; check writes nothing, and an unchanged apply is a store and ledger
+  no-op. Backlog fixtures write labels, issues, and threads to the forge in batches, and hub items one request each,
+  with pending-row recovery after an interruption. Activity fixtures write a chunk's pull requests to the forge in
+  batches, and its landings and bounces to the hub store with the chunk. An activity fixture's `runner: self` also
+  writes the env runner's store and session files. See the checkout's [fixture guide](../../../fixtures/guide.md) for
+  usage.
 
 ## Design
 
