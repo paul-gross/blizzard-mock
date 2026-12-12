@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # --- Enums mirrored from blizzard.foundation (value-identical) ---------------
 
@@ -176,10 +176,23 @@ class RotatePolicySpec(BaseModel):
     max_invocations: int | None = None
 
 
+class WorkspaceCheckSpec(BaseModel):
+    command: str = Field(repr=False, min_length=1)
+    timeout_seconds: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def command_shorthand(cls, value: object) -> object:
+        return {"command": value} if isinstance(value, str) else value
+
+
 class NodeSpec(BaseModel):
     """A scripted graph node an agent seeds. ``prompt`` rides straight into the envelope."""
 
     executor: Executor = Executor.RUNNER
+    mode: Literal["agent", "shell"] | None = None
+    # The mock has no repository catalog; script workspace definitions by slug.
+    workspace_checks: dict[str, WorkspaceCheckSpec] = Field(default_factory=dict[str, WorkspaceCheckSpec])
     session: SessionMode = SessionMode.RESUME
     # The session reference target and effective declaration,
     # seeded per node (pinned by tests/test_mock_hub.py).
@@ -498,6 +511,15 @@ class ChunkSpec(BaseModel):
 # --- The in-memory state row the service advances ----------------------------
 
 
+class ShellReport(BaseModel):
+    """One accepted check-report asset, including visits that escalated without moving."""
+
+    node_id: str
+    epoch: int
+    content: str
+    produced_at: str
+
+
 class ChunkState(BaseModel):
     """The mock hub's mutable per-chunk state (facts collapsed to a small machine)."""
 
@@ -531,6 +553,10 @@ class ChunkState(BaseModel):
     status_before_pause: ChunkStatus | None = None
     #: The fence: the newest ``lease.minted`` epoch reported for the chunk (D-044).
     latest_epoch: int = 0
+    shell_checks: bool = False
+    shell_lease_id: str | None = None
+    shell_reports: list[ShellReport] = Field(default_factory=list[ShellReport])
+
     claimed: bool = False
     route_runner_id: str | None = None
     route_id: str | None = None
@@ -540,17 +566,22 @@ class ChunkState(BaseModel):
     #: folded into the token string so a re-key never repeats.
     route_token_rekey_count: int = 0
     live_route_token: str | None = None
-    #: ``(from_node_id, epoch)`` -> the apply-response already produced, for idempotent
-    #: re-apply (D-090): a replayed completion returns its original outcome, no re-advance.
-    applied: dict[str, ApplyOutcome] = Field(default_factory=dict)
-    #: The last apply-response produced, replayed verbatim by the ``replay`` lever
-    #: (a duplicate delivery). Held as ``Any`` to avoid a cycle with ``domain.wire``.
-    last_response: Any = None
+    #: Accepted response JSON by source visit, in acceptance order. Replays must never
+    #: borrow a later visit's destination, epoch or carried evidence.
+    applied: dict[str, str] = Field(default_factory=dict[str, str])
     #: Retries exhausted (``escalation.recorded``) — surfaced
     #: read-only via ``ChunkDetail.escalation``.
     escalation: EscalationState | None = None
     #: Every release the holding runner made of this chunk, oldest first.
     releases: list[ReleaseRecord] = Field(default_factory=list[ReleaseRecord])
+
+    @property
+    def has_shell(self) -> bool:
+        return any(node.mode == "shell" for node in self.nodes.values())
+
+    def is_shell(self, node_id: str) -> bool:
+        node = self.node(node_id)
+        return node is not None and node.mode == "shell"
 
     def node(self, node_id: str) -> NodeSpec | None:
         return self.nodes.get(node_id)

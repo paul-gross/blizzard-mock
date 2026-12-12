@@ -25,6 +25,7 @@ class IHubGateway(Protocol):
         subscriptions: list[dict[str, Any]] | None = None,
         declining: list[dict[str, Any]] | None = None,
         version: str | None = None,
+        shell_checks: bool | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """Register the runner the bearer token names, under ``name``, reporting ``version`` when given.
         ``subscriptions`` is forwarded only when supplied — ``None`` omits the key entirely, driving the hub's
@@ -35,9 +36,16 @@ class IHubGateway(Protocol):
 
     #: The matched fleet peek — ``POST /queue/peek`` under the bearer token, or none when ``enrolled`` is false.
     def peek_matched(
-        self, *, enrolled: bool, capabilities: list[dict[str, Any]], policy: str
+        self,
+        *,
+        enrolled: bool,
+        capabilities: list[dict[str, Any]],
+        policy: str,
+        shell_checks: bool | None = None,
+        shell_only: bool | None = None,
     ) -> tuple[int, dict[str, Any]]: ...
     def claim(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]: ...
+    def check_plan(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]: ...
     def rekey_for_recovery(self, *, chunk_id: str, route_id: str) -> tuple[int, dict[str, Any]]: ...
     def release_incomplete_binding(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]: ...
     def release_throttled(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]: ...

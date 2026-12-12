@@ -401,6 +401,8 @@ _MIRRORED: dict[str, tuple[str, frozenset[str]]] = {
     "AnalyticsSpendView": ("AnalyticsSpendView", frozenset({"estimated_cost_usd"})),
     "AnalyticsSpendResponse": ("AnalyticsSpendResponse", frozenset()),
     "ApplyResponse": ("ApplyResponse", frozenset()),
+    "ArtifactView": ("ArtifactView", frozenset()),
+    "EnvelopeArtifact": ("EnvelopeArtifact", frozenset()),
     # The mock models one prerequisite at a time; the real default preserves that
     # compatible single-prerequisite view.
     "BlockedView": ("BlockedView", frozenset({"unmet_count"})),
@@ -411,7 +413,6 @@ _MIRRORED: dict[str, tuple[str, frozenset[str]]] = {
         # operator aggregate is optional on the real schema and never mirrored.
         frozenset(
             {
-                "artifacts",
                 "awaiting_external_merge",
                 "blocked",
                 "bounces",
@@ -460,6 +461,9 @@ _MIRRORED: dict[str, tuple[str, frozenset[str]]] = {
     "MeTenantView": ("MeTenant", frozenset()),
     "MeView": ("MeResponse", frozenset()),
     "NodeConfig": ("NodeConfig", frozenset()),
+    "Candidate": ("Candidate", frozenset()),
+    "Plan": ("Plan", frozenset()),
+    "ProducesEntry": ("ProducesEntry", frozenset()),
     "NodeEnvelope": ("NodeEnvelope", frozenset()),
     "QuestionView": ("QuestionView", frozenset()),
     "QueuePeekEntry": ("QueuePeekEntry", frozenset()),
@@ -509,6 +513,9 @@ _MIRRORED_BODIES: dict[str, tuple[str, frozenset[str]]] = {
     "ActiveDormantReleaseBody": ("ActiveDormantReleaseRequest", frozenset()),
     "ArtifactCheckBody": ("ArtifactCheckRequest", frozenset()),
     "ClaimedRepositoryTargetBody": ("ClaimedRepositoryTarget", frozenset()),
+    "CompletionBody": ("CompletionSubmission", frozenset()),
+    "PlanRequest": ("PlanRequest", frozenset()),
+    "RouteClaimBody": ("RouteClaim", frozenset()),
     "HostAddBody": ("HostAddRequest", frozenset()),
     "HostFactBatchBody": ("HostFactBatch", frozenset()),
     "HostFactBody": ("RunnerFact", frozenset()),

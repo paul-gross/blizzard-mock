@@ -40,6 +40,7 @@ ESCALATION_CAUSES = (
     "spend-cap",
     "bounce-cap",
     "migration-target-unresolvable",
+    "shell-handoff-refused",
     "hub-action-missing",
     "hub-action-stuck",
     "unroutable-outcome",

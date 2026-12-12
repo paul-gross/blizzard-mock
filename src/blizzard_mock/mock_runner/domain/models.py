@@ -24,6 +24,7 @@ class Held:
     epoch: int
     from_node_id: str
     route_token: str | None = None
+    lease_id: str | None = None
     last_submission: dict[str, Any] = field(default_factory=dict[str, Any])
 
 
@@ -41,6 +42,7 @@ class RegisterBody(BaseModel):
     #: The throttles the runner reports as saying no, settable directly; left out, the driver sends no report at all,
     #: as a runner that predates it.
     declining: list[dict[str, Any]] | None = None
+    shell_checks: bool | None = None
 
 
 class PeekMatchedBody(BaseModel):
@@ -52,6 +54,8 @@ class PeekMatchedBody(BaseModel):
     capabilities: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
     policy: str = "pass-over"
     enrolled: bool = True
+    shell_checks: bool | None = None
+    shell_only: bool | None = None
 
 
 class ClaimBody(BaseModel):
@@ -59,6 +63,17 @@ class ClaimBody(BaseModel):
 
     chunk_id: str
     environment_ids: list[str] = Field(default_factory=lambda: ["e1"])
+    shell_checks: bool | None = None
+
+
+class CheckPlanBody(BaseModel):
+    """Use the held fence by default; explicit fields drive stale and foreign requests."""
+
+    chunk_id: str
+    lease_id: str | None = None
+    route_token: str | None = None
+    epoch: int | None = None
+    from_node_id: str | None = None
 
 
 class ClaimNextBody(BaseModel):

@@ -46,7 +46,7 @@ class HttpxHubGateway:
         # Only expose response contract headers, never credentials or arbitrary headers.
         self.response_headers = {
             name: resp.headers[name]
-            for name in ("content-type", "www-authenticate", "retry-after")
+            for name in ("content-type", "www-authenticate", "retry-after", "cache-control")
             if name in resp.headers
         }
         status, body = _result(resp)
@@ -74,6 +74,7 @@ class HttpxHubGateway:
         subscriptions: list[dict[str, Any]] | None = None,
         declining: list[dict[str, Any]] | None = None,
         version: str | None = None,
+        shell_checks: bool | None = None,
     ) -> tuple[int, dict[str, Any]]:
         body: dict[str, Any] = {
             "name": name,
@@ -81,6 +82,8 @@ class HttpxHubGateway:
             "capabilities": capabilities or [],
             "version": _REPORTED_VERSION,
         }
+        if shell_checks is not None:
+            body["shell_checks"] = shell_checks
         if self._runner_version is not None:
             body["version"] = self._runner_version
         # `subscriptions` rides only when supplied, letting the hub default it to `None`
@@ -97,14 +100,23 @@ class HttpxHubGateway:
         return self._get(f"{_API}/queue/peek")
 
     def peek_matched(
-        self, *, enrolled: bool, capabilities: list[dict[str, Any]], policy: str
+        self,
+        *,
+        enrolled: bool,
+        capabilities: list[dict[str, Any]],
+        policy: str,
+        shell_checks: bool | None = None,
+        shell_only: bool | None = None,
     ) -> tuple[int, dict[str, Any]]:
         path = f"{_API}/queue/peek"
         headers = self._headers if enrolled else {}
+        body: dict[str, Any] = {"capabilities": capabilities, "policy": policy, "repository_targets": True}
+        if shell_checks is not None:
+            body["shell_checks"] = shell_checks
+        if shell_only is not None:
+            body["shell_only"] = shell_only
         try:
-            resp = self._client.post(
-                path, json={"capabilities": capabilities, "policy": policy, "repository_targets": True}, headers=headers
-            )
+            resp = self._client.post(path, json=body, headers=headers)
         except httpx.HTTPError as exc:
             self.response_headers = {}
             self.nonclaim_refusal = None
@@ -115,6 +127,9 @@ class HttpxHubGateway:
         status, response = self._post(f"{_API}/routes", body)
         self.claim_refusal = None if status == 201 else classify_claim_refusal(status, response)
         return status, response
+
+    def check_plan(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        return self._post(f"{_API}/chunks/{chunk_id}/check-plan", body)
 
     def submit_completion(self, chunk_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return self._post(f"{_API}/chunks/{chunk_id}/completions", body)

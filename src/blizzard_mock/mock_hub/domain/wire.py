@@ -39,7 +39,13 @@ class RotatePolicyView(BaseModel):
     max_invocations: int | None = None
 
 
+class ProducesEntry(BaseModel):
+    name: str
+    kind: str = "asset"
+
+
 class NodeConfig(BaseModel):
+    mode: Literal["agent", "shell"] | None = None
     node_id: str
     node_name: str
     executor: Executor
@@ -59,7 +65,7 @@ class NodeConfig(BaseModel):
     checks: list[str] = Field(default_factory=list[str])
     checks_cwd: str | None = None  # where the runner runs `checks:`
     checks_timeout: int | None = None  # per-check timeout in seconds
-    produces: list[str] = Field(default_factory=list[str])
+    produces: list[ProducesEntry] = Field(default_factory=list[ProducesEntry])
     retries_max: int | None = None
     choices: list[EnvelopeChoice] = Field(default_factory=list[EnvelopeChoice])
 
@@ -81,6 +87,25 @@ class SystemArtifactView(BaseModel):
     content: str
 
 
+class EnvelopeArtifact(BaseModel):
+    name: str
+    kind: str
+    node_name: str
+    epoch: int
+    repo: str | None = None
+    branch_name: str | None = None
+    commit_hash: str | None = None
+    content: str | None = None
+
+
+class ArtifactView(EnvelopeArtifact):
+    key: str
+    node_id: str
+    recorded_at: str | None = None
+    produced_at: str | None = None
+    branch_url: str | None = None
+
+
 class NodeEnvelope(BaseModel):
     chunk_id: str
     graph_id: str
@@ -90,7 +115,7 @@ class NodeEnvelope(BaseModel):
     prompt: str | None
     judgement_prompt: str | None
     work_refs: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
-    artifacts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
+    artifacts: list[EnvelopeArtifact] = Field(default_factory=list[EnvelopeArtifact])
     graph_artifacts: list[GraphArtifact] = Field(default_factory=list[GraphArtifact])
 
 
@@ -187,6 +212,7 @@ class UrgencyRef(BaseModel):
 
 
 class ChunkDetail(BaseModel):
+    artifacts: list[ArtifactView] = Field(default_factory=list[ArtifactView])
     chunk_id: str
     graph_id: str
     environments_wanted: int = 1
@@ -263,7 +289,24 @@ class RepositoryTarget(BaseModel):
     inherited: bool
 
 
+class Candidate(BaseModel):
+    slug: str
+    timeout_seconds: int = Field(gt=0)
+    command: str = Field(repr=False, min_length=1)
+    policy: str
+    target: RepositoryTarget | None
+    origins: list[str]
+    repository_name: str | None
+
+
+class Plan(BaseModel):
+    project_id: str
+    candidates: list[Candidate]
+    timeout_seconds: int = Field(gt=0)
+
+
 class QueuePeekEntry(BaseModel):
+    shell_node: bool = False
     chunk_id: str
     graph_id: str
     environments_wanted: int = 1

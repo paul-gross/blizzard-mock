@@ -21,6 +21,7 @@ from blizzard_mock.mock_hub.api.deps import (
     HostReportBody,
     HostRunnerAddBody,
     IncompleteBindingReleaseBody,
+    PlanRequest,
     QueuePeekBody,
     ReleaseBody,
     RouteClaimBody,
@@ -81,6 +82,7 @@ from blizzard_mock.mock_hub.domain.service import (
     UnknownProjects,
     UnknownRunner,
 )
+from blizzard_mock.mock_hub.domain.shell import InvalidCheckToken, StaleCheckAttempt
 from blizzard_mock.mock_hub.domain.state import (
     ClaimDeniedPaused,
     ClaimDeniedUnregistered,
@@ -89,7 +91,7 @@ from blizzard_mock.mock_hub.domain.state import (
     RunnerCapability,
     RunnerDecliningView,
 )
-from blizzard_mock.mock_hub.domain.wire import RunnerIdentityProblem, RunnerVersionProblem
+from blizzard_mock.mock_hub.domain.wire import Plan, RunnerIdentityProblem, RunnerVersionProblem
 
 #: Unauthenticated liveness — unaffected by the fleet partition, exactly as on the real
 #: hub.
@@ -171,6 +173,8 @@ def peek_matched_queue(
     :meth:`MockHubService.peek_matched` for the matching."""
     return service.peek_matched(
         runner_id,
+        shell_checks=body.shell_checks,
+        shell_only=body.shell_only,
         capabilities=tuple(
             RunnerCapability(
                 harness_id=c.harness_id,
@@ -280,6 +284,7 @@ def claim_route(
             runner_id=runner_id,
             workspace_id=body.workspace_id,
             environment_ids=body.environment_ids,
+            shell_checks=body.shell_checks,
             repository_targets=(
                 None
                 if body.repository_targets is None
@@ -398,6 +403,20 @@ def claim_route(
         )
 
 
+def _incompatible_holder(
+    service: MockHubService, request: Request, chunk_id: str, exc: ClaimIncompatible
+) -> JSONResponse:
+    return _resource_refusal(
+        service,
+        request,
+        chunk_id,
+        409,
+        "claim-incompatible",
+        "Claim denied: incompatible runner",
+        {"chunk_id": chunk_id, "incompatible_runner_id": exc.runner_id, "detail": exc.detail, "reason": exc.reason},
+    )
+
+
 @fleet_router.post("/chunks/{chunk_id}/route-token")
 def rekey_route_token(
     chunk_id: str, request: Request, service: Annotated[MockHubService, Depends(get_service)], principal: Principal
@@ -408,6 +427,8 @@ def rekey_route_token(
         except ChunkNotFound:
             raise ChunkNotFound(f"chunk {chunk_id} has no live route") from None
         return service.rekey_route_token(chunk_id, runner_id=principal)
+    except ClaimIncompatible as exc:
+        return _incompatible_holder(service, request, chunk_id, exc)
     except ChunkNotFound as exc:
         return _rekey_refusal(service, request, chunk_id, 404, "route-not-found", "Route not found", str(exc))
     except RekeyNotHolder as exc:
@@ -426,6 +447,8 @@ def rekey_route_token_for_recovery(
 ) -> object:
     try:
         return service.rekey_route_token(chunk_id, runner_id=principal, expected_route_id=route_id)
+    except ClaimIncompatible as exc:
+        return _incompatible_holder(service, request, chunk_id, exc)
     except ChunkNotFound as exc:
         return _rekey_refusal(service, request, chunk_id, 404, "route-not-found", "Route not found", str(exc))
     except RekeyNotHolder as exc:
@@ -632,9 +655,13 @@ def get_chunk_statuses(
 
 
 @fleet_router.get("/chunks/{chunk_id}/envelope", dependencies=[Depends(require_runner_chunk)])
-def get_envelope(chunk_id: str, request: Request, service: Annotated[MockHubService, Depends(get_service)]) -> object:
+def get_envelope(
+    chunk_id: str, request: Request, runner_id: Principal, service: Annotated[MockHubService, Depends(get_service)]
+) -> object:
     try:
-        return service.envelope(chunk_id)
+        return service.envelope(chunk_id, runner_id=runner_id)
+    except ClaimIncompatible as exc:
+        return _incompatible_holder(service, request, chunk_id, exc)
     except ChunkNotFound as exc:
         return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
     except NoCurrentNode as exc:
@@ -865,19 +892,80 @@ def get_chunk_finding(
         return read_refusal(service, chunk_id, "finding-not-in-chunk", "Finding not in chunk", str(exc), request)
 
 
+@fleet_router.post("/chunks/{chunk_id}/check-plan", response_model=Plan)
+def check_plan(
+    chunk_id: str,
+    body: PlanRequest,
+    runner_id: Principal,
+    request: Request,
+    response: Response,
+    service: Annotated[MockHubService, Depends(get_service)],
+) -> Plan | JSONResponse:
+    try:
+        plan = service.check_plan(chunk_id, runner_id=runner_id, **body.model_dump())
+    except ClaimIncompatible as exc:
+        return _incompatible_holder(service, request, chunk_id, exc)
+    except ChunkNotFound as exc:
+        return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
+    except InvalidCheckToken:
+        return _resource_refusal(
+            service,
+            request,
+            chunk_id,
+            403,
+            "route-not-held",
+            "Route not held",
+            {"detail": "A live route token is required."},
+        )
+    except StaleCheckAttempt:
+        return _resource_refusal(
+            service,
+            request,
+            chunk_id,
+            409,
+            "stale-check-attempt",
+            "Stale check attempt",
+            {"detail": "This shell attempt is not current."},
+        )
+    except PinnedGraphMissing:
+        return _resource_refusal(
+            service,
+            request,
+            chunk_id,
+            500,
+            "unreadable-check-config",
+            "Check configuration unavailable",
+            {"detail": "Could not resolve all required check definitions and targets."},
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return plan
+
+
 @fleet_router.post("/chunks/{chunk_id}/completions", dependencies=[Depends(require_runner_chunk)])
 def submit_completion(
-    chunk_id: str, body: CompletionBody, request: Request, service: Annotated[MockHubService, Depends(get_service)]
+    chunk_id: str,
+    body: CompletionBody,
+    request: Request,
+    runner_id: Principal,
+    service: Annotated[MockHubService, Depends(get_service)],
 ) -> object:
     try:
         response = service.apply_completion(
             chunk_id,
+            runner_id=runner_id,
+            route_token=body.route_token,
+            lease_id=body.lease_id,
+            decision_id=body.decision_id,
+            artifacts=body.artifacts,
+            check_results=body.check_results,
             epoch=body.epoch,
             from_node_id=body.from_node_id,
             choice=body.choice,
             reason=body.reason,
             reason_truncated=body.reason_truncated,
         )
+    except ClaimIncompatible as exc:
+        return _incompatible_holder(service, request, chunk_id, exc)
     except ChunkNotFound as exc:
         return read_refusal(service, chunk_id, "chunk-not-found", "Chunk not found", str(exc), request)
     except PinnedGraphMissing:
@@ -956,6 +1044,7 @@ def register_runner(
     try:
         return service.register(
             runner_id,
+            shell_checks=body.shell_checks,
             name=body.name,
             workspace_id=body.workspace_id,
             url=body.url,
