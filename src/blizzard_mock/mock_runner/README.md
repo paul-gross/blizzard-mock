@@ -27,7 +27,7 @@ clock at startup; otherwise it reads system time.
 | Hub to drive | `--hub-url` | `BZ_HUB_URL` | `http://127.0.0.1:8421` |
 | Bearer token | `--token` | `BZ_HUB_TOKEN` | none — added at the hub on start |
 | Runner name | `--name` | `BZ_MOCK_RUNNER_NAME` | `runner-mock` |
-| Reported runner version | — | `BZ_MOCK_RUNNER_VERSION` | `0.4.0` — set to the candidate runner version when driving a version-gated hub |
+| Reported runner version | — | `BZ_MOCK_RUNNER_VERSION` | `0.5.0` — set to the candidate runner version when driving a version-gated hub |
 
 The token is the driver's only identity: every hub call presents it as
 `Authorization: Bearer`, and no request body names the runner. Started without one, the
@@ -73,11 +73,14 @@ Drive calls report the hub's body unchanged,
 including typed problems, unknown types, and legacy responses without a type. Their
 `headers` include only `content-type`, `www-authenticate`, and `retry-after` when
 present. Refused claims additionally expose `refusal`: `terminal`, `dependency`,
-`incompatible`, `conflict`, `paused`, or `unexpected`. Known problem types are required;
-legacy bodies, unknown types, mismatched HTTP statuses, and malformed denial bodies are unexpected.
+`incompatible`, `conflict`, `paused`, or `unexpected`. Claim classification requires a
+known problem type and a valid denial body on a non-2xx, non-5xx response; it does not
+require the HTTP status to match the body's status or the type's usual status. Legacy
+bodies, unknown types, and malformed denial bodies are unexpected.
 Registration, peeks, chunk and question reads, and runner pause/resume also expose
-`refusal` on HTTP errors: `identity`, `version`, or `unexpected`. The same type-only
-rule applies; success clears the previous observation. The tokenless matched-peek
+`refusal` on HTTP errors: `identity`, `version`, or `unexpected`. These require the
+matching status and problem type (401 for identity, 409 for version) and a valid body;
+otherwise they are unexpected. Success clears the previous observation. The tokenless matched-peek
 control drives an actual identity refusal rather than synthesizing a hub response.
 
 ## Lever surface (`/_levers`)
