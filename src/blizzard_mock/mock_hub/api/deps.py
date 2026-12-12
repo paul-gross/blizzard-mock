@@ -214,7 +214,7 @@ class ClaimedRepositoryTargetBody(MirroredWireBody):
 
     repository_id: str
     base_branch: str
-    history: str = "any"
+    history: str | None = None
 
 
 class RouteClaimBody(BaseModel):
