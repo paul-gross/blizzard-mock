@@ -2692,7 +2692,7 @@ class MockHubService:
                 session_name=node.session_name,
                 session_model=list(node.session_model),
                 session_effort=node.session_effort,
-                session_harnesses=list(node.session_harnesses),
+                session_harnesses=matching.effective_harnesses(node, chunk),
                 session_compaction_window=node.session_compaction_window,
                 session_rotate=RotatePolicyView(**node.session_rotate.model_dump())
                 if node.session_rotate is not None

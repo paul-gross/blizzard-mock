@@ -55,7 +55,7 @@ def _reachable_runner_node_ids(chunk: ChunkState, start: str) -> list[str]:
     return runner_ids
 
 
-def _effective_harnesses(node: NodeSpec, chunk: ChunkState) -> list[str]:
+def effective_harnesses(node: NodeSpec, chunk: ChunkState) -> list[str]:
     """A node's own declared harnesses, else the chunk's default — the mock's own stand-in
     for ``EffectiveSession.of``'s declaration-over-chunk-default merge; the mock's flat
     ``NodeSpec`` carries no separate named-session-declaration registry to resolve
@@ -64,7 +64,7 @@ def _effective_harnesses(node: NodeSpec, chunk: ChunkState) -> list[str]:
 
 
 def _effective_model(node: NodeSpec, chunk: ChunkState) -> list[str]:
-    """The ``_effective_harnesses`` counterpart for the strict tier check's model
+    """The ``effective_harnesses`` counterpart for the strict tier check's model
     preference."""
     return list(node.session_model) if node.session_model else list(chunk.default_model)
 
@@ -87,7 +87,7 @@ def _lineage_satisfied(chunk: ChunkState, node_id: str, capabilities: Sequence[R
     if node is None:
         return True  # unreachable defensively — an unseeded node id was never walked to
     available = [capability for capability in capabilities if capability.available]
-    harnesses = _effective_harnesses(node, chunk)
+    harnesses = effective_harnesses(node, chunk)
     if not harnesses:
         return any(capability.default for capability in available)
     model = _effective_model(node, chunk)

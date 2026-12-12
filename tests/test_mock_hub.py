@@ -3727,6 +3727,67 @@ def test_the_declaration_rides_the_next_envelope_and_the_idempotent_re_read(clie
     assert re_read["node"]["session_name"] == "code"
 
 
+@pytest.mark.parametrize(
+    ("build", "review", "defaults", "expected_build", "expected_review"),
+    [
+        (["codex", "claude"], [], ["claude"], ["codex", "claude"], ["claude"]),
+        ([], ["claude"], ["claude", "codex"], ["claude", "codex"], ["claude"]),
+        ([], ["claude"], [], [], ["claude"]),
+    ],
+)
+def test_effective_harnesses_ride_each_envelope(
+    client: TestClient,
+    build: list[str],
+    review: list[str],
+    defaults: list[str],
+    expected_build: list[str],
+    expected_review: list[str],
+) -> None:
+    spec = {
+        "entry": "build",
+        "default_harnesses": defaults,
+        "nodes": {
+            "build": {
+                "executor": "runner",
+                "session_harnesses": build,
+                "choices": [{"name": "pass", "to": "review"}],
+            },
+            "review": {"executor": "runner", "session_harnesses": review},
+        },
+    }
+    seed = client.post("/_seed/chunk", json=spec)
+    assert seed.status_code == 201, seed.text
+    seeded: _SeedResponse = seed.json()
+    chunk_id = seeded["chunk_id"]
+    claim = _claim(client, {"chunk_id": chunk_id, "runner_id": "r1"})
+    assert claim.status_code == 201, claim.text
+    claimed: _FlexibleClaim = claim.json()
+    assert claimed["envelope"]["node"]["session_harnesses"] == expected_build
+
+    ack = client.post(
+        "/api/fleet/events",
+        json={
+            "runner_id": "r1",
+            "facts": [{"seq": 1, "kind": "lease.minted", "payload": {"chunk_id": chunk_id, "epoch": 1}}],
+        },
+    )
+    assert ack.status_code == 200
+    step = client.post(
+        f"/api/fleet/chunks/{chunk_id}/completions",
+        json={"choice": "pass", "epoch": 1, "runner_id": "r1", "from_node_id": "build"},
+    )
+    assert step.status_code == 200, step.text
+    stepped: _FlexibleCompletion = step.json()
+    assert stepped["next_envelope"]["node"]["session_harnesses"] == expected_review
+    re_read: _FlexibleEnvelope = client.get(f"/api/fleet/chunks/{chunk_id}/envelope").json()
+    assert re_read["node"]["session_harnesses"] == expected_review
+    chunk = _service(client).state.get_chunk(chunk_id)
+    assert chunk is not None
+    assert chunk.nodes["build"].session_harnesses == build
+    assert chunk.nodes["review"].session_harnesses == review
+    assert chunk.default_harnesses == defaults
+
+
 def test_a_node_declaring_no_session_carries_the_pre_144_shape(client: TestClient) -> None:
     # Every scenario written before #144 — no pool, no preference, nothing bounded.
     chunk_id = _seed(client)
