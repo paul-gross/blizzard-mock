@@ -44,7 +44,6 @@ OPERATOR = "operator"
 _ROUTE_PREFIX = "route"
 
 #: Statuses whose claimed chunk holds a live route: a pause brakes the worker and keeps the claim.
-CLAIMED = ("running", "delivering", "paused", "waiting_on_human", "needs_human")
 
 
 @dataclass(frozen=True)
@@ -118,7 +117,7 @@ def records_runner(chunk: Chunk, timeline: Timeline) -> bool:
     """Whether the chunk's rows name its runner where it is read back: a live route, or an epoch the runner owns."""
     if isinstance(chunk, Done) and not timeline.visits:
         return True
-    if chunk.status in CLAIMED and timeline.current is not None:
+    if isinstance(chunk, Claimed) and timeline.current is not None:
         return True
     return any(visit.owner != HUB for visit in timeline.visits)
 
@@ -200,7 +199,7 @@ def _route_rows(placement: Placement, chunk: Chunk, timeline: Timeline, workspac
     runner_id, current = placement.runner_id, timeline.current
     if runner_id is None:
         return []
-    live = chunk.status in CLAIMED or (isinstance(chunk, Done) and current is not None and current.owner != HUB)
+    live = isinstance(chunk, Claimed) or (isinstance(chunk, Done) and current is not None and current.owner != HUB)
     if live and current is not None:
         return _route(placement, runner_id, workspace, current.entered, None, None, environments_of(chunk))
     if isinstance(chunk, Done) and current is not None and timeline.ended is not None:

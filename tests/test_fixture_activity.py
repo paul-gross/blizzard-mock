@@ -262,6 +262,15 @@ def test_every_refusal_beyond_the_models_names_its_file_and_line() -> None:
             "dated before the visit",
         ),
         (
+            "  - {key: c, work: [i1], status: running, node: signoff, runner: box, history: [{node: build, at: -1h}],"
+            " questions: [{text: q, at: -2h, answer: {text: a, by: dana, at: -30m}}]}",
+            "dated before the visit",
+        ),
+        (
+            "  - {key: c, work: [i1], status: running, node: build, runner: box, environments: [e1, e2]}",
+            "takes at most 1 environments in one claim",
+        ),
+        (
             "  - {key: c, work: [i1], status: running, node: build, runner: box, artifacts: [{name: x, kind: asset, "
             "node: signoff, content: hi}]}",
             "never visits",
@@ -312,16 +321,54 @@ def test_every_refusal_beyond_the_models_names_its_file_and_line() -> None:
             plan(text)
 
 
+HOSTS = """\
+fixture: 1
+kind: runners
+name: fleet
+hosts:
+  - {key: rack, name: rack, presence: PRESENCE, workspaces: [{workspace_id: ws, env_capacity: 4, claim_limit: 2}]}
+"""
+HOSTED = """\
+runners:
+  - {key: hosted, name: hosted, host: rack, presence: online, bindings: [{project: default, workspace: ws}]}
+"""
+BARE_HOSTED = "fixture: 1\nkind: runners\nname: fleet\n" + HOSTED
+
+
+@pytest.mark.parametrize(
+    ("runners", "held_hosts", "admitted"),
+    [
+        (HOSTS.replace("PRESENCE", "online") + HOSTED, {}, True),
+        (HOSTS.replace("PRESENCE", "never-connected") + HOSTED, {}, False),
+        (BARE_HOSTED, {"rack": {"ws": 2}}, True),
+        (BARE_HOSTED, {"rack": {}}, False),
+    ],
+)
+def test_a_claim_holds_only_as_many_environments_as_the_bound_workspaces_connected_host_allows(
+    runners: str, held_hosts: Mapping[str, Mapping[str, int]], admitted: bool
+) -> None:
+    chunk = "  - {key: c, work: [i1], status: running, node: build, runner: hosted, environments: [e1, e2]}\n"
+    reader = Reader(world(hosts=held_hosts))
+    handlers: Any = {"activity": ActivityHandler(reader)}
+    documents = [document(runners, "runners.yaml"), document(fixture(chunk))]
+    if admitted:
+        plan_with_backlog(documents, handlers)
+    else:
+        with pytest.raises(ApplicationRefusal, match="runner hosted takes at most 1 environments in one claim"):
+            plan_with_backlog(documents, handlers)
+
+
 def test_an_environment_two_live_chunks_hold_in_one_workspace_is_refused_at_the_second() -> None:
     chunks = (
         "  - {key: a, work: [i1], status: running, node: build, runner: box, environments: [e1]}\n"
         "  - {key: b, work: [i2], status: running, node: build, runner: box, environments: [e2, e1]}\n"
     )
     text = fixture(chunks)
+    box = HeldRunner(frozenset({"default"}), frozenset(), claim_limits={"box": 2})
     with pytest.raises(ApplicationRefusal, match=rf"activity.yaml:{line_of(text, 'key: b')}: .*held by chunk a in box"):
-        plan(text)
-    elsewhere = HeldRunner(frozenset({"default"}), frozenset(), {"default": "ws-2"})
-    runners = {"box": HeldRunner(frozenset({"default"}), frozenset()), "other": elsewhere}
+        plan(text, runners={"box": box})
+    elsewhere = HeldRunner(frozenset({"default"}), frozenset(), {"default": "ws-2"}, {"ws-2": 2})
+    runners = {"box": box, "other": elsewhere}
     assert (
         plan(
             fixture(chunks.replace("runner: box, environments: [e2", "runner: other, environments: [e2")),
@@ -767,8 +814,9 @@ def test_a_held_running_chunks_answer_differing_on_delivery_is_unreconciled_unde
 def test_a_held_chunks_environments_are_compared_in_order_and_undeclared_as_none() -> None:
     chunk = "  - {key: c, work: [i1], status: running, node: build, runner: box, environments: [e1, e2]}\n"
     state = held(live_route=True, runner="box", environments=("e1", "e2"))
-    assert comparing(chunk, state).differences == ()
-    [difference] = comparing(chunk, replace(state, environments=("e2", "e1"))).differences
+    runners = {"box": HeldRunner(frozenset({"default"}), frozenset(), claim_limits={"box": 2})}
+    assert comparing(chunk, state, runners=runners).differences == ()
+    [difference] = comparing(chunk, replace(state, environments=("e2", "e1")), runners=runners).differences
     assert (difference.field, difference.env, difference.fixture) == ("environments", ["e2", "e1"], ["e1", "e2"])
     undeclared = "  - {key: c, work: [i1], status: running, node: build, runner: box}\n"
     [difference] = comparing(undeclared, state).differences

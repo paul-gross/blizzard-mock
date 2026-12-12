@@ -115,6 +115,13 @@ def test_valid_key_pattern(key: str) -> None:
         {"key": "x", "work": ["i"], "status": "needs_human", "node": "n"},
         {"key": "x", "work": ["i"], "status": "running", "node": "n", "runner": "r", "environments": [""]},
         {"key": "x", "work": ["i"], "status": "ready", "environments": ["e"]},
+        {
+            "key": "x",
+            "work": ["i"],
+            "status": "paused",
+            "paused": {"at": "now", "by": "a"},
+            "questions": [{"text": "q"}],
+        },
     ],
 )
 def test_invalid_chunk(chunk: dict[str, object]) -> None:

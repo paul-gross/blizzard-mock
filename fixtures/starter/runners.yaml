@@ -7,7 +7,7 @@ hosts:
   - key: rack-a
     name: rack-a
     presence: online
-    workspaces: [{workspace_id: rack-a-ws, env_capacity: 4}]
+    workspaces: [{workspace_id: rack-a-ws, env_capacity: 4, claim_limit: 2}]
     subscriptions:
       - {slug: team-max, name: Team Max, provider: anthropic}
       - {slug: codex-pro, name: Codex Pro, provider: openai}

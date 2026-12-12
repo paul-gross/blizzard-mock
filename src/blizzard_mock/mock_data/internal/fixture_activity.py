@@ -164,18 +164,38 @@ class StoreActivityReader:
             for entry in held
             if entry.kind == "person" and entry.minted_id and entry.key in references.people
         }
+        host_ids = {entry.key: entry.minted_id for entry in held if entry.kind == "host" and entry.minted_id}
+        registrations = (
+            store.query_keyed(
+                "runner_registrations",
+                "runner_id",
+                set(runner_ids),
+                {"runner_id", "projects", "gates", "bindings", "host_id"},
+            )
+            if runner_ids
+            else []
+        )
+        wanted = {host_ids[key] for key in references.hosts if key in host_ids}
+        wanted |= {str(row["host_id"]) for row in registrations if row["host_id"] is not None}
+        claim_limits: dict[str, dict[str, int]] = {}
+        if wanted:
+            for row in store.query_keyed("hosts", "host_id", wanted, {"host_id", "workspaces", "registered_at"}):
+                # A host that never connected has reported no limit.
+                reported = [] if row["registered_at"] is None else _json(row["workspaces"])
+                claim_limits[str(row["host_id"])] = {
+                    str(item["workspace_id"]): int(cast(int, item.get("claim_limit", 1)))
+                    for item in cast(list[dict[str, object]], reported)
+                }
         runners: dict[str, HeldRunner] = {}
-        if runner_ids:
-            for row in store.query_keyed(
-                "runner_registrations", "runner_id", set(runner_ids), {"runner_id", "projects", "gates", "bindings"}
-            ):
-                served = {str(cast(dict[str, object], item).get("entry")) for item in _json(row["projects"])}
-                bindings = [cast(dict[str, object], item) for item in _json(row["bindings"])]
-                runners[runner_ids[str(row["runner_id"])]] = HeldRunner(
-                    frozenset(served),
-                    frozenset(str(name) for name in _json(row["gates"])),
-                    {str(item.get("project")): str(item.get("workspace_id")) for item in bindings},
-                )
+        for row in registrations:
+            served = {str(cast(dict[str, object], item).get("entry")) for item in _json(row["projects"])}
+            bindings = [cast(dict[str, object], item) for item in _json(row["bindings"])]
+            runners[runner_ids[str(row["runner_id"])]] = HeldRunner(
+                frozenset(served),
+                frozenset(str(name) for name in _json(row["gates"])),
+                {str(item.get("project")): str(item.get("workspace_id")) for item in bindings},
+                claim_limits.get(str(row["host_id"]), {}),
+            )
         self_facts = self._self_facts(store, references.transcripts) if SELF in references.runners else None
         mirrors = {
             entry.key: entry
@@ -236,6 +256,7 @@ class StoreActivityReader:
             default_urgency=str(settings.get("default_urgency") or "standard"),
             runners=runners,
             people=people,
+            hosts={key: claim_limits.get(host_ids[key], {}) for key in references.hosts if key in host_ids},
             issues=issue_ids(self._ledger().values()),
             hub_items=frozenset(entry.key for entry in held if entry.kind == "hub_item"),
             hub_item_chunks=adoptable,

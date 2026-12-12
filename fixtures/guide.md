@@ -237,8 +237,9 @@ an asset with no `content`; a runner that does not serve the project; a decision
 runner does not gate; a `done` or `stopped` chunk whose issue the forge holds open; an issue with no linked work source
 or two live chunks on one issue; a runner the chunk would not record, holding no route and no visit at a runner node;
 `work`, `after` or `environments` naming a thing twice; an environment another chunk of the apply holds in the same
-workspace; `environments` on a chunk with no runner, run by `self`, or naming a hub item; and an `after` cycle or
-unresolved reference.
+workspace; `environments` on a chunk with no runner, run by `self`, or naming a hub item; more `environments` than the
+runner's claim limit, which is its bound workspace's `claim_limit` on a host that has connected, else one; and an
+`after` cycle or unresolved reference.
 
 A held chunk is compared on every declared field except `repositories` and relative times, with its status derived from
 facts; a difference is unreconciled under its field path and nothing is written for it. A claimed chunk's live route is

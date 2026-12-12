@@ -28,9 +28,10 @@ def inputs(**changes: Any) -> StoreInputs:
     return StoreInputs(**{**defaults, **changes})
 
 
-def compose(chunks: str, **changes: Any) -> list[FactRow]:
+def compose(chunks: str, runners: Mapping[str, HeldRunner] | None = None, **changes: Any) -> list[FactRow]:
     state = inputs(**changes)
-    batch = ActivityRecords().compose(plan(fixture(chunks)).intentions, {}, state)
+    world_changes: dict[str, Any] = {} if runners is None else {"runners": runners}
+    batch = ActivityRecords().compose(plan(fixture(chunks), **world_changes).intentions, {}, state)
     return list(batch.rows)
 
 
@@ -78,7 +79,8 @@ def test_a_chunks_environments_are_its_live_routes_in_order_and_its_wanted_count
     rows = compose(
         "  - {key: a, work: [i1], status: paused, node: build, runner: box, environments: [e2, e1], "
         "paused: {at: -1h, by: dana}}\n"
-        "  - {key: b, work: [i2], status: running, node: build, runner: box}\n"
+        "  - {key: b, work: [i2], status: running, node: build, runner: box}\n",
+        runners={"box": HeldRunner(frozenset({"default"}), frozenset(), claim_limits={"box": 2})},
     )
     first, second = table(rows, "route_created")
     assert table(rows, "route_environments") == [
@@ -283,7 +285,7 @@ def test_a_chunk_minted_after_its_sources_link_is_moved_before_its_project_when_
 ):
     link = NOW + timedelta(minutes=5)
     created = NOW - 30 * timedelta(minutes=1)
-    changes = {"project_created": {"pj": created}, "source_links": {("pj", "src"): link}}
+    changes: dict[str, Any] = {"project_created": {"pj": created}, "source_links": {("pj", "src"): link}}
     rows = compose(
         "  - {key: a, work: [i1], status: paused, node: build, paused: {at: -10m, by: dana}}\n"
         "  - {key: b, work: [i2], status: ready}\n",

@@ -50,10 +50,8 @@ def compose_question(
 ) -> QuestionSeed:
     """Compose one question, optionally already answered and/or delivered.
 
-    ``answer``/``answered_by`` must both be given or both omitted; ``delivered=True`` requires an answer already
-    given. ``answered_at`` dates the answer (a second after the question by default) and ``delivered_at`` the delivery
-    (two seconds after it by default); ``project_id`` is written only when given, for a store whose composer names the
-    project.
+    ``answer``/``answered_by`` go together, and ``delivered`` requires them. By default ``answered_at`` is a second
+    and ``delivered_at`` two seconds after the question; ``project_id`` is written only when given.
     """
     if (answer is None) != (answered_by is None):
         raise QuestionCompositionError("--answer and --answered-by must be supplied together, or neither")

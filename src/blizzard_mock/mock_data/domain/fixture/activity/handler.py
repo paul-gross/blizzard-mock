@@ -20,6 +20,7 @@ from ..models import (
     Chunk,
     Forge,
     GraphDefinition,
+    Host,
     HubItem,
     Issue,
     NeedsHuman,
@@ -230,6 +231,21 @@ class _World:
             bound = {} if held is None else held.workspaces
         return bound.get(project, key)
 
+    def claim_limit(self, key: str, project: str) -> int:
+        """The environments one claim by runner ``key`` may hold: one unless a connected host says otherwise."""
+        declared = self.declared("runner", key)
+        limits: Mapping[str, int] = {}
+        if not isinstance(declared, Runner):
+            held = self.snapshot.runners.get(key)
+            limits = {} if held is None else held.claim_limits
+        elif declared.host is not None:
+            host = self.declared("host", declared.host)
+            if not isinstance(host, Host):
+                limits = self.snapshot.hosts.get(declared.host, {})
+            elif host.presence != "never-connected":
+                limits = {item.workspace_id: item.claim_limit for item in host.workspaces}
+        return limits.get(self.workspace(key, project), 1)
+
     def username(self, key: str) -> str | None:
         declared = self.declared("person", key)
         return declared.username if isinstance(declared, Person) else self.snapshot.people.get(key)
@@ -350,6 +366,7 @@ class ActivityHandler:
             return ApplicationPlan((), ())
         graphs = frozenset(_graph_of(entry) for entry in entries)
         references = _references(entries, documents, frozenset(keys))
+        references = replace(references, hosts=_undeclared_hosts(references.runners, declarations))
         world = _World(self._reader.snapshot(graphs, references), declarations)
         snapshot = world.snapshot
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
@@ -532,6 +549,12 @@ class ActivityHandler:
             if world.repository(name) is None:
                 raise entry.refuse(("repositories", index), f"unresolved repository reference {name}")
         work = self._work(entry, world, sources)
+        if chunk.runner is not None and world.runner(chunk.runner) is not None:
+            limit = world.claim_limit(chunk.runner, project)
+            if len(environments_of(chunk)) > limit:
+                raise entry.refuse(
+                    ("environments",), f"runner {chunk.runner} takes at most {limit} environments in one claim"
+                )
         if environments_of(chunk) and any(ref.kind == "hub_item" for ref in work):
             raise entry.refuse(
                 ("environments",), "the hub already minted this hub item's chunk, so its environments cannot be set"
@@ -1082,6 +1105,12 @@ def _references(entries: Sequence[_Entry], documents: Sequence[Document], events
             people.add(chunk.takeover.by)
     transcripts = any(entry.chunk.transcript is not None for entry in entries)
     return References(frozenset(chunks), frozenset(work), frozenset(runners), frozenset(people), transcripts, events)
+
+
+def _undeclared_hosts(runners: frozenset[str], declarations: DeclarationView) -> frozenset[str]:
+    declared = (declarations.resolve("runner", key, {}) for key in runners)
+    hosts = {item.host for item in declared if isinstance(item, Runner) and item.host is not None}
+    return frozenset(key for key in hosts if declarations.resolve("host", key, {}) is None)
 
 
 def _graph_of(entry: _Entry) -> str:

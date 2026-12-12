@@ -116,6 +116,8 @@ class DeclarationView:
                     for item in items:
                         records[(kind, None, item.key)] = item
             elif isinstance(fixture, RunnersFixture):
+                for host in fixture.hosts:
+                    records[("host", None, host.key)] = host
                 for runner in fixture.runners:
                     records[("runner", None, runner.key)] = runner
             elif isinstance(fixture, ActivityFixture):

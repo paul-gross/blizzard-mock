@@ -44,13 +44,18 @@ RUNNERS = """\
 fixture: 1
 kind: runners
 name: fleet
+hosts:
+  - key: rack
+    name: rack
+    presence: online
+    workspaces: [{workspace_id: box-ws, env_capacity: 4, claim_limit: 2}]
 runners:
   - key: box
     name: box
+    host: rack
     presence: online
     gates: [build]
-    projects: [default]
-    subscriptions: []
+    bindings: [{project: default, workspace: box-ws}]
 """
 
 ACTIVITY = """\

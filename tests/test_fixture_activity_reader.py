@@ -101,7 +101,20 @@ def written(tmp_path: Path) -> tuple[StoreActivityReader, dict[str, str]]:
     _insert(engine, "secrets", name="x", **tenant)
     _insert(engine, "credentials", credential_id="cr", forge_id="fg", secret_name="x", **tenant)
     _insert(engine, "work_sources", work_source_id="src", slug="gh", forge_id="fg", credential_id="cr", **tenant)
-    _insert(engine, "runner_registrations", runner_id="rn_box", projects="[]", gates="[]", **tenant)
+    workspaces = '[{"workspace_id": "ws", "env_capacity": 4, "claim_limit": 2}]'
+    for host_id, registered_at in (("host_rack", NOW), ("host_dark", None)):
+        _insert(engine, "hosts", host_id=host_id, workspaces=workspaces, registered_at=registered_at, **tenant)
+    bindings = '[{"project": "default", "workspace_id": "ws"}]'
+    _insert(
+        engine,
+        "runner_registrations",
+        runner_id="rn_box",
+        projects="[]",
+        gates="[]",
+        bindings=bindings,
+        host_id="host_rack",
+        **tenant,
+    )
     store = ReflectedStore(engine, tenant="ten_1").prepare()
     reader = Reader(_world())
     intentions = plan(fixture(CHUNKS), reader).intentions
@@ -115,6 +128,8 @@ def written(tmp_path: Path) -> tuple[StoreActivityReader, dict[str, str]]:
     ledger = read_ledger(tmp_path, "ten_1")
     runner = ledger[("ten_1", "chunk", "a", "hub")]
     ledger[("ten_1", "runner", "box", "hub")] = replace(runner, kind="runner", key="box", minted_id="rn_box")
+    for key in ("rack", "dark"):
+        ledger[("ten_1", "host", key, "hub")] = replace(runner, kind="host", key=key, minted_id=f"host_{key}")
     adapter = StoreActivityReader(
         instant=NOW,
         tenant=lambda: "ten_1",
@@ -165,7 +180,10 @@ def test_the_snapshot_reads_only_the_referenced_chunks_and_a_ref_names_every_chu
     snapshot = adapter.snapshot(frozenset(), References(chunks=frozenset({"a"})))
     assert (set(snapshot.chunks), snapshot.held) == ({"a"}, frozenset({ids["a"]}))
     assert snapshot.runners == {}
-    assert set(adapter.snapshot(frozenset(), References(runners=frozenset({"box"}))).runners) == {"box"}
+    bound = adapter.snapshot(frozenset(), References(runners=frozenset({"box"}), hosts=frozenset({"rack", "dark"})))
+    assert set(bound.runners) == {"box"}
+    assert (bound.runners["box"].workspaces, bound.runners["box"].claim_limits) == ({"default": "ws"}, {"ws": 2})
+    assert bound.hosts == {"rack": {"ws": 2}, "dark": {}}
     assert adapter.holders({("gh", "3"), ("gh", "99")}) == {("gh", "3"): [ids["c"]]}
 
 

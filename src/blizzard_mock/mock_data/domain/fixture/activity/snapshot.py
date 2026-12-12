@@ -33,6 +33,8 @@ class References:
     #: Whether a declared chunk has a transcript, so session files need somewhere safe to go.
     transcripts: bool = False
     events: frozenset[str] = frozenset()
+    #: The hosts a declared runner names that no declaration of this apply holds.
+    hosts: frozenset[str] = frozenset()
 
 
 def issue_ids(ledger: Iterable[LedgerEntry]) -> dict[str, str]:
@@ -59,12 +61,13 @@ def hub_item_chunks(ledger: Iterable[LedgerEntry], tenant: str) -> dict[str, str
 
 @dataclass(frozen=True)
 class HeldRunner:
-    """A runner the env holds: the project slugs it serves, the node names it imposes a gate at, and the workspace a
-    hosted runner binds each project to."""
+    """A runner the env holds: the project slugs it serves, the node names it imposes a gate at, the workspace a
+    hosted runner binds each project to, and its connected host's per-claim limit by workspace."""
 
     projects: frozenset[str]
     gates: frozenset[str]
     workspaces: Mapping[str, str] = field(default_factory=dict[str, str])
+    claim_limits: Mapping[str, int] = field(default_factory=dict[str, int])
 
 
 @dataclass(frozen=True)
@@ -97,6 +100,8 @@ class ActivitySnapshot:
     default_urgency: str = "standard"
     runners: Mapping[str, HeldRunner] = field(default_factory=dict[str, HeldRunner])
     people: Mapping[str, str] = field(default_factory=dict[str, str])
+    #: The per-claim limit by workspace of each referenced host, empty for one that never connected.
+    hosts: Mapping[str, Mapping[str, int]] = field(default_factory=dict[str, Mapping[str, int]])
     #: The ledger id of each issue an earlier apply wrote, and the keys of the hub items one posted.
     issues: Mapping[str, str] = field(default_factory=dict[str, str])
     hub_items: frozenset[str] = frozenset()
