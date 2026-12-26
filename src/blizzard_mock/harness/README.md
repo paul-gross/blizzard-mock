@@ -518,3 +518,17 @@ forms, child sessions, every failure helper, the levers it acts on, and takeover
 `tests/test_codex_app_server.py` covers `app-server` instead: the id-matched response with an interleaved notification,
 a plain read, a refreshing rotation's atomic rewrite and audit log, a missing credential file, and two concurrent
 rotations racing the same lock without corrupting the file.
+
+## Restricted Claude turns
+
+With `--tools` or `--strict-mcp-config`, the fenced Claude facade interprets a single JSON request on stdin instead
+of executing Python. Place the fence marker above the empty working directory. For example, on launch or resume:
+
+```json
+{"tool":"mcp__winter__winter","input":{"args":["chunk","list"],"stdin":""}}
+```
+
+The stream opens with the built-ins from `--tools` and tools discovered over stdio from `--mcp-config`. Only discovered
+MCP tools named in `--allowedTools` are invoked. Their text comes back in `result.result`. Built-ins are reported only;
+`{"tool":"Bash","input":{"command":"ls"}}` returns `Tool unavailable: Bash`. Add `,Bash` to `--tools` to test a
+session reporting an extra tool.

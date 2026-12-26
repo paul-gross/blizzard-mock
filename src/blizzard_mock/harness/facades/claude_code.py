@@ -8,13 +8,15 @@ shared :mod:`blizzard_mock.harness.engine`.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from blizzard_mock.harness.engine import RunResult, acquired_worktree, fence_base_dir
+from blizzard_mock.harness.engine import FenceError, RunResult, acquired_worktree, assert_fenced, fence_base_dir
 from blizzard_mock.harness.facades import _common
 from blizzard_mock.harness.facades._hooks import build_hook_runner
 from blizzard_mock.harness.facades._text import render_ask_text
@@ -61,13 +63,14 @@ class ClaudeCodeWire:
     def __init__(self, output_format: str = "text") -> None:
         self._format = output_format
 
-    def render_identity(self, session_id: str) -> str | None:
+    def render_identity(self, session_id: str, tools: list[str] | None = None) -> str | None:
         """A stream opens with its ``system/init`` event, naming the session and the
         version; ``json`` and ``text`` carry no preamble, their session id arriving only
         on ``render``'s own final record."""
         if self._format != _STREAM_JSON:
             return None
         init = {
+            **({"tools": tools} if tools is not None else {}),
             "type": "system",
             "subtype": "init",
             "session_id": session_id,
@@ -142,7 +145,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     # The operator bundle's companion files: accepted so a bundled runner's argv parses, recorded
     # nowhere and never loaded.
-    parser.add_argument("--mcp-config", default=None, help="accepted for runner CLI compatibility, not acted on")
+    parser.add_argument("--mcp-config", type=Path)
+    parser.add_argument("--tools")
+    parser.add_argument("--allowedTools", nargs="+", default=[])
+    parser.add_argument("--strict-mcp-config", action="store_true")
+    parser.add_argument("--setting-sources")
+    parser.add_argument("--disable-slash-commands", action="store_true")
     parser.add_argument("--agents", default=None, help="accepted for runner CLI compatibility, not acted on")
     parser.add_argument("--plugin-dir", default=None, help="accepted for runner CLI compatibility, not acted on")
     return parser
@@ -182,6 +190,18 @@ def main(argv: list[str] | None = None) -> None:
     wire = ClaudeCodeWire(args.output_format)
     is_resume = args.resume is not None
     session_id = args.resume if is_resume else args.session_id
+    if args.strict_mcp_config or args.tools is not None:
+        from ._claude_tools import run_turn
+
+        try:
+            assert_fenced()
+        except FenceError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(_common.FENCE_EXIT_CODE) from exc
+        session_id = session_id or str(uuid.uuid4())
+        text = asyncio.run(run_turn(wire, session_id, script, args.tools, args.allowedTools, args.mcp_config))
+        sys.stdout.write(wire.render(RunResult(session_id=session_id, text=text)))
+        return
     # Resolved once and shared: a second, independent resolution could disagree with
     # the first about which worktree this run acquired.
     env: Mapping[str, str] = os.environ

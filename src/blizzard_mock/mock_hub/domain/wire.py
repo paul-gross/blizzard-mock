@@ -242,6 +242,8 @@ class ChunkDetail(BaseModel):
     graph_editable: bool = False
     terminal: bool = False
     current_node_terminal: bool = False
+    # Whether the chunk waits on an unmet prerequisite in a project the caller cannot see.
+    blocked_elsewhere: bool = False
     escalation: ChunkEscalationView | None = None
     questions: list[QuestionView] = Field(default_factory=list[QuestionView])
     # The project the chunk belongs to — its id, current slug and display name.
@@ -316,6 +318,8 @@ class QueuePeekEntry(BaseModel):
     position: int
     work_refs: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
     blocked: BlockedView | None = None
+    # Whether an unmet prerequisite is hidden from the caller and therefore omitted from blocked.
+    blocked_elsewhere: bool = False
     # The project the chunk belongs to — its id, current slug and display name.
     project_id: str | None = None
     project_slug: str | None = None

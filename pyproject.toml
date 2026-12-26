@@ -41,6 +41,7 @@ dependencies = [
     # The stub IdP (issue #92) mints and signs `id_token`s (RS256) and serves a JWKS
     # document — the mock-fleet counterpart the hub's oidc conformer verifies against.
     "pyjwt[crypto]>=2.9.0",
+    "mcp>=2.4",
 ]
 
 [build-system]

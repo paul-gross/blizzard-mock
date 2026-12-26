@@ -97,6 +97,7 @@ class _QueueEntry(TypedDict):
     chunk_id: str
     position: int
     blocked: object
+    blocked_elsewhere: bool
 
 
 class _Queue(TypedDict):
@@ -1117,6 +1118,7 @@ def test_matched_peek_pass_over_skips_an_ineligible_head_and_returns_the_first_w
     assert [e["chunk_id"] for e in entries] == [workable]
     assert entries[0]["position"] == 1  # the skipped head keeps its own position
     assert entries[0]["blocked"] is None
+    assert entries[0]["blocked_elsewhere"] is False
 
     # neither chunk moved — the order itself is never reshaped.
     unfiltered: _Queue = client.get("/api/fleet/queue/peek").json()
@@ -5509,6 +5511,14 @@ def test_chunk_detail_derives_each_seeded_status_affordances(
     chunk_id = client.post("/_seed/chunk", json={**_SPEC, "status": status}).json()["chunk_id"]
 
     assert _affordances(client.get(f"/api/fleet/chunks/{chunk_id}").json()) == expected
+
+
+def test_chunk_detail_has_no_hidden_prerequisite_by_default(client: TestClient) -> None:
+    chunk_id = _seed(client)
+
+    detail = client.get(f"/api/fleet/chunks/{chunk_id}").json()
+
+    assert detail["blocked_elsewhere"] is False
 
 
 @pytest.mark.parametrize(
