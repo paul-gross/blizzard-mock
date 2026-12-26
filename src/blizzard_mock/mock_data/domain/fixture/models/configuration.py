@@ -74,6 +74,8 @@ class Urgency(Model):
 
 class Settings(Model):
     default_urgency: str | None = None
+    #: The name of the graph work ingested without one lands on.
+    default_graph: str | None = None
 
 
 class Scope(Model):

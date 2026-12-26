@@ -3818,6 +3818,18 @@
     "Settings": {
       "additionalProperties": false,
       "properties": {
+        "default_graph": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Graph"
+        },
         "default_urgency": {
           "anyOf": [
             {

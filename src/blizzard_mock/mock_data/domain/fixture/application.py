@@ -111,6 +111,8 @@ class DeclarationView:
                 ):
                     for item in items:
                         records[(kind, None, getattr(item, field))] = item
+                if fixture.settings is not None and "default_graph" in fixture.settings.model_fields_set:
+                    records[("settings", None, "default_graph")] = fixture.settings
             elif isinstance(fixture, BacklogFixture):
                 for kind, items in (("issue", fixture.issues), ("hub_item", fixture.hub_items)):
                     for item in items:

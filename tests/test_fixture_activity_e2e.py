@@ -243,7 +243,7 @@ HUB_ACTIVITY = """\
 fixture: 1
 kind: activity
 name: hub
-defaults: {graph: default-delivery}
+defaults: {graph: default}
 chunks:
   - {key: hub-ready, work: [hi-ready], status: ready}
   - {key: hub-done, work: [hi-done], status: done, runner: box}

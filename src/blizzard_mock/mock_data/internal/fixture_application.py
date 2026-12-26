@@ -1412,7 +1412,7 @@ def _write(
             cast(list[object], document.setdefault(section, [])).append(value)
             config_items.append(item)
         elif item.action == "edit" and item.kind == "settings":
-            document["settings"] = dict(item.value)
+            cast(dict[str, object], document.setdefault("settings", {})).update(item.value)
         elif item.action == "edit" and item.kind == "urgency_order":
             document.update(item.value)
     if len(document) > 1:

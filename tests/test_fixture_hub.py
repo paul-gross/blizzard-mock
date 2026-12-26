@@ -79,6 +79,7 @@ def test_reads_ordered_tenant_and_actual_inventory() -> None:
             "/api/config/export": {"version": 3, "credentials": [{"slug": "synthetic"}]},
             "/api/credentials": {"credentials": [{"slug": "stored"}]},
             "/api/secrets": [{"name": "token", "retired": False, "value": "never retain"}],
+            "/api/settings": {"default_urgency": {"urgency_id": "urg_1", "slug": "standard"}, "default_graph": "x"},
         }
         return httpx.Response(200, json=responses[request.url.path])
 
@@ -86,11 +87,12 @@ def test_reads_ordered_tenant_and_actual_inventory() -> None:
     assert result.tenant_id == "first"
     assert result.credentials == [{"slug": "stored"}]
     assert result.secrets == {"token": False}
-    assert [r.method for r in requests] == ["GET"] * 4
+    assert result.config["settings"] == {"default_graph": "x"}
+    assert [r.method for r in requests] == ["GET"] * 5
     assert "x-blizzard-tenant" not in requests[0].headers
     assert all(r.headers["x-blizzard-tenant"] == "first" for r in requests[1:])
     assert requests[1].url.params["version"] == "3"
-    assert all(r.url.params["include_retired"] == "true" for r in requests[2:])
+    assert all(r.url.params["include_retired"] == "true" for r in requests[2:4])
 
 
 _REFUSED_IDENTITIES: list[dict[str, object]] = [
@@ -205,6 +207,7 @@ def _scoped(identity: dict[str, object]) -> tuple[list[httpx.Request], httpx.Moc
             "/api/config/export": {"version": 3},
             "/api/credentials": {"credentials": []},
             "/api/secrets": [],
+            "/api/settings": {},
         }
         return httpx.Response(200, json=responses[request.url.path])
 
@@ -217,7 +220,13 @@ def test_reads_selected_tenant_rather_than_first() -> None:
     result = read_hub("http://localhost:1234", "third", transport=transport)
 
     assert result.tenant_id == "third"
-    assert [r.url.path for r in requests] == ["/api/me", "/api/config/export", "/api/credentials", "/api/secrets"]
+    assert [r.url.path for r in requests] == [
+        "/api/me",
+        "/api/config/export",
+        "/api/credentials",
+        "/api/secrets",
+        "/api/settings",
+    ]
     assert "x-blizzard-tenant" not in requests[0].headers
     assert all(r.headers["x-blizzard-tenant"] == "third" for r in requests[1:])
 

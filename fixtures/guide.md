@@ -282,7 +282,8 @@ facts; a difference is unreconciled under its field path and nothing is written 
 compared on `environments` in order, an undeclared one as none. A `running` or `waiting_on_human` chunk declaring no
 `decision` is compared on its `questions` even when it declares none, an omitted `delivered` as `false`. A chunk naming
 a hub item adopts the chunk the hub minted for it and writes its declared state onto it only while the chunk is as the
-hub minted it.
+hub minted it. The hub mints that chunk on the graph the tenant's `default_graph` setting names, so `defaults.graph` does
+not apply to it, and a `graph` of its own naming another is refused.
 
 ### Delivery
 

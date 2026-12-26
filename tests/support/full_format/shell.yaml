@@ -34,7 +34,7 @@ urgencies:
   - {slug: standard, name: Normal, color: slate}
   - {slug: someday, name: Someday, color: "#8a8f98", emoji: "🌙"}
 urgency_order: [urgent, standard, someday]
-settings: {default_urgency: standard}
+settings: {default_urgency: standard, default_graph: default}
 people:
   - {key: dana, username: dana, display_name: Dana Okafor, email: dana@example.test, role: admin}
   - {key: lee, username: lee, display_name: Lee Park, email: lee@example.test, role: contributor}

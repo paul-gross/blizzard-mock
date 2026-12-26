@@ -404,6 +404,27 @@ def test_unprefixed_adopted_urgency_allows_settings_edit_only_when_different():
     assert not converged.differences
 
 
+def test_default_graph_is_written_alone_beside_and_apart_from_the_default_urgency():
+    held = snapshot({"settings": {"default_urgency": "standard", "default_graph": "default"}})
+
+    def edits(text: str, prefix: str = "") -> tuple[list[Mapping[str, object]], list[tuple[str, object]]]:
+        result = plan([document(text)], held, prefix)
+        written = [i.value for i in result.intentions if i.kind == "settings"]
+        return written, [(d.field, d.fixture) for d in result.differences]
+
+    assert edits("settings: {default_graph: lane}\n") == ([{"default_graph": "lane"}], [])
+    assert edits("settings: {default_graph: null}\n") == ([], [])
+    assert edits("urgencies: [{slug: high}]\nsettings: {default_urgency: high, default_graph: lane}\n") == (
+        [{"default_urgency": "high", "default_graph": "lane"}],
+        [],
+    )
+    assert edits("settings: {default_graph: lane, default_urgency: null}\n") == (
+        [{"default_graph": "lane"}],
+        [("default_urgency", None)],
+    )
+    assert edits("settings: {default_graph: lane}\n", "p1-") == ([], [("default_graph", "lane")])
+
+
 def test_secret_metadata_and_v3_synthetic_credential_are_not_confused_with_persisted_state():
     fixture = document("""secrets: [{name: held, value: secret-one}, {name: gone, value: secret-two}]
 forges: [{slug: mock, kind: github, api_base: http://localhost}]

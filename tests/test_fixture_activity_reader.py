@@ -397,3 +397,20 @@ def test_usage_and_events_read_back_as_declared_with_one_event_read_per_table(tm
     assert {item.action for item in result.intentions} == {"unchanged"}
     usage = adapter.held(["ch_b"], None)["ch_b"].usage
     assert (len(usage), {row.node for row in usage}) == (3, {"build"})
+
+
+@pytest.mark.needs_blizzard
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"settings": {"default_urgency": "standard", "default_graph": "lane"}}, "lane"),
+        ({"settings": {"default_urgency": "standard"}}, "default-delivery"),
+    ],
+)
+def test_the_reader_takes_the_default_graph_from_the_settings_or_the_name_a_hub_without_it_mints_on(
+    written: tuple[StoreActivityReader, dict[str, str]], config: dict[str, object], expected: str
+) -> None:
+    adapter, _ = written
+    adapter._config = lambda: config  # pyright: ignore[reportPrivateUsage]
+
+    assert adapter.snapshot(frozenset(), References(frozenset(), frozenset())).default_graph == expected

@@ -19,6 +19,7 @@ from ..domain.fixture.activity.self_runner import (
 )
 from ..domain.fixture.activity.snapshot import (
     HUB_SOURCE,
+    UNSET_DEFAULT_GRAPH,
     ActivitySnapshot,
     HeldRunner,
     References,
@@ -256,6 +257,7 @@ class StoreActivityReader:
             },
             urgencies=frozenset(str(item["slug"]) for item in _list(config, "urgencies")),
             default_urgency=str(settings.get("default_urgency") or "standard"),
+            default_graph=str(settings.get("default_graph") or UNSET_DEFAULT_GRAPH),
             runners=runners,
             people=people,
             hosts={key: claim_limits.get(host_ids[key], {}) for key in references.hosts if key in host_ids},

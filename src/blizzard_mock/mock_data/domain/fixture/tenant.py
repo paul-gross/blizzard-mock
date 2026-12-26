@@ -85,13 +85,14 @@ def select_tenant(
 
 def absent_tenant_snapshot() -> ShellSnapshot:
     """What every new tenant is created holding: the ``default`` project, the ``standard`` urgency at the head of the
-    order and named the default, and the built-in ``hub`` source."""
+    order and named the default, the packaged triage graph's name ``default`` as the default graph, and the built-in
+    ``hub`` source."""
     config: dict[str, object] = {
         "version": 3,
         "projects": [{"slug": "default", "name": "Default", "description": "", "sources": [], "repositories": []}],
         "urgencies": [{"slug": "standard", "name": "standard"}],
         "urgency_order": ["standard"],
-        "settings": {"default_urgency": "standard"},
+        "settings": {"default_urgency": "standard", "default_graph": "default"},
         "forges": [],
         "credentials": [],
         "work_sources": [],

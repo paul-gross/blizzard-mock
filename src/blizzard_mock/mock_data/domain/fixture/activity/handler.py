@@ -31,6 +31,7 @@ from ..models import (
     Repository,
     Runner,
     Running,
+    Settings,
     Stopped,
     WaitingOnHuman,
     WorkSource,
@@ -140,9 +141,17 @@ def _entries(documents: Sequence[Document]) -> Iterator[_Entry]:
 class _World:
     """The apply's declarations over the env's snapshot: what a slug or key resolves to, declared first."""
 
-    def __init__(self, snapshot: ActivitySnapshot, declarations: DeclarationView) -> None:
+    def __init__(self, snapshot: ActivitySnapshot, declarations: DeclarationView, prefix: str) -> None:
         self.snapshot = snapshot
         self.records = declarations.records
+        settings = self.declared("settings", "default_graph")
+        #: The graph the hub mints a hub item's chunk on once this apply's settings are written; a prefixed apply
+        #: writes none.
+        self.default_graph = (
+            settings.default_graph or DEFAULT_GRAPH
+            if isinstance(settings, Settings) and not prefix
+            else snapshot.default_graph
+        )
         self.self_runner: SelfRunner | None = None
         self.self_refusal = "the env has no runner for self to name"
         if snapshot.self_facts is not None:
@@ -153,6 +162,12 @@ class _World:
 
     def declared(self, kind: str, key: str) -> object | None:
         return self.records.get((kind, None, key))
+
+    def names_hub_item(self, key: str) -> bool:
+        """Whether the work reference ``key`` names a hub item rather than an issue."""
+        if isinstance(self.declared("hub_item", key), HubItem):
+            return True
+        return self.declared("issue", key) is None and key in self.snapshot.hub_items
 
     def project_sources(self, slug: str) -> frozenset[str] | None:
         project = self.declared("project", slug)
@@ -364,10 +379,14 @@ class ActivityHandler:
         keys = [key for _, _, key in event_rules.declared_keys(documents, prefix)]
         if not entries and not keys:
             return ApplicationPlan((), ())
-        graphs = frozenset(_graph_of(entry) for entry in entries)
+        graphs = frozenset(entry.chunk.graph or entry.defaults_graph or DEFAULT_GRAPH for entry in entries)
         references = _references(entries, documents, frozenset(keys))
         references = replace(references, hosts=_undeclared_hosts(references.runners, declarations))
-        world = _World(self._reader.snapshot(graphs, references), declarations)
+        world = _World(self._reader.snapshot(graphs, references), declarations, prefix)
+        minted_on = frozenset(_graph_of(entry, world) for entry in entries)
+        if not minted_on <= graphs:
+            # Only the first read tells the tenant's default graph and its hub items: read again, naming their graph.
+            world = _World(self._reader.snapshot(minted_on, references), declarations, prefix)
         snapshot = world.snapshot
         resolved = [self._resolve(entry, world, prefix) for entry in entries]
         _check_environments(resolved)
@@ -535,7 +554,7 @@ class ActivityHandler:
         urgency = chunk.urgency or entry.defaults_urgency or snapshot.default_urgency
         if not world.urgency_known(urgency):
             raise entry.refuse(("urgency",) if chunk.urgency else (), f"unresolved urgency reference {urgency}")
-        graph = _graph_of(entry)
+        graph = _graph_of(entry, world)
         if not world.graph_known(graph):
             raise entry.refuse(("graph",) if chunk.graph else (), f"unresolved graph reference {graph}")
         self._check_self(entry, world, project)
@@ -731,7 +750,7 @@ class ActivityHandler:
             declared = world.declared("issue", key)
             hub_item = world.declared("hub_item", key)
             snapshot = world.snapshot
-            if isinstance(hub_item, HubItem) or (declared is None and key in snapshot.hub_items):
+            if world.names_hub_item(key):
                 if len(names) > 1:
                     raise entry.refuse(path, f"hub item {key} is named beside other work")
                 self._check_hub_item(entry, world, hub_item if isinstance(hub_item, HubItem) else None)
@@ -764,11 +783,11 @@ class ActivityHandler:
 
     def _check_hub_item(self, entry: _Entry, world: _World, item: HubItem | None) -> None:
         """Refuse a chunk whose graph, project, or urgency differs from what the hub minted for its hub item."""
-        graph = _graph_of(entry)
-        if graph != DEFAULT_GRAPH:
+        graph = _graph_of(entry, world)
+        if graph != world.default_graph:
             raise entry.refuse(
-                ("graph",) if entry.chunk.graph else (),
-                f"the hub mints a hub item's chunk on graph {DEFAULT_GRAPH}, not {graph}",
+                ("graph",),
+                f"the hub mints a hub item's chunk on graph {world.default_graph}, not {graph}",
             )
         if item is None:
             return
@@ -1113,8 +1132,14 @@ def _undeclared_hosts(runners: frozenset[str], declarations: DeclarationView) ->
     return frozenset(key for key in hosts if declarations.resolve("host", key, {}) is None)
 
 
-def _graph_of(entry: _Entry) -> str:
-    return entry.chunk.graph or entry.defaults_graph or DEFAULT_GRAPH
+def _graph_of(entry: _Entry, world: _World) -> str:
+    """The graph ``entry``'s chunk is minted on: its own, else its fixture's default, else the tenant's default graph.
+    The hub mints a hub item's chunk, so its fixture's default never decides that one."""
+    if entry.chunk.graph:
+        return entry.chunk.graph
+    if entry.defaults_graph and not any(world.names_hub_item(key) for key in entry.chunk.work):
+        return entry.defaults_graph
+    return world.default_graph
 
 
 def _project(entry: _Entry) -> str:

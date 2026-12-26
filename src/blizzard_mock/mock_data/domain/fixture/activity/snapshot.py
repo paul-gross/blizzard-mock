@@ -13,8 +13,11 @@ from .held import HeldChunk
 from .self_runner import HeldMirror, SelfFacts
 from .usage_events import HeldEvent
 
-#: The graph a chunk is minted on when neither it nor its fixture's defaults name one.
-DEFAULT_GRAPH = "default-delivery"
+#: The graph a chunk is minted on when neither it nor its fixture's defaults name one, and the tenant's settings name no
+#: other default graph — the packaged triage graph's name.
+DEFAULT_GRAPH = "default"
+#: The packaged triage graph's name on a hub from before the ``default_graph`` setting, which always mints onto it.
+UNSET_DEFAULT_GRAPH = "default-delivery"
 #: The project and urgency a chunk takes when neither it nor its fixture's defaults name one.
 DEFAULT_PROJECT = "default"
 #: The work source every hub item belongs to.
@@ -98,6 +101,8 @@ class ActivitySnapshot:
     forge_bases: Mapping[str, str] = field(default_factory=dict[str, str])
     urgencies: frozenset[str] = frozenset()
     default_urgency: str = "standard"
+    #: The graph the hub mints work ingested without one on — the tenant's ``default_graph`` setting.
+    default_graph: str = DEFAULT_GRAPH
     runners: Mapping[str, HeldRunner] = field(default_factory=dict[str, HeldRunner])
     people: Mapping[str, str] = field(default_factory=dict[str, str])
     #: The per-claim limit by workspace of each referenced host, empty for one that never connected.

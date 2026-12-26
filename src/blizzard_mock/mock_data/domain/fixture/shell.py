@@ -8,6 +8,7 @@ from typing import Protocol, cast
 
 from pydantic import BaseModel
 
+from .activity.snapshot import DEFAULT_GRAPH
 from .application import ApplicationPlan, ApplicationRefusal, DeclarationView, Difference, Document, Intention
 from .models import ShellFixture
 from .time import resolve_fixture_instant
@@ -327,15 +328,20 @@ class ShellHandler:
         for document in documents:
             fixture = cast(ShellFixture, document.fixture)
             if fixture.settings is not None:
-                declared = _declared(fixture.settings)
+                settings = fixture.settings
+                if "default_graph" in settings.model_fields_set and settings.default_graph is None:
+                    # The hub answers a null with the packaged name, so a rerun compares against that.
+                    settings = settings.model_copy(update={"default_graph": DEFAULT_GRAPH})
                 current = cast(Mapping[str, object], snapshot.config.get("settings") or {})
-                default = fixture.settings.default_urgency
-                settings_differences = list(_diffs("settings", "settings", fixture.settings, current))
-                if not prefix and default is not None and ("urgency", default) in keys:
-                    if settings_differences:
-                        intentions.append(Intention("settings", "settings", "edit", declared))
-                else:
-                    differences.extend(settings_differences)
+                # The tenant's settings are shared, so a prefixed apply writes none of them.
+                written: set[str] = set() if prefix else {"default_graph"}
+                if not prefix and ("urgency", settings.default_urgency) in keys:
+                    written.add("default_urgency")
+                settings_differences = list(_diffs("settings", "settings", settings, current))
+                edit = {d.field: d.fixture for d in settings_differences if d.field in written}
+                if edit:
+                    intentions.append(Intention("settings", "settings", "edit", edit))
+                differences.extend(d for d in settings_differences if d.field not in written)
             elif "settings" in fixture.model_fields_set and snapshot.config.get("settings") is not None:
                 differences.append(Difference("settings", "settings", "settings", snapshot.config["settings"], None))
             for key in fixture.urgency_order or ():

@@ -312,6 +312,7 @@ def read_hub(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport | 
         config = _get(client, "/api/config/export", headers=headers, params={"version": "3"})
         inventory = _get(client, "/api/credentials", headers=headers, params={"include_retired": "true"})
         secret_data = _get(client, "/api/secrets", headers=headers, params={"include_retired": "true"})
+        settings_view = _get(client, "/api/settings", headers=headers)
         try:
             config = TypeAdapter(dict[str, object]).validate_python(config, strict=True)
             inventory = TypeAdapter(dict[str, object]).validate_python(inventory, strict=True)
@@ -323,7 +324,20 @@ def read_hub(base_url: str, tenant_id: str, *, transport: httpx.BaseTransport | 
             raise HubRefusal("invalid hub planning response") from None
         if config.get("version") != 3:
             raise HubRefusal("invalid hub config export")
+        config = _with_default_graph(config, settings_view)
         return HubSnapshot(tenant.tenant_id, config, credentials, {s.name: s.retired for s in secrets})
+
+
+def _with_default_graph(config: dict[str, object], settings_view: object) -> dict[str, object]:
+    """``config`` with the tenant's ``default_graph``, which the hub's settings carry and its legacy export leaves out,
+    under ``settings``; unchanged when the hub predates the setting."""
+    view = cast(dict[str, object], settings_view) if isinstance(settings_view, dict) else {}
+    graph = view.get("default_graph")
+    if not isinstance(graph, str):
+        return config
+    settings = config.get("settings")
+    held = cast(dict[str, object], settings) if isinstance(settings, dict) else {}
+    return {**config, "settings": {**held, "default_graph": graph}}
 
 
 def _get(

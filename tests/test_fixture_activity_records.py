@@ -388,16 +388,16 @@ def _adopted(
 
     handlers: Any = {
         "activity": ActivityHandler(
-            Reader(world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"}), **(found or {})))
+            Reader(world(graphs={"default": structure()}, hub_items=frozenset({"hi"}), **(found or {})))
         )
     }
     documents = [
         document(BACKLOG_HUB_ITEM, "backlog.yaml"),
-        document(fixture(chunk, "defaults: {graph: default-delivery}\n")),
+        document(fixture(chunk, "defaults: {graph: default}\n")),
     ]
     intentions = plan_with_backlog(documents, handlers).intentions
     state = inputs(
-        graphs={"default-delivery": GRAPH},
+        graphs={"default": GRAPH},
         hub_item_chunks={"hi": "ch_hub"},
         hub_item_refs={"hi": "12"},
         token_hashes={("chunk", "a"): "hash_a"},

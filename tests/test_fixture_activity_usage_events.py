@@ -292,13 +292,11 @@ def test_an_event_naming_a_chunk_the_plan_leaves_unwritten_is_left_unwritten_on_
 
 
 def test_an_event_naming_a_held_chunk_no_apply_recorded_names_the_chunk_the_env_holds() -> None:
-    reader = Reader(
-        world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"}), hub_item_chunks={"hi": "ch_1"})
-    )
-    reader.chunks = {"ch_1": held(paused=True, graph="default-delivery", work=(("hub", "7"),))}
+    reader = Reader(world(graphs={"default": structure()}, hub_items=frozenset({"hi"}), hub_item_chunks={"hi": "ch_1"}))
+    reader.chunks = {"ch_1": held(paused=True, graph="default", work=(("hub", "7"),))}
     text = fixture(
         "  - {key: c, work: [hi], status: ready}\n",
-        "defaults: {graph: default-delivery}\nevents:\n  - {kind: worker-lost, at: now, chunk: c}\n",
+        "defaults: {graph: default}\nevents:\n  - {kind: worker-lost, at: now, chunk: c}\n",
     )
     result = plan(text, reader)
     assert actions(result) == [("chunk", "c", "unreconciled"), ("event", "a#1", "create")]
@@ -315,7 +313,7 @@ def test_a_rerun_reads_a_held_chunk_no_apply_recorded_by_its_declared_key() -> N
     }
     reader = Reader(
         world(
-            graphs={"default-delivery": structure()},
+            graphs={"default": structure()},
             hub_items=frozenset({"hi"}),
             hub_item_chunks={"hi": "ch_1"},
             chunks={"d": recorded["chunk"]},
@@ -324,13 +322,13 @@ def test_a_rerun_reads_a_held_chunk_no_apply_recorded_by_its_declared_key() -> N
         )
     )
     reader.chunks = {
-        "ch_1": held(paused=True, graph="default-delivery", work=(("hub", "7"),)),
-        "ch_2": held(chunk_id="ch_2", graph="default-delivery", after=frozenset({"ch_1"})),
+        "ch_1": held(paused=True, graph="default", work=(("hub", "7"),)),
+        "ch_2": held(chunk_id="ch_2", graph="default", after=frozenset({"ch_1"})),
     }
     reader.held_events = {"evt_1": HeldEvent("worker-lost", "Worker lost.", NOW, "ch_1")}
     text = fixture(
         "  - {key: c, work: [hi], status: ready}\n  - {key: d, work: [i1], status: ready, after: [c]}\n",
-        "defaults: {graph: default-delivery}\nevents:\n  - {kind: worker-lost, at: now, chunk: c}\n",
+        "defaults: {graph: default}\nevents:\n  - {kind: worker-lost, at: now, chunk: c}\n",
     )
     result = plan(text, reader)
     assert actions(result) == [
@@ -342,17 +340,15 @@ def test_a_rerun_reads_a_held_chunk_no_apply_recorded_by_its_declared_key() -> N
 
 
 def test_a_new_chunk_after_a_held_chunk_no_apply_recorded_waits_on_the_chunk_the_env_holds() -> None:
-    reader = Reader(
-        world(graphs={"default-delivery": structure()}, hub_items=frozenset({"hi"}), hub_item_chunks={"hi": "ch_1"})
-    )
-    reader.chunks = {"ch_1": held(paused=True, graph="default-delivery", work=(("hub", "7"),))}
+    reader = Reader(world(graphs={"default": structure()}, hub_items=frozenset({"hi"}), hub_item_chunks={"hi": "ch_1"}))
+    reader.chunks = {"ch_1": held(paused=True, graph="default", work=(("hub", "7"),))}
     text = fixture(
         "  - {key: c, work: [hi], status: ready}\n  - {key: d, work: [i1], status: ready, after: [c]}\n",
-        "defaults: {graph: default-delivery}\n",
+        "defaults: {graph: default}\n",
     )
     result = plan(text, reader)
     assert actions(result) == [("chunk", "c", "unreconciled"), ("chunk", "d", "create")]
-    given = inputs(identities={("chunk", "d"): "ch_2"}, graphs={"default-delivery": structure()})
+    given = inputs(identities={("chunk", "d"): "ch_2"}, graphs={"default": structure()})
     batch = ActivityRecords().compose(result.intentions, {}, given)
     [waits] = table(list(batch.rows), "chunk_dependencies")
     assert waits["prerequisite_chunk_id"] == "ch_1"
