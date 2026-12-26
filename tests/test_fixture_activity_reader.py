@@ -399,6 +399,7 @@ def test_usage_and_events_read_back_as_declared_with_one_event_read_per_table(tm
     assert (len(usage), {row.node for row in usage}) == (3, {"build"})
 
 
+@pytest.mark.needs_blizzard
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
